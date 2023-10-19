@@ -730,6 +730,15 @@ pglz_decompress(const char *source, int32 slen, char *dest,
 					len += *sp++;
 
 				/*
+				 * Check for corrupt data: if off is more than the distance
+				 * back to the buffer start, we have problems.  (The upper
+				 * limit on off prevents accessing outside the buffer
+				 * boundaries.)
+				 */
+				if (unlikely(off > (dp - (unsigned char *) dest)))
+					return -1;
+
+				/*
 				 * Now we copy the bytes specified by the tag from OUTPUT to
 				 * OUTPUT. It is dangerous and platform dependent to use
 				 * memcpy() here, because the copied areas could overlap
