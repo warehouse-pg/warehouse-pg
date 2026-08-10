@@ -134,6 +134,8 @@ extern char *temp_tablespaces;
 extern bool ignore_checksum_failure;
 extern bool synchronize_seqscans;
 
+char       *output_plugin_libraries_string;
+
 #ifdef USE_SSL
 extern char *SSLCipherSuites;
 #endif
@@ -3916,6 +3918,17 @@ static struct config_string ConfigureNamesString[] =
 		},
 		&local_preload_libraries_string,
 		"",
+		NULL, NULL, NULL
+	},
+
+	{
+		{"output_plugin_libraries", PGC_SUSET, REPLICATION_SENDING,
+			gettext_noop("Lists libraries that may be used as logical decoding output plugins."),
+			gettext_noop("Only libraries in this list may be named as output plugins."),
+			GUC_LIST_INPUT | GUC_LIST_QUOTE | GUC_SUPERUSER_ONLY
+		},
+		&output_plugin_libraries_string,
+		"pgoutput, test_decoding",
 		NULL, NULL, NULL
 	},
 

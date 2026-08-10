@@ -43,6 +43,7 @@
 #include "storage/procarray.h"
 
 #include "utils/memutils.h"
+#include "utils/varlena.h"
 
 /* data for errcontext callback */
 typedef struct LogicalErrorCallbackState
@@ -567,6 +568,45 @@ static void
 LoadOutputPlugin(OutputPluginCallbacks *callbacks, char *plugin)
 {
 	LogicalOutputPluginInit plugin_init;
+	bool		plugin_allowed = false;
+	char	   *rawstring;
+	List	   *elemlist = NIL;
+	ListCell   *lc;
+
+	/* REPLICATION users can otherwise load any shared library as a plugin. */
+	if (output_plugin_libraries_string && output_plugin_libraries_string[0])
+	{
+		rawstring = pstrdup(output_plugin_libraries_string);
+		if (SplitGUCList(rawstring, ',', &elemlist))
+		{
+			foreach(lc, elemlist)
+			{
+				char *allowed = (char *) lfirst(lc);
+
+				if (strcmp(allowed, plugin) == 0)
+				{
+					plugin_allowed = true;
+					break;
+				}
+			}
+		}
+		else
+			ereport(LOG,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("invalid list syntax in parameter \"%s\"",
+							"output_plugin_libraries")));
+
+		list_free(elemlist);
+		pfree(rawstring);
+	}
+
+	if (!plugin_allowed)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("library \"%s\" may not be used as an output plugin",
+						plugin),
+				 errhint("If it is safe for all REPLICATION users to use this library as an output plugin, add it to \"%s\" and reload the server configuration.",
+						  "output_plugin_libraries")));
 
 	plugin_init = (LogicalOutputPluginInit)
 		load_external_function(plugin, "_PG_output_plugin_init", false, NULL);

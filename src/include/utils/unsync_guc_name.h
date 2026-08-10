@@ -330,6 +330,7 @@
 		"min_wal_size",
 		"old_snapshot_threshold",
 		"operator_precedence_warning",
+		"output_plugin_libraries",
 		"optimizer",
 		"optimizer_analyze_midlevel_partition",
 		"optimizer_analyze_root_partition",

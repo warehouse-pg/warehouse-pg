@@ -702,6 +702,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 # - Other Defaults -
 
 #dynamic_library_path = '$libdir'
+#output_plugin_libraries = 'pgoutput, test_decoding' # approved logical decoding output plugins
 
 
 #------------------------------------------------------------------------------

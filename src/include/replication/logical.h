@@ -15,6 +15,9 @@
 #include "access/xlogreader.h"
 #include "replication/output_plugin.h"
 
+/* GUC list of output plugins permitted for logical decoding. */
+extern char *output_plugin_libraries_string;
+
 struct LogicalDecodingContext;
 
 typedef void (*LogicalOutputPluginWriterWrite) (struct LogicalDecodingContext *lr,
