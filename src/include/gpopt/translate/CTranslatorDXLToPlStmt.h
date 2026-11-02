@@ -142,6 +142,9 @@ private:
 	const OrcaPlanRegions *m_ext_regions{nullptr};
 	const CDXLNode **m_ext_ops{nullptr};
 	ULONG m_ext_nops{0};
+	// whether this translator found the regions, rather than taking those
+	// of the plan whose subplan it translates
+	BOOL m_owns_ext_ops{false};
 	// a region root being translated as its own leaf
 	const CDXLNode *m_ext_root_leaf{nullptr};
 
@@ -387,7 +390,14 @@ private:
 	// the extension region rooted at the node, if any
 	const OrcaPlanRegion *ExtensionRegion(const CDXLNode *dxlnode) const;
 
+	BOOL IsExtensionRegionLeaf(const CDXLNode *dxlnode) const;
+
 	BOOL IsExtensionIpcConsumer(const CDXLNode *dxlnode) const;
+
+	// raises an error for a scan of a table an extension reads itself
+	// (ORCA_RELATION_RANDOM) that isn't a leaf of its regions
+	void CheckExtensionRelationScan(const CDXLNode *scan_dxlnode,
+									const CDXLTableDescr *table_descr) const;
 
 	Plan *TranslateDXLExtensionRegion(
 		const CDXLNode *root_dxlnode, const OrcaPlanRegion *region,
@@ -395,6 +405,11 @@ private:
 		CDXLTranslationContextArray *ctxt_translation_prev_siblings);
 
 	CHAR *SerializeDXL(const CDXLNode *dxlnode);
+
+	void TranslateExtensionRegionFilter(const CDXLNode *scan_dxlnode,
+										const OrcaPlanRegion *region,
+										List *leaves, CustomScan *cscan,
+										CDXLTranslateContext *output_context);
 
 	Plan *TranslateDXLMaterialize(
 		const CDXLNode *materialize_dxlnode,
