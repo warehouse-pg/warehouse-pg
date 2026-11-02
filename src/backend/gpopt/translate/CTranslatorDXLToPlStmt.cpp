@@ -144,6 +144,11 @@ CTranslatorDXLToPlStmt::CTranslatorDXLToPlStmt(
 {
 	m_translator_dxl_to_scalar = GPOS_NEW(m_mp)
 		CTranslatorDXLToScalar(m_mp, m_md_accessor, m_num_of_segments);
+	// a subplan's translator: the plan's regions cover the subplan's
+	// operators too
+	m_ext_regions = dxl_to_plstmt_context->m_ext_regions;
+	m_ext_ops = dxl_to_plstmt_context->m_ext_ops;
+	m_ext_nops = dxl_to_plstmt_context->m_ext_nops;
 }
 
 //---------------------------------------------------------------------------
@@ -157,7 +162,10 @@ CTranslatorDXLToPlStmt::CTranslatorDXLToPlStmt(
 CTranslatorDXLToPlStmt::~CTranslatorDXLToPlStmt()
 {
 	GPOS_DELETE(m_translator_dxl_to_scalar);
-	GPOS_DELETE_ARRAY(m_ext_ops);
+	if (m_owns_ext_ops)
+	{
+		GPOS_DELETE_ARRAY(m_ext_ops);
+	}
 }
 
 //---------------------------------------------------------------------------
@@ -815,7 +823,8 @@ ValidRegions(const OrcaPlanRegions *regions, const PlanOps &plan)
 			(0 < region->nleaves && nullptr == region->leaves) ||
 			region->ncols < 0 ||
 			(0 < region->ncols && nullptr == region->cols) ||
-			(!region->ipc && 0 == region->ncols))
+			(!region->ipc && 0 == region->ncols) ||
+			(region->ipc && region->pg_filter))
 		{
 			return false;
 		}
@@ -876,6 +885,7 @@ CTranslatorDXLToPlStmt::FindExtensionRegions(const CDXLNode *plan_dxlnode)
 	ULONG nops = plan.nops;
 	// freed by the destructor
 	m_ext_ops = GPOS_NEW_ARRAY(m_mp, const CDXLNode *, nops);
+	m_owns_ext_ops = true;
 	CAutoRg<ULONG> ends(GPOS_NEW_ARRAY(m_mp, ULONG, nops));
 	CAutoRg<ULONG> parents(GPOS_NEW_ARRAY(m_mp, ULONG, nops));
 	CAutoRg<BOOL> in_scalar(GPOS_NEW_ARRAY(m_mp, BOOL, nops));
@@ -919,6 +929,29 @@ CTranslatorDXLToPlStmt::FindExtensionRegions(const CDXLNode *plan_dxlnode)
 	}
 	m_ext_regions = regions;
 	m_ext_nops = nops;
+	m_dxl_to_plstmt_context->m_ext_regions = regions;
+	m_dxl_to_plstmt_context->m_ext_ops = m_ext_ops;
+	m_dxl_to_plstmt_context->m_ext_nops = nops;
+}
+
+// whether the operator is a leaf of an extension region: a PG input the
+// extension reads
+BOOL
+CTranslatorDXLToPlStmt::IsExtensionRegionLeaf(const CDXLNode *dxlnode) const
+{
+	for (int i = 0; nullptr != m_ext_regions && i < m_ext_regions->nregions;
+		 i++)
+	{
+		const OrcaPlanRegion *region = &m_ext_regions->regions[i];
+		for (int j = 0; j < region->nleaves; j++)
+		{
+			if (m_ext_ops[region->leaves[j]] == dxlnode)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 const OrcaPlanRegion *
@@ -1007,15 +1040,74 @@ CTranslatorDXLToPlStmt::TranslateDXLExtensionRegion(
 		te->resno = (AttrNumber)(i + 1);
 		te->resname = PStrDup(col->name);
 		target_list = gpdb::LAppend(target_list, te);
-		output_context->InsertMapping(col->colid, te);
+		if (!region->pg_filter)
+		{
+			output_context->InsertMapping(col->colid, te);
+		}
 	}
 	SetRegionTargetList(cscan, target_list);
+	if (region->pg_filter)
+	{
+		TranslateExtensionRegionFilter(root_dxlnode, region, leaves, cscan,
+									   output_context);
+	}
 
 	cscan->custom_private =
 		gpdb::LAppend(NIL, gpdb::MakeStringValue(PStrDup(region->dxl)));
 
 	SetParamIds(plan);
 	return (Plan *) cscan;
+}
+
+// The table scan's filter and projection over the columns the region reads:
+// the CustomScan's qual and target list. The scan tuple's entries name the
+// table's columns for EXPLAIN, through the range table entry of the scan the
+// region replaces (its leaf).
+void
+CTranslatorDXLToPlStmt::TranslateExtensionRegionFilter(
+	const CDXLNode *scan_dxlnode, const OrcaPlanRegion *region, List *leaves,
+	CustomScan *cscan, CDXLTranslateContext *output_context)
+{
+	if (EdxlopPhysicalTableScan !=
+			scan_dxlnode->GetOperator()->GetDXLOperator() ||
+		1 != gpdb::ListLength(leaves) ||
+		!IsA(gpdb::ListNth(leaves, 0), SeqScan))
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXL2PlStmtConversion,
+				   GPOS_WSZ_LIT("extension region filter off a table scan"));
+	}
+	const CDXLTableDescr *table_descr =
+		CDXLPhysicalTableScan::Cast(scan_dxlnode->GetOperator())
+			->GetDXLTableDescr();
+	Index scanrelid = ((Scan *) gpdb::ListNth(leaves, 0))->scanrelid;
+
+	CDXLTranslateContextBaseTable base_table_context(m_mp);
+	base_table_context.SetRelIndex(INDEX_VAR);
+	ListCell *lc = gpdb::ListHead(cscan->custom_scan_tlist);
+	for (int i = 0; i < region->ncols; i++, lc = lnext(lc))
+	{
+		const OrcaPlanRegionCol *col = &region->cols[i];
+		base_table_context.InsertMapping(col->colid, i + 1);
+		for (ULONG j = 0; j < table_descr->Arity(); j++)
+		{
+			const CDXLColDescr *col_descr = table_descr->GetColumnDescrAt(j);
+			if (col_descr->Id() == col->colid)
+			{
+				Var *var = gpdb::MakeVar(scanrelid, col_descr->AttrNum(),
+										 col->type, col->typmod, 0);
+				var->varcollid = gpdb::TypeCollation(col->type);
+				((TargetEntry *) lfirst(lc))->expr = (Expr *) var;
+			}
+		}
+	}
+	List *target_list = NIL;
+	List *qual = NIL;
+	TranslateProjListAndFilter((*scan_dxlnode)[EdxltsIndexProjList],
+							   (*scan_dxlnode)[EdxltsIndexFilter],
+							   &base_table_context, nullptr, &target_list,
+							   &qual, output_context);
+	cscan->scan.plan.targetlist = target_list;
+	cscan->scan.plan.qual = qual;
 }
 
 CHAR *
@@ -1100,6 +1192,23 @@ CTranslatorDXLToPlStmt::IpcTargetList(Index varno)
 		target_list = gpdb::LAppend(target_list, te);
 	}
 	return target_list;
+}
+
+// The executor can't read a table an extension reads itself: the extension
+// must, as a leaf of one of its regions. Every scan translator checks.
+void
+CTranslatorDXLToPlStmt::CheckExtensionRelationScan(
+	const CDXLNode *scan_dxlnode, const CDXLTableDescr *table_descr) const
+{
+	if (ORCA_RELATION_RANDOM ==
+			gpdb::ExtensionRelation(
+				CMDIdGPDB::CastMdid(table_descr->MDId())->Oid()) &&
+		!IsExtensionRegionLeaf(scan_dxlnode))
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXL2PlStmtConversion,
+				   GPOS_WSZ_LIT("scan of a table an extension reads itself "
+								"outside its regions"));
+	}
 }
 
 //---------------------------------------------------------------------------
@@ -1189,6 +1298,8 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 	const IMDRelation *md_rel =
 		m_md_accessor->RetrieveRel(dxl_table_descr->MDId());
 
+	CheckExtensionRelationScan(tbl_scan_dxlnode, dxl_table_descr);
+
 	// Lock any table we are to scan, since it may not have been properly locked
 	// by the parser (e.g in case of generated scans for partitioned tables)
 	OID oidRel = CMDIdGPDB::CastMdid(md_rel->MDId())->Oid();
@@ -1209,11 +1320,22 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 	// List to hold the quals after translating filter_dxlnode node.
 	List *query_quals = NIL;
 
-	TranslateProjListAndFilter(
-		project_list_dxlnode, filter_dxlnode,
-		&base_table_context,  // translate context for the base table
-		nullptr,			  // translate_ctxt_left and pdxltrctxRight,
-		&targetlist, &query_quals, output_context);
+	// The scan of a region with pg_filter only names the table the region
+	// reads: the region's CustomScan has its filter and projection, which
+	// would otherwise be translated twice, subplans and all.
+	const OrcaPlanRegion *region = tbl_scan_dxlnode == m_ext_root_leaf
+									   ? ExtensionRegion(tbl_scan_dxlnode)
+									   : nullptr;
+	BOOL bare = nullptr != region && region->pg_filter;
+
+	if (!bare)
+	{
+		TranslateProjListAndFilter(
+			project_list_dxlnode, filter_dxlnode,
+			&base_table_context,  // translate context for the base table
+			nullptr,			  // translate_ctxt_left and pdxltrctxRight,
+			&targetlist, &query_quals, output_context);
+	}
 
 	Plan *plan = nullptr;
 	Plan *plan_return = nullptr;
@@ -1428,6 +1550,7 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexScan(
 	GPOS_ASSERT(dxl_table_descr->LockMode() != -1);
 	gpdb::GPDBLockRelationOid(mdid->Oid(), dxl_table_descr->LockMode());
 
+	CheckExtensionRelationScan(index_scan_dxlnode, dxl_table_descr);
 	Index index = ProcessDXLTblDescr(dxl_table_descr, &base_table_context);
 
 	IndexScan *index_scan = nullptr;
@@ -1578,6 +1701,7 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexOnlyScan(
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(
 		physical_idx_scan_dxlop->GetDXLTableDescr()->MDId());
 
+	CheckExtensionRelationScan(index_scan_dxlnode, table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	IndexOnlyScan *index_scan = MakeNode(IndexOnlyScan);
@@ -4959,6 +5083,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynTblScan(
 	// translation context for column mappings in the base relation
 	CDXLTranslateContextBaseTable base_table_context(m_mp);
 
+	CheckExtensionRelationScan(dyn_tbl_scan_dxlnode, dyn_tbl_scan_dxlop->GetDXLTableDescr());
 	Index index = ProcessDXLTblDescr(dyn_tbl_scan_dxlop->GetDXLTableDescr(),
 									 &base_table_context);
 
@@ -5056,6 +5181,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxOnlyScan(
 		dyn_index_only_scan_dxlop->GetDXLTableDescr();
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(table_desc->MDId());
 
+	CheckExtensionRelationScan(dyn_idx_only_scan_dxlnode, table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	DynamicIndexOnlyScan *dyn_idx_only_scan = MakeNode(DynamicIndexOnlyScan);
@@ -5140,6 +5266,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxScan(
 	const CDXLTableDescr *table_desc = dyn_index_scan_dxlop->GetDXLTableDescr();
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(table_desc->MDId());
 
+	CheckExtensionRelationScan(dyn_idx_only_scan_dxlnode, table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	DynamicIndexScan *dyn_idx_only_scan = MakeNode(DynamicIndexScan);
@@ -7317,6 +7444,7 @@ CTranslatorDXLToPlStmt::TranslateDXLBitmapTblScan(
 	GPOS_ASSERT(table_descr->LockMode() != -1);
 	gpdb::GPDBLockRelationOid(mdid->Oid(), table_descr->LockMode());
 
+	CheckExtensionRelationScan(bitmapscan_dxlnode, table_descr);
 	Index index = ProcessDXLTblDescr(table_descr, &base_table_context);
 
 	DynamicBitmapHeapScan *dscan;
