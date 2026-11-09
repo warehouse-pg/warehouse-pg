@@ -1261,13 +1261,14 @@ typedef struct TableSampleClause
 
 /*
  * WithCheckOption -
- *		representation of WITH CHECK OPTION checks to be applied to new tuples
- *		when inserting/updating an auto-updatable view, or RLS WITH CHECK
- *		policies to be applied when inserting/updating a relation with RLS.
+ *		representation of checks to be applied to tuples when inserting or
+ *		updating an auto-updatable view, or RLS checks when inserting or
+ *		updating a relation with RLS.
  */
 typedef enum WCOKind
 {
 	WCO_VIEW_CHECK,				/* WCO on an auto-updatable view */
+	WCO_VIEW_CONFLICT_CHECK,	/* existing row visible through an updatable view */
 	WCO_RLS_INSERT_CHECK,		/* RLS INSERT WITH CHECK policy */
 	WCO_RLS_UPDATE_CHECK,		/* RLS UPDATE WITH CHECK policy */
 	WCO_RLS_CONFLICT_CHECK		/* RLS ON CONFLICT DO UPDATE USING policy */

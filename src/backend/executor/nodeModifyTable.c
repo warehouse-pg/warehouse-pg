@@ -2057,6 +2057,13 @@ ExecOnConflictUpdate(ModifyTableState *mtstate,
 		ExecWithCheckOptions(WCO_RLS_CONFLICT_CHECK, resultRelInfo,
 							 existing,
 							 mtstate->ps.state);
+		/*
+		 * Check view visibility after RLS and before evaluating the
+		 * user-supplied ON CONFLICT WHERE clause below.
+		 */
+		ExecWithCheckOptions(WCO_VIEW_CONFLICT_CHECK, resultRelInfo,
+							 existing,
+							 mtstate->ps.state);
 	}
 	/*
 	 * Make tuple and any needed join variables available to ExecQual and

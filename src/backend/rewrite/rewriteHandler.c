@@ -3652,12 +3652,18 @@ rewriteTargetView(Query *parsetree, Relation view)
 	/*
 	 * For INSERT/UPDATE, if the view has the WITH CHECK OPTION, or any parent
 	 * view specified WITH CASCADED CHECK OPTION, add the quals from the view
-	 * to the query's withCheckOptions list.
+	 * to the query's withCheckOptions list.  For INSERT ... ON CONFLICT DO
+	 * UPDATE, add the quals as a check on the existing row too, whether or
+	 * not the view has a check option.
 	 */
 	if (parsetree->commandType != CMD_DELETE)
 	{
 		bool		has_wco = RelationHasCheckOption(view);
 		bool		cascaded = RelationHasCascadedCheckOption(view);
+		bool		do_conflict_check =
+			parsetree->commandType == CMD_INSERT &&
+			parsetree->onConflict &&
+			parsetree->onConflict->action == ONCONFLICT_UPDATE;
 
 		/*
 		 * If the parent view has a cascaded check option, treat this view as
@@ -3680,43 +3686,57 @@ rewriteTargetView(Query *parsetree, Relation view)
 		}
 
 		/*
-		 * Add the new WithCheckOption to the start of the list, so that
-		 * checks on inner views are run before checks on outer views, as
-		 * required by the SQL standard.
-		 *
-		 * If the new check is CASCADED, we need to add it even if this view
-		 * has no quals, since there may be quals on child views.  A LOCAL
-		 * check can be omitted if this view has no quals.
+		 * Add new WithCheckOptions at the start of the list, so checks on
+		 * inner views run before checks on outer views.  A conflict check is
+		 * prepended before a regular check option so the latter remains at
+		 * the head of the list for the parent-cascade logic above.
 		 */
-		if (has_wco && (cascaded || viewquery->jointree->quals != NULL))
+		if ((has_wco || do_conflict_check) &&
+			(cascaded || viewquery->jointree->quals != NULL))
 		{
-			WithCheckOption *wco;
-
-			wco = makeNode(WithCheckOption);
-			wco->kind = WCO_VIEW_CHECK;
-			wco->relname = pstrdup(RelationGetRelationName(view));
-			wco->polname = NULL;
-			wco->qual = NULL;
-			wco->cascaded = cascaded;
-
-			parsetree->withCheckOptions = lcons(wco,
-												parsetree->withCheckOptions);
-
 			if (viewquery->jointree->quals != NULL)
 			{
-				wco->qual = (Node *) viewquery->jointree->quals;
-				ChangeVarNodes(wco->qual, base_rt_index, new_rt_index, 0);
+				ChangeVarNodes(viewquery->jointree->quals,
+							   base_rt_index, new_rt_index, 0);
 
 				/*
 				 * Make sure that the query is marked correctly if the added
 				 * qual has sublinks.  We can skip this check if the query is
 				 * already marked, or if the command is an UPDATE, in which
-				 * case the same qual will have already been added, and this
-				 * check will already have been done.
+				 * case the same qual will already have been checked.
 				 */
 				if (!parsetree->hasSubLinks &&
 					parsetree->commandType != CMD_UPDATE)
-					parsetree->hasSubLinks = checkExprHasSubLink(wco->qual);
+					parsetree->hasSubLinks =
+						checkExprHasSubLink(viewquery->jointree->quals);
+			}
+
+			if (do_conflict_check && viewquery->jointree->quals != NULL)
+			{
+				WithCheckOption *wco = makeNode(WithCheckOption);
+
+				wco->kind = WCO_VIEW_CONFLICT_CHECK;
+				wco->relname = pstrdup(RelationGetRelationName(view));
+				wco->polname = NULL;
+				wco->qual = copyObject(viewquery->jointree->quals);
+				wco->cascaded = false;
+
+				parsetree->withCheckOptions = lcons(wco,
+													parsetree->withCheckOptions);
+			}
+
+			if (has_wco)
+			{
+				WithCheckOption *wco = makeNode(WithCheckOption);
+
+				wco->kind = WCO_VIEW_CHECK;
+				wco->relname = pstrdup(RelationGetRelationName(view));
+				wco->polname = NULL;
+				wco->qual = viewquery->jointree->quals;
+				wco->cascaded = cascaded;
+
+				parsetree->withCheckOptions = lcons(wco,
+													parsetree->withCheckOptions);
 			}
 		}
 	}

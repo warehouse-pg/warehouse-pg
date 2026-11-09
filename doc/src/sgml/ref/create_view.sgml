@@ -348,14 +348,17 @@ CREATE VIEW vista AS SELECT text 'Hello World' AS hello;
     If an automatically updatable view contains a <literal>WHERE</literal>
     condition, the condition restricts which rows of the base relation are
     available to be modified by <command>UPDATE</command> and <command>DELETE</command>
-    statements on the view.  However, an <command>UPDATE</command> is allowed to
-    change a row so that it no longer satisfies the <literal>WHERE</literal>
-    condition, and thus is no longer visible through the view.  Similarly,
-    an <command>INSERT</command> command can potentially insert base-relation rows
-    that do not satisfy the <literal>WHERE</literal> condition and thus are not
-    visible through the view (<literal>ON CONFLICT UPDATE</literal> may
-    similarly affect an existing row not visible through the view).
-    The <literal>CHECK OPTION</literal> may be used to prevent
+    statements on the view.  An <command>INSERT</command> with an <literal>ON
+    CONFLICT UPDATE</literal> clause may only update a conflicting row that is
+    visible through the view; an error is raised if that row does not satisfy
+    the <literal>WHERE</literal> condition of the view or any view it is
+    defined on.  However, an <command>UPDATE</command>
+    or <literal>ON CONFLICT UPDATE</literal> is allowed to change a row so that
+    it no longer satisfies the <literal>WHERE</literal> condition, and thus is
+    no longer visible through the view.  Similarly, an <command>INSERT</command>
+    command can potentially insert base-relation rows that do not satisfy the
+    <literal>WHERE</literal> condition and thus are not visible through the
+    view.  The <literal>CHECK OPTION</literal> may be used to prevent
     <command>INSERT</command> and <command>UPDATE</command> commands from creating
     such rows that are not visible through the view.
    </para>

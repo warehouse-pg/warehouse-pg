@@ -3098,7 +3098,7 @@ ExecConstraints(ResultRelInfo *resultRelInfo,
 
 /*
  * ExecWithCheckOptions -- check that tuple satisfies any WITH CHECK OPTIONs
- * of the specified kind.
+ * or conflict visibility checks of the specified kind.
  *
  * Note that this needs to be called multiple times to ensure that all kinds of
  * WITH CHECK OPTIONs are handled (both those from views which have the WITH
@@ -3139,11 +3139,10 @@ ExecWithCheckOptions(WCOKind kind, ResultRelInfo *resultRelInfo,
 			continue;
 
 		/*
-		 * WITH CHECK OPTION checks are intended to ensure that the new tuple
-		 * is visible (in the case of a view) or that it passes the
-		 * 'with-check' policy (in the case of row security). If the qual
-		 * evaluates to NULL or FALSE, then the new tuple won't be included in
-		 * the view or doesn't pass the 'with-check' policy for the table.
+		 * WITH CHECK OPTION checks ensure that a new tuple is visible through
+		 * a view or passes the row security policy.  Conflict visibility
+		 * checks ensure that an existing tuple is visible through a view.  If
+		 * the qual evaluates to NULL or FALSE, the relevant check fails.
 		 */
 		if (!ExecQual(wcoExpr, econtext))
 		{
@@ -3202,6 +3201,12 @@ ExecWithCheckOptions(WCOKind kind, ResultRelInfo *resultRelInfo,
 									wco->relname),
 							 val_desc ? errdetail("Failing row contains %s.",
 												  val_desc) : 0));
+					break;
+				case WCO_VIEW_CONFLICT_CHECK:
+					ereport(ERROR,
+							(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+							 errmsg("conflicting row is not visible through view \"%s\"",
+									wco->relname)));
 					break;
 				case WCO_RLS_INSERT_CHECK:
 				case WCO_RLS_UPDATE_CHECK:

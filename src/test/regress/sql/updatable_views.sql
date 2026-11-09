@@ -1407,6 +1407,32 @@ select * from uv_iocu_tab;
 drop view uv_iocu_view;
 drop table uv_iocu_tab;
 
+-- ON CONFLICT must not inspect or update rows hidden by an updatable view
+create table uv_upsert_hidden (id int primary key, secret int, visible boolean);
+insert into uv_upsert_hidden values (1, 111, false), (2, 222, true);
+create view uv_upsert_view as
+  select * from uv_upsert_hidden where visible;
+create function uv_upsert_leak(x int) returns boolean
+  language plpgsql as $$ begin raise exception 'leaked %', x; end $$;
+insert into uv_upsert_view values (1, 0, true)
+  on conflict (id) do update set secret = excluded.secret
+  where uv_upsert_leak(uv_upsert_view.secret) returning *;
+select * from uv_upsert_hidden order by id;
+insert into uv_upsert_view values (2, 0, true)
+  on conflict (id) do update set secret = 333 returning *;
+create view uv_upsert_inner with (security_barrier) as
+  select * from uv_upsert_hidden where visible;
+create view uv_upsert_outer with (security_barrier) as
+  select * from uv_upsert_inner where uv_upsert_leak(secret);
+insert into uv_upsert_outer values (1, 0, true)
+  on conflict (id) do update set secret = 0;
+insert into uv_upsert_outer values (2, 0, true)
+  on conflict (id) do update set secret = 0;
+drop view uv_upsert_outer, uv_upsert_inner;
+drop view uv_upsert_view;
+drop function uv_upsert_leak(int);
+drop table uv_upsert_hidden;
+
 -- Test whole-row references to the view
 create table uv_iocu_tab (a int unique, b text);
 create view uv_iocu_view as
