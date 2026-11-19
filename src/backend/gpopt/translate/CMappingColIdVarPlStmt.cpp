@@ -146,7 +146,13 @@ CMappingColIdVarPlStmt::VarFromDXLNodeScId(const CDXLScalarIdent *dxlop)
 	// if lookup has failed in the first step, attempt lookup again using outer and inner contexts
 	if (0 == attno && nullptr != m_child_contexts)
 	{
-		GPOS_ASSERT(0 != m_child_contexts->Size());
+		// no child contexts to look in: an operator translated apart from
+		// the siblings it refers to, such as a leaf of an extension region
+		if (0 == m_child_contexts->Size())
+		{
+			GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXL2PlStmtAttributeNotFound,
+					   colid);
+		}
 
 		const CDXLTranslateContext *left_context = (*m_child_contexts)[0];
 
