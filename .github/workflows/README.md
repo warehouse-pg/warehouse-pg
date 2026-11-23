@@ -37,9 +37,9 @@ On push or PR, tests run automatically with these defaults:
 
 | Branch Type | Tests | EL Versions | Installcheck Target |
 |-------------|-------|-------------|---------------------|
-| `main` / `WHPG_*_STABLE` (push) | All (installcheck + orca-unit-tests) | All configured | `installcheck-world`, plus `installcheck-hot-standby` on EL 8 |
-| `ci/**` (push) | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `installcheck-hot-standby` on EL 8 |
-| PRs targeting `main` / `WHPG_*_STABLE` | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `installcheck-hot-standby` on EL 8 |
+| `main` / `WHPG_*_STABLE` (push) | All (installcheck + orca-unit-tests) | All configured | `installcheck-world`, plus `installcheck-hot-standby` and `extras` on EL 8 |
+| `ci/**` (push) | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `installcheck-hot-standby` and `extras` on EL 8 |
+| PRs targeting `main` / `WHPG_*_STABLE` | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `installcheck-hot-standby` and `extras` on EL 8 |
 
 > **Note:** Regular feature branch pushes (e.g., `feature/xyz`) do not trigger CI. Use `ci/` prefix or open a pull request.
 
@@ -57,6 +57,21 @@ On push or PR, tests run automatically with these defaults:
 > only in the Concourse `hot_standby` job. It uses that job's options
 > (`optimizer=off`, `jit=off`), EL 8 only, and ignores the `el_version` /
 > `installcheck_target` dispatch inputs.
+
+> **Extras:** a second extra combination (`installcheck-extras / EL8 /
+> optimizer=off`, `jit=off`) runs the small suites that neither
+> `installcheck-good` nor `installcheck-world` reaches, one after the other on
+> one cluster: PITR (`src/test/gpdb_pitr`), the isolation2 ic-proxy and ic-tcp
+> schedules, `installcheck-icudp` and the gpMgmt unit tests. Each suite picks
+> its interconnect through `PGOPTIONS`; a failing suite does not stop the ones
+> after it, and its `regression.diffs` is saved as `extras-<suite>-*` in the
+> test results. See `run_extras` in `run-installcheck.bash`. It also ignores the
+> dispatch inputs.
+
+> **Assertions:** WHPG is configured with `--enable-cassert` in every job, so
+> PRs meet the assertions before they are merged; `installcheck-icudp` also
+> needs the fault injection GUCs that only such a build has. Release packages
+> are built by their own pipeline, without it.
 
 #### Concurrency
 
@@ -117,7 +132,7 @@ On manual dispatch, you can customize:
 
 | Job | Description | Timeout |
 |-----|-------------|---------|
-| `installcheck` | Runs regression tests under both optimizers (GPORCA + Postgres planner), plus the `hot-standby` suite combination on EL 8 | 180 min |
+| `installcheck` | Runs regression tests under both optimizers (GPORCA + Postgres planner), plus the `hot-standby` and `extras` suite combinations on EL 8 | 180 min |
 | `orca-unit-tests` | Runs ORCA optimizer unit tests (see below) | 60 min |
 
 **ORCA Unit Tests Details:**
@@ -141,12 +156,13 @@ as literals in the `matrix` / `env` expressions.)
 | PRs and `ci/**` pushes | `8` | `installcheck-good` |
 | `workflow_dispatch` | per `el_version` input | per `installcheck_target` input |
 | any of the above (`suite: hot-standby` include) | `8` | `installcheck-hot-standby` |
+| any of the above (`suite: extras` include) | `8` | `extras` |
 
 Every `installcheck` run is multiplied by the `optimizer` matrix
 (`on` = GPORCA, `off` = Postgres planner), so both query optimizers are
 exercised on every push and PR. The `suite` dimension is `regress` for all
-of those; the single `hot-standby` include is added on top and is not
-multiplied.
+of those; the `hot-standby` and `extras` includes are added on top and are
+not multiplied.
 
 #### Debugging
 
