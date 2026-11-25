@@ -38,15 +38,30 @@ On push or PR, tests run automatically with these defaults:
 
 | Branch Type | Tests | EL Versions | Installcheck Target |
 |-------------|-------|-------------|---------------------|
-| `main` / `WHPG_*_STABLE` (push) | All (installcheck + orca-unit-tests) | All configured | `installcheck-world` |
-| `ci/**` (push) | All (installcheck + orca-unit-tests) | Default only | `installcheck-good` |
-| PRs targeting `main` / `WHPG_*_STABLE` | All (installcheck + orca-unit-tests) | Default only | `installcheck-good` |
+| `main` / `WHPG_*_STABLE` (push) | All (installcheck + orca-unit-tests) | All configured | `installcheck-world`, plus `extras` |
+| `ci/**` (push) | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `extras` |
+| PRs targeting `main` / `WHPG_*_STABLE` | All (installcheck + orca-unit-tests) | Default only | `installcheck-good`, plus `extras` |
 
 > **Note:** Regular feature branch pushes (e.g., `feature/xyz`) do not trigger CI. Use `ci/` prefix or open a pull request.
 
 > **Optimizer:** every `installcheck` job runs twice — once with `optimizer=on`
 > (GPORCA) and once with `optimizer=off` (the Postgres planner) — via the
 > `optimizer` matrix dimension, so both planners are covered on every push and PR.
+
+> **Extras:** one extra `installcheck` matrix combination
+> (`installcheck-extras / EL8 / optimizer=off`) runs the small suites that
+> neither `installcheck-good` nor `installcheck-world` reaches, one after the
+> other on one cluster: PITR (`src/test/gpdb_pitr`), the isolation2 ic-proxy and
+> ic-tcp schedules, `installcheck-icudp` and the gpMgmt unit tests. Each suite
+> picks its interconnect through `PGOPTIONS`; a failing suite does not stop the
+> ones after it, and its `regression.diffs` is saved as `extras-<suite>-*` in
+> the test results. See `run_extras` in `run-installcheck.bash`. It ignores the
+> `installcheck_target` dispatch input.
+
+> **Assertions:** WHPG is configured with `--enable-cassert` in every job, so
+> PRs meet the assertions before they are merged; `installcheck-icudp` also
+> needs the fault injection GUCs that only such a build has. Release packages
+> are built by their own pipeline, without it.
 
 #### Concurrency
 
@@ -114,7 +129,7 @@ On manual dispatch, you can customize:
 
 | Job | Description | Timeout |
 |-----|-------------|---------|
-| `installcheck` | Runs regression tests under both optimizers (GPORCA + Postgres planner) | 180 min |
+| `installcheck` | Runs regression tests under both optimizers (GPORCA + Postgres planner), plus the `extras` suite combination | 180 min |
 | `orca-unit-tests` | Runs ORCA optimizer unit tests (see below) | 60 min |
 
 **ORCA Unit Tests Details:**
@@ -130,13 +145,15 @@ This dual-build approach ensures the optimizer works correctly in both productio
 This branch is WHPG 6, so the major version is fixed at `6` and the CI matrix
 runs on EL 8; the installcheck target is computed inline per job (there is no
 `detect-config` job). Every `installcheck` job is multiplied by the `optimizer`
-matrix (`on` = GPORCA, `off` = Postgres planner).
+matrix (`on` = GPORCA, `off` = Postgres planner); the single `extras` include
+is added on top and is not multiplied.
 
 | Trigger | EL | Installcheck target |
 |---------|----|---------------------|
 | push to `WHPG_*_STABLE` | 8 | `installcheck-world` |
 | PRs and `ci/**` pushes | 8 | `installcheck-good` |
 | `workflow_dispatch` | 8 | per `installcheck_target` input |
+| any of the above (`suite: extras` include) | 8 | `extras` |
 
 #### Debugging
 
