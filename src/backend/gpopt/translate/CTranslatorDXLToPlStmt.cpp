@@ -5598,6 +5598,44 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 
 	child_plan = (Plan *) result;
 
+	if (CMD_INSERT == m_cmd_type)
+	{
+		// the optimizer does not know what the table access method needs
+		// to buffer for each partition it writes to, so it is here that
+		// the rows get grouped by partition where that keeps the buffers
+		// within bounds
+		//
+		// The Result has no estimates of its own yet; give it those of its
+		// child, for the Sort to be costed on, and drop them again if there
+		// is no Sort, as the Result is usually removed later on. The row
+		// count of the DML node is per segment, that of the child may not be.
+		CDXLOperatorCost *dml_costs =
+			CDXLPhysicalProperties::PdxlpropConvert(
+				dml_dxlnode->GetProperties())
+				->GetDXLOperatorCost();
+		double rows = ceil(CostFromStr(dml_costs->GetRowsOutStr()) /
+						   std::max(m_num_of_segments, (ULONG) 1));
+		Plan saved_result_plan = *result_plan;
+
+		result_plan->startup_cost = child_plan->lefttree->startup_cost;
+		result_plan->total_cost = child_plan->lefttree->total_cost;
+		result_plan->plan_width = child_plan->lefttree->plan_width;
+		result_plan->plan_rows = rows;
+
+		Plan *sort_plan = gpdb::MakeSortPlanForPartitionedInsert(
+			CMDIdGPDB::CastMdid(mdid_target_table)->Oid(), child_plan, rows,
+			m_dxl_to_plstmt_context->GetRTableEntriesList());
+		if (sort_plan != child_plan)
+		{
+			sort_plan->plan_node_id =
+				m_dxl_to_plstmt_context->GetNextPlanId();
+			SetParamIds(sort_plan);
+			child_plan = sort_plan;
+		}
+		else
+			*result_plan = saved_result_plan;
+	}
+
 	dml->operation = m_cmd_type;
 	dml->canSetTag = true;	// FIXME
 	dml->nominalRelation = index;

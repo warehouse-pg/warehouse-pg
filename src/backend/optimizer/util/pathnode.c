@@ -5596,6 +5596,14 @@ adjust_modifytable_subpaths(PlannerInfo *root, CmdType operation,
 		if (operation == CMD_INSERT)
 		{
 			subpath = create_motion_path_for_insert(root, targetPolicy, subpath);
+
+			/*
+			 * Sort after moving the rows, not before: a receiver interleaves
+			 * the rows of all senders, so rows that each sender sorted would
+			 * arrive spread over many partitions again. GPORCA puts its Sort
+			 * above the Motion as well.
+			 */
+			subpath = create_sort_path_for_partitioned_insert(root, rti, subpath);
 		}
 		else if (operation == CMD_DELETE)
 		{
