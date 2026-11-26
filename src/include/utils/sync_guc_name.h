@@ -179,6 +179,7 @@
 		"vmem_process_interrupt",
 		"wal_debug",
 		"wal_sender_timeout",
+		"whpg_aoco_insert_buffer_limit",
 		"whpg_enable_runtime_filter",
 		"whpg_enable_staged_scan",
 		"whpg_runtime_filter_force",

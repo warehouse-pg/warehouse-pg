@@ -370,12 +370,16 @@ AppendOnlyStorageWrite_OpenFile(AppendOnlyStorageWrite *storageWrite,
  * No error if the current is already closed.
  *
  * The new EOF of the segment file is returend in *newLogicalEof.
+ *
+ * With 'sync' false the file is not fsync'ed; the caller then has to see to
+ * that before the transaction commits.
  */
 void
 AppendOnlyStorageWrite_FlushAndCloseFile(
 										 AppendOnlyStorageWrite *storageWrite,
 										 int64 *newLogicalEof,
-										 int64 *fileLen_uncompressed)
+										 int64 *fileLen_uncompressed,
+										 bool sync)
 {
 	Assert(storageWrite != NULL);
 	Assert(storageWrite->isActive);
@@ -401,7 +405,7 @@ AppendOnlyStorageWrite_FlushAndCloseFile(
 	 * is not enqueued for an AO segment file that is written to disk on
 	 * primary.  Temp tables are not crash safe, no need to fsync them.
 	 */
-	if (!RelFileNodeBackendIsTemp(storageWrite->relFileNode) &&
+	if (sync && !RelFileNodeBackendIsTemp(storageWrite->relFileNode) &&
 		FileSync(storageWrite->file, WAIT_EVENT_DATA_FILE_SYNC) != 0)
 		ereport(ERROR,
 				(errcode_for_file_access(),
@@ -444,7 +448,8 @@ AppendOnlyStorageWrite_TransactionFlushAndCloseFile(AppendOnlyStorageWrite *stor
 
 	AppendOnlyStorageWrite_FlushAndCloseFile(storageWrite,
 											 newLogicalEof,
-											 fileLen_uncompressed);
+											 fileLen_uncompressed,
+											 true);
 }
 
 

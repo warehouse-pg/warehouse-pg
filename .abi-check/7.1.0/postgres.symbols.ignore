@@ -26,3 +26,4 @@ NextRecordTypmod
 build_tuple_node_list
 fmgr_builtins
 DropDatabaseDirectories
+AppendOnlyStorageWrite_FlushAndCloseFile

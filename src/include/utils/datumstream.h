@@ -291,6 +291,7 @@ extern void datumstreamread_open_file(
 						  int version);
 
 extern void datumstreamwrite_close_file(DatumStreamWrite * ds);
+extern void datumstreamwrite_close_file_ext(DatumStreamWrite * ds, bool sync);
 extern void datumstreamread_close_file(DatumStreamRead * ds);
 extern void destroy_datumstreamwrite(DatumStreamWrite * ds);
 extern void destroy_datumstreamread(DatumStreamRead * ds);

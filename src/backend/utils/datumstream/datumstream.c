@@ -854,10 +854,20 @@ datumstreamread_open_file(DatumStreamRead * ds, char *fn, int64 eof, int64 eofUn
 void
 datumstreamwrite_close_file(DatumStreamWrite * ds)
 {
-	AppendOnlyStorageWrite_TransactionFlushAndCloseFile(
-														&ds->ao_write,
-														&ds->eof,
-														&ds->eofUncompress);
+	datumstreamwrite_close_file_ext(ds, true);
+}
+
+/*
+ * Like datumstreamwrite_close_file(), but with 'sync' false the file is not
+ * fsync'ed: the caller must make sure that happens before commit.
+ */
+void
+datumstreamwrite_close_file_ext(DatumStreamWrite * ds, bool sync)
+{
+	AppendOnlyStorageWrite_FlushAndCloseFile(&ds->ao_write,
+											 &ds->eof,
+											 &ds->eofUncompress,
+											 sync);
 
 	/*
 	 * Add the access method "compression" saving.
