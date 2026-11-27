@@ -41,6 +41,11 @@ function generate_gpdb_certs() {
     cat serverca.crt >> serverroot.crt
 
     cp serverroot.crt ${CLIENT_CERTS_PATH}/root.crt
+    # With gp_internal_tls the server certificate of a segment is issued by
+    # the cluster CA (see configure_ssl.sh), so the client trusts that too.
+    if [[ -n "${INTERNAL_TLS_CA}" ]]; then
+        cat "${INTERNAL_TLS_CA}" >> ${CLIENT_CERTS_PATH}/root.crt
+    fi
     chmod 600 *.key
     popd
 }
@@ -60,7 +65,9 @@ function update_gpdb_certs() {
             if [[ ${CERTS_PATH} -ef $(dirname $dir) ]]; then
                 echo "$(dirname $dir) already has certs"
             else
-                cp -rf ${CERTS_PATH}/server.* $(dirname $dir)/
+                if [[ -z "${INTERNAL_TLS_CA}" ]]; then
+                    cp -rf ${CERTS_PATH}/server.* $(dirname $dir)/
+                fi
                 cp -rf ${CERTS_PATH}/root.crt $(dirname $dir)/
             fi
         done

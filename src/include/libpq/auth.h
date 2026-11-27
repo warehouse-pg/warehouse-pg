@@ -23,6 +23,7 @@ extern char *pg_krb_realm;
 
 extern void ClientAuthentication(Port *port);
 extern void FakeClientAuthentication(Port *port);  /* GPDB only */
+extern void MirrorClientAuthentication(Port *port);	/* GPDB only */
 
 /* Hook for plugins to get control in ClientAuthentication() */
 typedef void (*ClientAuthentication_hook_type) (Port *, int);
