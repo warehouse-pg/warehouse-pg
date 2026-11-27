@@ -937,10 +937,12 @@ relOptionsHaveBlockDirectory(Datum reloptions)
 	return result;
 }
 
-void
-validate_and_adjust_options(StdRdOptions *result,
-							relopt_value *options,
-							int num_options, relopt_kind kind, bool validate)
+static void
+validate_and_adjust_options_internal(StdRdOptions *result,
+									 relopt_value *options,
+									 int num_options, relopt_kind kind,
+									 bool validate,
+									 const StdRdOptions *defaults)
 {
 	int			i;
 	relopt_value *blocksize_opt;
@@ -953,23 +955,23 @@ validate_and_adjust_options(StdRdOptions *result,
 	 * Firstly, for AO/CO tables, if anything is not set in the options but has
 	 * been specified by gp_default_storage_options before, use them.
 	 */
-	if (ao_storage_opts &&
+	if (defaults &&
 		KIND_IS_APPENDOPTIMIZED(kind))
 	{
 		if (!(get_option_set(options, num_options, SOPT_BLOCKSIZE)))
-			result->blocksize = ao_storage_opts->blocksize;
+			result->blocksize = defaults->blocksize;
 
 		if (!(get_option_set(options, num_options, SOPT_COMPLEVEL)))
-			result->compresslevel = ao_storage_opts->compresslevel;
+			result->compresslevel = defaults->compresslevel;
 
 		if (!(get_option_set(options, num_options, SOPT_COMPTYPE)))
-			strlcpy(result->compresstype, ao_storage_opts->compresstype, sizeof(result->compresstype));
+			strlcpy(result->compresstype, defaults->compresstype, sizeof(result->compresstype));
 
 		if (!(get_option_set(options, num_options, SOPT_CHECKSUM)))
-			result->checksum = ao_storage_opts->checksum;
+			result->checksum = defaults->checksum;
 
 		if (!(get_option_set(options, num_options, SOPT_BLOCKDIRECTORY)))
-			result->blockdirectory = ao_storage_opts->blockdirectory;
+			result->blockdirectory = defaults->blockdirectory;
 	}
 
 	/* blocksize */
@@ -1161,6 +1163,35 @@ validate_and_adjust_options(StdRdOptions *result,
 	{
 		result->compresslevel = setDefaultCompressionLevel(result->compresstype);
 	}
+}
+
+void
+validate_and_adjust_options(StdRdOptions *result,
+							relopt_value *options,
+							int num_options, relopt_kind kind, bool validate)
+{
+	validate_and_adjust_options_internal(result, options, num_options, kind,
+										 validate, ao_storage_opts);
+}
+
+/*
+ * Validate a new value of gp_default_storage_options.
+ *
+ * An option the new value leaves out keeps the value the caller has put in
+ * *result, not the one of the current setting.  The current setting
+ * (ao_storage_opts) is neither consulted nor changed: this runs in the GUC
+ * check hook, which is also called for a value that is never assigned, e.g.
+ * a SET that fails, ALTER ROLE ... SET, or a role or database setting that
+ * a setting from a higher-priority source overrides at backend start, as on
+ * a QE that gets the QD's value with its startup options.
+ */
+void
+validate_default_storage_options(StdRdOptions *result,
+								 relopt_value *options, int num_options)
+{
+	validate_and_adjust_options_internal(result, options, num_options,
+										 RELOPT_KIND_APPENDOPTIMIZED, true,
+										 NULL);
 }
 
 /*
