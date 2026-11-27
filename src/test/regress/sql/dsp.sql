@@ -470,6 +470,67 @@ select c.relname, am.amname, c.relkind, c.reloptions
 
 RESET gp_default_storage_options;
 
+-- A role or database setting of gp_default_storage_options must be in effect
+-- on the QEs too.  A QE gets the QD's value with its startup options, and
+-- applying the lower-priority role setting after that only runs the GUC check
+-- hook, which must not change the defaults in effect: the tables used to get
+-- no compression in their reloptions on the segments, and ALTER TABLE SET of
+-- a storage option then rewrote the table on the QEs only, failing with "no
+-- pre-assigned OID".
+drop database if exists dsp4;
+create database dsp4;
+alter role current_user in database dsp4
+	set gp_default_storage_options = 'compresstype=zlib,compresslevel=5';
+\c dsp4
+show gp_default_storage_options;
+create table dsp4_co (a int) with (appendoptimized=true, orientation=column)
+	distributed by (a);
+create table dsp4_ao (a int) with (appendoptimized=true) distributed by (a);
+insert into dsp4_co select generate_series(1, 100);
+insert into dsp4_ao select generate_series(1, 100);
+select relname, reloptions from pg_class
+	where relname in ('dsp4_co', 'dsp4_ao') order by relname;
+-- The segments must have the same reloptions as the coordinator.
+select relname, reloptions from gp_dist_random('pg_class')
+	where relname in ('dsp4_co', 'dsp4_ao')
+except
+select relname, reloptions from pg_class
+	where relname in ('dsp4_co', 'dsp4_ao');
+alter table dsp4_co set (compresslevel=5);
+alter table dsp4_ao set (compresslevel=5);
+alter table dsp4_co set (compresslevel=3);
+alter table dsp4_ao set (compresslevel=3);
+select relname, reloptions from pg_class
+	where relname in ('dsp4_co', 'dsp4_ao') order by relname;
+select relname, reloptions from gp_dist_random('pg_class')
+	where relname in ('dsp4_co', 'dsp4_ao')
+except
+select relname, reloptions from pg_class
+	where relname in ('dsp4_co', 'dsp4_ao');
+select count(*) from dsp4_co;
+select count(*) from dsp4_ao;
+
+-- Neither must a value that fails validation, nor the validation of the value
+-- given to ALTER ROLE SET.
+set gp_default_storage_options = 'compresstype=zlib,compresslevel=3';
+set gp_default_storage_options = 'compresslevel=-1';
+show gp_default_storage_options;
+create table dsp4_s1 (a int) with (appendoptimized=true) distributed by (a);
+alter role current_user in database dsp4
+	set gp_default_storage_options = 'blocksize=65536';
+show gp_default_storage_options;
+create table dsp4_s2 (a int) with (appendoptimized=true) distributed by (a);
+select relname, reloptions from pg_class
+	where relname in ('dsp4_s1', 'dsp4_s2') order by relname;
+select relname, reloptions from gp_dist_random('pg_class')
+	where relname in ('dsp4_s1', 'dsp4_s2')
+except
+select relname, reloptions from pg_class
+	where relname in ('dsp4_s1', 'dsp4_s2');
+RESET gp_default_storage_options;
+\c postgres
+drop database dsp4;
+
 -- cleanup
 \c postgres
 

@@ -5572,8 +5572,8 @@ storageOptToString(const StdRdOptions *ao_opts)
 }
 
 /*
- * Parse new value of storage options.  Update both, the GUC and
- * global ao_storage_opts object.
+ * Parse and validate a new value of storage options.  The assign hook
+ * installs it in the global ao_storage_opts object.
  */
 static bool
 check_gp_default_storage_options(char **newval, void **extra, GucSource source)
@@ -5586,13 +5586,13 @@ check_gp_default_storage_options(char **newval, void **extra, GucSource source)
 				(errcode(ERRCODE_OUT_OF_MEMORY),
 				 errmsg("out of memory")));
 
-	resetAOStorageOpts(newopts);
-
 	/*
-	 * Discard any existing values in gp_default_storage_options,
-	 * we will only use the new ones.
+	 * Options the new value leaves out take the factory defaults, not the
+	 * ones of the current setting.  Don't touch the current setting here:
+	 * the check hook also runs for values that are never assigned, see
+	 * validate_default_storage_options().
 	 */
-	resetDefaultAOStorageOpts();
+	resetAOStorageOpts(newopts);
 
 	/*
 	 * Perform identical validations as in case of options specified
@@ -5609,7 +5609,7 @@ check_gp_default_storage_options(char **newval, void **extra, GucSource source)
 
 		/* Use the same routine as for "WITH (...)" clause to validate the options. */
 		options = parseRelOptions(newopts_datum, /* validate */ true, RELOPT_KIND_APPENDOPTIMIZED, &num_options);
-		validate_and_adjust_options(newopts, options, num_options, RELOPT_KIND_APPENDOPTIMIZED, /* validate */ true);
+		validate_default_storage_options(newopts, options, num_options);
 		free_options_deep(options, num_options);
 	}
 
