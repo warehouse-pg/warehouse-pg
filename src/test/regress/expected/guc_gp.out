@@ -838,3 +838,32 @@ GP_IGNORE:(4 rows)
 
 reset gp_force_random_redistribution;
 reset optimizer;
+-- Test that a GUC restore queued while an extended-protocol query is bound does
+-- not commit the client's implicit transaction before Describe/Execute, which
+-- dropped the unnamed portal and failed with 'portal "" does not exist', and
+-- that the restore still reaches the segments once the transaction is done.
+-- Both functions change and restore a synced GUC when they are constant-folded
+-- at plan time.  guc_xq_dispatch also runs a query on the segments, so the QEs
+-- it creates start with its DateStyle and need the restore afterwards.
+-- current_setting() runs on the coordinator, so read the segments' value
+-- through a volatile plpgsql function.
+CREATE FUNCTION guc_xq_seg_setting(text) RETURNS text VOLATILE LANGUAGE plpgsql
+AS $$ BEGIN RETURN current_setting($1); END; $$;
+CREATE FUNCTION guc_xq_imm(int) RETURNS int IMMUTABLE LANGUAGE sql
+SET search_path TO pg_catalog AS 'SELECT $1';
+CREATE FUNCTION guc_xq_dispatch(int) RETURNS int IMMUTABLE LANGUAGE plpgsql
+SET DateStyle TO 'German' AS $$
+BEGIN
+    PERFORM DISTINCT guc_xq_seg_setting('DateStyle') FROM gp_dist_random('gp_id');
+    RETURN $1;
+END;
+$$;
+\! ./guc_restore_extended_query dbname=regression
+dispatching function folded at Bind: 1
+coordinator DateStyle: Postgres, MDY
+segment DateStyle: Postgres, MDY
+function folded at Bind: 2
+function folded at Bind with a parameter: 3
+DROP FUNCTION guc_xq_imm(int);
+DROP FUNCTION guc_xq_dispatch(int);
+DROP FUNCTION guc_xq_seg_setting(text);

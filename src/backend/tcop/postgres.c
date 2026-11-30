@@ -5419,8 +5419,18 @@ PostgresMain(int argc, char *argv[],
 		if (ignore_till_sync && firstchar != EOF)
 			continue;
 
-		/* last txn abort, try to synchronize guc to cached QE */
-		if(Gp_role == GP_ROLE_DISPATCH && gp_guc_restore_list)
+		/*
+		 * last txn abort, try to synchronize guc to cached QE
+		 *
+		 * WHPG: not while a transaction command is still open, i.e. between
+		 * extended-protocol messages before Sync.  restore_guc_to_QE() commits
+		 * the transaction it runs in, which would end the client's implicit
+		 * transaction under it and drop its unnamed portal, so a following
+		 * Describe or Execute fails with 'portal "" does not exist'.  The
+		 * restore runs at the first message after Sync instead, just as a
+		 * multi-statement simple Query restores only after the whole message.
+		 */
+		if (Gp_role == GP_ROLE_DISPATCH && gp_guc_restore_list && !xact_started)
 			restore_guc_to_QE();
 
 
