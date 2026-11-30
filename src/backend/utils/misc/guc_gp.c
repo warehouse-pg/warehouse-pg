@@ -121,6 +121,12 @@ List	   *gp_guc_list_for_no_plan;
 List       *gp_guc_restore_list = NIL;
 bool        gp_guc_need_restore = false;
 
+/*
+ * WHPG: true once a QE has been started in the current transaction, i.e. got
+ * the QD's GUC values of that moment as its session values.
+ */
+bool		whpg_qe_started_in_xact = false;
+
 char	   *Debug_dtm_action_sql_command_tag;
 
 bool		Debug_shareinput_xslice = false;

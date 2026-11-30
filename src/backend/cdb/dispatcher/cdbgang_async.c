@@ -183,6 +183,12 @@ create_gang_retry:
 						(errcode(ERRCODE_GP_INTERCONNECTION_ERROR),
 						 errmsg("failed to construct connectionstring")));
 
+			/*
+			 * WHPG: the new QE takes the QD's current GUC values as its
+			 * session values, see AtEOXact_GUC().
+			 */
+			whpg_qe_started_in_xact = true;
+
 			/* start connection in asynchronous way */
 			cdbconn_doConnectStart(segdbDesc, gpqeid, options, diff_options);
 
