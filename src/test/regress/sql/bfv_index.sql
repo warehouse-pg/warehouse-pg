@@ -771,3 +771,33 @@ select count(pad) from bfv_index_hash_heap where h in (
   21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
   41, 42, 43, 44, 45, 46, 47, 48, 49, 50);
 drop table bfv_index_hash_heap;
+
+-- WHPG: the recheck of a bitmap heap scan on a partitioned table has to
+-- address the columns of each leaf by the leaf's own attribute numbers.  A
+-- BRIN bitmap is lossy, so every row is rechecked.  None of the leaves below
+-- is laid out like the root: the root lost a column, the first leaf was
+-- created after that, the other two were attached with their columns in
+-- another order.  The last one is column-oriented: such a table also takes
+-- the columns it has to read for the recheck from that condition.
+create table bfv_index_recheck (junk int, id int, a int, k int, pad text)
+  distributed by (id) partition by range (k);
+alter table bfv_index_recheck drop column junk;
+create table bfv_index_recheck_1 partition of bfv_index_recheck
+  for values from (1) to (10001);
+create table bfv_index_recheck_2 (k int, a int, id int, pad text) distributed by (id);
+alter table bfv_index_recheck attach partition bfv_index_recheck_2
+  for values from (10001) to (20001);
+create table bfv_index_recheck_3 (pad text, k int, id int, a int) using ao_column distributed by (id);
+alter table bfv_index_recheck attach partition bfv_index_recheck_3
+  for values from (20001) to (30001);
+insert into bfv_index_recheck select g * 3, g % 7, g, 'x' from generate_series(1, 30000) g;
+create index bfv_index_recheck_k on bfv_index_recheck using brin (k) with (pages_per_range = 1);
+analyze bfv_index_recheck;
+set enable_seqscan = off;
+set optimizer_enable_dynamictablescan = off;
+explain (costs off)
+select count(pad), sum(a) from bfv_index_recheck where k >= 9000 and k < 21000;
+select count(pad), sum(a) from bfv_index_recheck where k >= 9000 and k < 21000;
+reset enable_seqscan;
+reset optimizer_enable_dynamictablescan;
+drop table bfv_index_recheck;

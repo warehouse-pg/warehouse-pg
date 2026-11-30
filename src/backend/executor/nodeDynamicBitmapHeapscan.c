@@ -166,6 +166,7 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 	{
 		change_varattnos_of_a_varno((Node*)scanState->ps.plan->qual, attMap, node->scanrelid);
 		change_varattnos_of_a_varno((Node*)scanState->ps.plan->targetlist, attMap, node->scanrelid);
+		change_varattnos_of_a_varno((Node*)plan->bitmapheapscan.bitmapqualorig, attMap, node->scanrelid);
 
 		/*
 		 * Now that the varattno mapping has been changed, change the relation that
