@@ -225,8 +225,13 @@ _bitmap_xlog_insert_bitmapwords(XLogRecPtr lsn, XLogReaderState *record)
 
 		bitmapBuffers[bmpageno] = bitmapBuffer;
 
+		/*
+		 * The LOV item's tail is the last page of the batch, however each
+		 * page is redone: a page restored from a full-page image counts too.
+		 */
+		XLogRecGetBlockTag(record, bmpageno + 1, NULL, NULL, &last_blkno);
 		if (bmpageno == 0)
-			first_blkno = last_blkno = BufferGetBlockNumber(bitmapBuffer);
+			first_blkno = last_blkno;
 
 		if (action == BLK_NEEDS_REDO)
 		{
@@ -236,7 +241,7 @@ _bitmap_xlog_insert_bitmapwords(XLogRecPtr lsn, XLogReaderState *record)
 			 */
 			xlrecptr = XLogRecGetBlockData(record, bmpageno + 1, NULL);
 			xlrec_perpage = (xl_bm_bitmapwords_perpage *) xlrecptr;
-			last_blkno = xlrec_perpage->bmp_blkno;
+			Assert(xlrec_perpage->bmp_blkno == last_blkno);
 			bm_next_blkno = xlrec_perpage->bm_next_blkno;
 			xlrecptr += sizeof(xl_bm_bitmapwords_perpage);
 			hwords = (BM_HRL_WORD *) xlrecptr;
