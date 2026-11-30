@@ -32,6 +32,7 @@
 #include "access/bitmap_xlog.h"
 #include "access/distributedlog.h"
 #include "cdb/cdbappendonlyxlog.h"
+#include "replication/slot_xlog.h"
 
 
 /* must be kept in sync with RmgrData definition in xlog_internal.h */

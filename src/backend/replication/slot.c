@@ -41,10 +41,12 @@
 
 #include "access/transam.h"
 #include "access/xlog_internal.h"
+#include "access/xloginsert.h"
 #include "common/string.h"
 #include "miscadmin.h"
 #include "pgstat.h"
 #include "replication/slot.h"
+#include "replication/slot_xlog.h"
 #include "replication/walsender_private.h"
 #include "storage/fd.h"
 #include "storage/proc.h"
@@ -110,6 +112,14 @@ static void ReplicationSlotDropPtr(ReplicationSlot *slot);
 static void RestoreSlotFromDisk(const char *name);
 static void CreateSlotOnDisk(ReplicationSlot *slot);
 static void SaveSlotToPath(ReplicationSlot *slot, const char *path, int elevel);
+static void LogSlotState(const ReplicationSlotPersistentData *data);
+
+/*
+ * Checkpoint flushes must not emit WAL: a shutdown checkpoint requires its
+ * record to be the last one.  State changes that matter are logged when they
+ * are saved by the slot's owner, not by the checkpointer.
+ */
+static bool in_slot_checkpoint = false;
 
 /*
  * Report shared-memory space needed by ReplicationSlotShmemInit.
@@ -626,6 +636,21 @@ ReplicationSlotDropPtr(ReplicationSlot *slot)
 	 * create a slot with the same name.
 	 */
 	LWLockAcquire(ReplicationSlotAllocationLock, LW_EXCLUSIVE);
+
+	/* Tell physical standbys to drop their copy of a persistent logical slot */
+	if (slot->data.database != InvalidOid &&
+		slot->data.persistency == RS_PERSISTENT &&
+		wal_level >= WAL_LEVEL_LOGICAL &&
+		!RecoveryInProgress())
+	{
+		xl_replslot_drop xlrec;
+
+		memset(&xlrec, 0, sizeof(xlrec));
+		xlrec.name = slot->data.name;
+		XLogBeginInsert();
+		XLogRegisterData((char *) &xlrec, sizeof(xlrec));
+		(void) XLogInsert(RM_REPLSLOT_ID, XLOG_REPLSLOT_DROP);
+	}
 
 	/* Generate pathnames. */
 	sprintf(path, "pg_replslot/%s", NameStr(slot->data.name));
@@ -1356,6 +1381,35 @@ restart:
 }
 
 /*
+ * WAL-log the state of every persistent logical slot, so that mirrors that
+ * missed earlier records (rebuilt or rejoined) catch up.
+ */
+void
+LogReplicationSlotStates(void)
+{
+	int			i;
+
+	if (max_replication_slots <= 0 || wal_level < WAL_LEVEL_LOGICAL ||
+		RecoveryInProgress())
+		return;
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *s = &ReplicationSlotCtl->replication_slots[i];
+		ReplicationSlotPersistentData data;
+
+		if (!s->in_use)
+			continue;
+		SpinLockAcquire(&s->mutex);
+		data = s->data;
+		SpinLockRelease(&s->mutex);
+		LogSlotState(&data);
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+}
+
+/*
  * Flush all replication slots to disk.
  *
  * This needn't actually be part of a checkpoint, but it's a convenient
@@ -1377,6 +1431,7 @@ CheckPointReplicationSlots(void)
 	 */
 	LWLockAcquire(ReplicationSlotAllocationLock, LW_SHARED);
 
+	in_slot_checkpoint = true;
 	for (i = 0; i < max_replication_slots; i++)
 	{
 		ReplicationSlot *s = &ReplicationSlotCtl->replication_slots[i];
@@ -1389,6 +1444,7 @@ CheckPointReplicationSlots(void)
 		sprintf(path, "pg_replslot/%s", NameStr(s->data.name));
 		SaveSlotToPath(s, path, LOG);
 	}
+	in_slot_checkpoint = false;
 	LWLockRelease(ReplicationSlotAllocationLock);
 }
 
@@ -1665,7 +1721,210 @@ SaveSlotToPath(ReplicationSlot *slot, const char *dir, int elevel)
 		slot->dirty = false;
 	SpinLockRelease(&slot->mutex);
 
+	/*
+	 * Ship the state we just persisted to physical standbys.  This runs
+	 * before callers advance the in-memory xmin horizon, so the record
+	 * precedes any vacuum WAL that relies on the new catalog_xmin.
+	 */
+	LogSlotState(&cp.slotdata);
+
 	LWLockRelease(&slot->io_in_progress_lock);
+}
+
+/*
+ * WAL-log the state of a persistent logical slot so that mirrors can
+ * reconstruct it.  Not done during recovery: a mirror applies these records.
+ */
+static void
+LogSlotState(const ReplicationSlotPersistentData *data)
+{
+	xl_replslot_upsert xlrec;
+
+	if (in_slot_checkpoint ||
+		data->database == InvalidOid ||
+		data->persistency != RS_PERSISTENT ||
+		wal_level < WAL_LEVEL_LOGICAL ||
+		RecoveryInProgress())
+		return;
+
+	memset(&xlrec, 0, sizeof(xlrec));
+	xlrec.name = data->name;
+	xlrec.database = data->database;
+	xlrec.persistency = data->persistency;
+	xlrec.xmin = data->xmin;
+	xlrec.catalog_xmin = data->catalog_xmin;
+	xlrec.restart_lsn = data->restart_lsn;
+	xlrec.invalidated_at = data->invalidated_at;
+	xlrec.confirmed_flush = data->confirmed_flush;
+	xlrec.plugin = data->plugin;
+
+	XLogBeginInsert();
+	XLogRegisterData((char *) &xlrec, sizeof(xlrec));
+	(void) XLogInsert(RM_REPLSLOT_ID, XLOG_REPLSLOT_UPSERT);
+}
+
+/*
+ * Redo of XLOG_REPLSLOT_UPSERT on a standby: create the slot, or move it
+ * forward, and persist it so it survives a mirror restart and promotion.
+ */
+static void
+ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec)
+{
+	ReplicationSlot *slot = NULL;
+	ReplicationSlot *existing = NULL;
+	bool		fresh = false;
+	char		path[MAXPGPATH];
+	int			i;
+
+	if (max_replication_slots <= 0 || wal_level < WAL_LEVEL_LOGICAL)
+		return;
+
+	/* the WAL this slot needs may never have reached this mirror */
+	if (!XLogRecPtrIsInvalid(xlrec->restart_lsn))
+	{
+		XLogSegNo	segno;
+		XLogSegNo	lastRemoved = XLogGetLastRemovedSegno();
+
+		XLByteToSeg(xlrec->restart_lsn, segno, wal_segment_size);
+		if (segno <= lastRemoved)
+		{
+			ereport(LOG,
+					(errmsg("not creating replication slot \"%s\" on standby: required WAL has been removed",
+							NameStr(xlrec->name))));
+			return;
+		}
+	}
+
+	LWLockAcquire(ReplicationSlotAllocationLock, LW_EXCLUSIVE);
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *s = &ReplicationSlotCtl->replication_slots[i];
+
+		if (s->in_use && strcmp(NameStr(xlrec->name), NameStr(s->data.name)) == 0)
+			existing = s;
+		if (!s->in_use && slot == NULL)
+			slot = s;
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+
+	if (existing != NULL)
+	{
+		/*
+		 * The primary is authoritative: take its state even if it is older
+		 * than ours (a rejoined former primary may hold a stale, newer copy).
+		 * Replaying older records after a restart passes through older
+		 * states, which is safe: an older slot only retains more.
+		 */
+		if (existing->active_pid != 0)
+		{
+			LWLockRelease(ReplicationSlotAllocationLock);
+			return;
+		}
+		slot = existing;
+	}
+	else
+	{
+		/* a slot that is still being created has nothing to decode from */
+		if (XLogRecPtrIsInvalid(xlrec->restart_lsn))
+		{
+			LWLockRelease(ReplicationSlotAllocationLock);
+			return;
+		}
+		if (slot == NULL)
+		{
+			LWLockRelease(ReplicationSlotAllocationLock);
+			ereport(WARNING,
+					(errmsg("all replication slots are in use, cannot create slot \"%s\" on standby",
+							NameStr(xlrec->name))));
+			return;
+		}
+		fresh = true;
+	}
+
+	LWLockAcquire(&slot->io_in_progress_lock, LW_EXCLUSIVE);
+	SpinLockAcquire(&slot->mutex);
+	slot->data.name = xlrec->name;
+	slot->data.database = xlrec->database;
+	slot->data.persistency = RS_PERSISTENT;
+	slot->data.xmin = xlrec->xmin;
+	slot->data.catalog_xmin = xlrec->catalog_xmin;
+	slot->data.restart_lsn = xlrec->restart_lsn;
+	slot->data.invalidated_at = xlrec->invalidated_at;
+	slot->data.confirmed_flush = xlrec->confirmed_flush;
+	slot->data.plugin = xlrec->plugin;
+	slot->effective_xmin = xlrec->xmin;
+	slot->effective_catalog_xmin = xlrec->catalog_xmin;
+	slot->candidate_catalog_xmin = InvalidTransactionId;
+	slot->candidate_xmin_lsn = InvalidXLogRecPtr;
+	slot->candidate_restart_valid = InvalidXLogRecPtr;
+	slot->candidate_restart_lsn = InvalidXLogRecPtr;
+	slot->dirty = true;
+	slot->just_dirtied = true;
+	SpinLockRelease(&slot->mutex);
+	LWLockRelease(&slot->io_in_progress_lock);
+
+	if (fresh)
+	{
+		CreateSlotOnDisk(slot);
+
+		LWLockAcquire(ReplicationSlotControlLock, LW_EXCLUSIVE);
+		slot->in_use = true;
+		slot->active_pid = 0;
+		LWLockRelease(ReplicationSlotControlLock);
+	}
+	else
+	{
+		sprintf(path, "pg_replslot/%s", NameStr(slot->data.name));
+		SaveSlotToPath(slot, path, ERROR);
+	}
+
+	LWLockRelease(ReplicationSlotAllocationLock);
+
+	ReplicationSlotsComputeRequiredXmin(false);
+	ReplicationSlotsComputeRequiredLSN();
+}
+
+static void
+ReplicationSlotDropRedo(xl_replslot_drop *xlrec)
+{
+	ReplicationSlot *target = NULL;
+	int			i;
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *s = &ReplicationSlotCtl->replication_slots[i];
+
+		if (s->in_use && strcmp(NameStr(xlrec->name), NameStr(s->data.name)) == 0)
+		{
+			target = s;
+			break;
+		}
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+
+	if (target != NULL && target->active_pid == 0)
+		ReplicationSlotDropPtr(target);
+}
+
+void
+replslot_redo(XLogReaderState *record)
+{
+	uint8		info = XLogRecGetInfo(record) & ~XLR_INFO_MASK;
+
+	switch (info)
+	{
+		case XLOG_REPLSLOT_UPSERT:
+			ReplicationSlotUpsertRedo((xl_replslot_upsert *) XLogRecGetData(record));
+			break;
+		case XLOG_REPLSLOT_DROP:
+			ReplicationSlotDropRedo((xl_replslot_drop *) XLogRecGetData(record));
+			break;
+		default:
+			elog(PANIC, "replslot_redo: unknown op code %u", info);
+	}
 }
 
 /*
