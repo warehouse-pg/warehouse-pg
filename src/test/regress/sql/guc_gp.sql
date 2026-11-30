@@ -426,6 +426,133 @@ SELECT count(nspname) FROM gp_dist_random('pg_namespace') WHERE nspname LIKE 'pg
 DROP TABLE just_a_temp_table;
 RESET search_path;
 
+-- A gang created while a function's SET option, or a SET / SET LOCAL in a
+-- transaction block, is in effect must not keep that value after the QD has
+-- gone back.  Each case starts a new session, so that its first dispatch
+-- creates the gangs.  guc_stale_check() reads DateStyle on the QD, on the
+-- writer gang (through the UPDATE) and on reader gangs; current_setting()
+-- itself runs on the QD, so the segments are read through a volatile
+-- plpgsql function.
+CREATE FUNCTION guc_stale_seg_setting(text) RETURNS text VOLATILE LANGUAGE plpgsql
+AS $$ BEGIN RETURN current_setting($1); END; $$;
+CREATE FUNCTION guc_stale_german() RETURNS int LANGUAGE plpgsql
+SET DateStyle TO 'German' AS $$
+BEGIN
+    PERFORM DISTINCT guc_stale_seg_setting('DateStyle') FROM gp_dist_random('gp_id');
+    RETURN 1;
+END;
+$$;
+CREATE FUNCTION guc_stale_inside() RETURNS text LANGUAGE plpgsql
+SET DateStyle TO 'German' AS $$
+BEGIN
+    RETURN (SELECT string_agg(s, ',') FROM
+            (SELECT DISTINCT guc_stale_seg_setting('DateStyle') s FROM gp_dist_random('gp_id')) x);
+END;
+$$;
+CREATE TABLE guc_stale_w(id int, v text) DISTRIBUTED BY (id);
+INSERT INTO guc_stale_w SELECT g FROM generate_series(1, 30) g;
+CREATE FUNCTION guc_stale_check(OUT qd text, OUT writer text, OUT reader text)
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE guc_stale_w SET v = guc_stale_seg_setting('DateStyle');
+    SELECT string_agg(DISTINCT v, ',') INTO writer FROM guc_stale_w;
+    SELECT string_agg(s, ',') INTO reader FROM
+        (SELECT DISTINCT guc_stale_seg_setting('DateStyle') s FROM gp_dist_random('gp_id')) x;
+    qd := current_setting('DateStyle');
+END;
+$$;
+-- The segments do not get a function's SET option, whether or not the
+-- function creates the gangs.
+\c regression
+SELECT guc_stale_inside();
+-- A function's SET option in a transaction block.
+\c regression
+BEGIN;
+SELECT guc_stale_german();
+SELECT * FROM guc_stale_check();
+COMMIT;
+SELECT * FROM guc_stale_check();
+\c regression
+BEGIN;
+SELECT guc_stale_german();
+ROLLBACK;
+SELECT * FROM guc_stale_check();
+-- ... and in a multi-statement Query, which runs in an implicit block.
+\c regression
+SELECT guc_stale_german() \; SELECT 1;
+SELECT * FROM guc_stale_check();
+-- SET is in effect on the segments until ROLLBACK.
+\c regression
+BEGIN;
+SET DateStyle TO 'German';
+SELECT * FROM guc_stale_check();
+ROLLBACK;
+SELECT * FROM guc_stale_check();
+-- SET LOCAL until the end of the transaction.
+\c regression
+BEGIN;
+SET LOCAL DateStyle TO 'German';
+SELECT * FROM guc_stale_check();
+COMMIT;
+SELECT * FROM guc_stale_check();
+-- The same with gangs that exist before the block: SET reaches the idle
+-- reader gangs, which must not keep it after ROLLBACK; a SET LOCAL does not
+-- stay on them.
+\c regression
+SELECT * FROM guc_stale_check();
+BEGIN;
+SET DateStyle TO 'German';
+ROLLBACK;
+SELECT * FROM guc_stale_check();
+BEGIN;
+SET LOCAL DateStyle TO 'German';
+COMMIT;
+SELECT * FROM guc_stale_check();
+-- SET LOCAL in a subtransaction of a function with a SET option, which
+-- creates the gangs.
+CREATE FUNCTION guc_stale_save_local() RETURNS int LANGUAGE plpgsql
+SET DateStyle TO 'German' AS $$
+BEGIN
+    BEGIN
+        SET LOCAL DateStyle TO 'SQL, DMY';
+        PERFORM DISTINCT guc_stale_seg_setting('DateStyle') FROM gp_dist_random('gp_id');
+    EXCEPTION WHEN raise_exception THEN
+        NULL;
+    END;
+    RETURN 1;
+END;
+$$;
+\c regression
+BEGIN;
+SELECT guc_stale_save_local();
+COMMIT;
+SELECT * FROM guc_stale_check();
+DROP FUNCTION guc_stale_save_local();
+-- SET in a subtransaction that is rolled back.
+CREATE FUNCTION guc_stale_subxact() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        SET DateStyle TO 'German';
+        PERFORM DISTINCT guc_stale_seg_setting('DateStyle') FROM gp_dist_random('gp_id');
+        RAISE EXCEPTION 'undo';
+    EXCEPTION WHEN raise_exception THEN
+        NULL;
+    END;
+    RETURN 1;
+END;
+$$;
+\c regression
+BEGIN;
+SELECT guc_stale_subxact();
+COMMIT;
+SELECT * FROM guc_stale_check();
+DROP FUNCTION guc_stale_subxact();
+DROP FUNCTION guc_stale_german();
+DROP FUNCTION guc_stale_inside();
+DROP FUNCTION guc_stale_check();
+DROP TABLE guc_stale_w;
+DROP FUNCTION guc_stale_seg_setting(text);
+
 -- Test for resource management commands on log_statement='ddl'
 -- Modify log_statement to 'ddl'.
 SET log_statement = 'ddl';

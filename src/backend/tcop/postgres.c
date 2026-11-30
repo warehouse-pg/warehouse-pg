@@ -5426,11 +5426,18 @@ PostgresMain(int argc, char *argv[],
 		 * extended-protocol messages before Sync.  restore_guc_to_QE() commits
 		 * the transaction it runs in, which would end the client's implicit
 		 * transaction under it and drop its unnamed portal, so a following
-		 * Describe or Execute fails with 'portal "" does not exist'.  The
-		 * restore runs at the first message after Sync instead, just as a
-		 * multi-statement simple Query restores only after the whole message.
+		 * Describe or Execute fails with 'portal "" does not exist'.
+		 *
+		 * Nor inside a transaction block, where AtEOXact_GUC() now queues GUCs
+		 * too.  A SET dispatched in the middle of the block would get in the
+		 * way of the block's savepoints on the QEs (a later ROLLBACK TO
+		 * SAVEPOINT fails with "savepoint ... does not exist").
+		 *
+		 * The restore runs at the first message after the transaction (or the
+		 * block) has finished instead.
 		 */
-		if (Gp_role == GP_ROLE_DISPATCH && gp_guc_restore_list && !xact_started)
+		if (Gp_role == GP_ROLE_DISPATCH && gp_guc_restore_list &&
+			!xact_started && !IsTransactionBlock())
 			restore_guc_to_QE();
 
 

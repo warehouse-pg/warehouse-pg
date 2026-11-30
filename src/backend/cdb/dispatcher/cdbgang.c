@@ -336,39 +336,68 @@ buildGangDefinition(List *segments, SegmentType segmentType)
 }
 
 /*
+ * WHPG: the value of a GUC that a new gang should start with, or NULL for the
+ * current value.
+ *
+ * A function's SET option (a GUC_SAVE stack entry, also used by other callers
+ * of GUC_ACTION_SAVE) changes the GUC only on the QD: gangs that already exist
+ * never get that value.  A gang created while it is in effect used to start
+ * with it as its session value and keep it after the function returned, so
+ * the segments ran later queries with a different setting than the QD.  Give
+ * new gangs the value below such entries, like the existing gangs have.
+ */
+static const config_var_value *
+gangSessionValue(struct config_generic *guc)
+{
+	GucStack   *stack;
+	const config_var_value *value = NULL;
+
+	for (stack = guc->stack; stack && stack->state == GUC_SAVE; stack = stack->prev)
+		value = &stack->prior;
+
+	return value;
+}
+
+/*
  * Add one GUC to the option string.
  */
 static void
 addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
 {
+	const config_var_value *session;
+
 	Assert(guc && (guc->flags & GUC_GPDB_NEED_SYNC));
+	session = gangSessionValue(guc);
 	switch (guc->vartype)
 	{
 		case PGC_BOOL:
 			{
 				struct config_bool *bguc = (struct config_bool *) guc;
+				bool		value = session ? session->val.boolval : *bguc->variable;
 
 				appendStringInfo(option, " -c %s=%s", guc->name, (bguc->reset_val) ? "true" : "false");
-				if (bguc->reset_val != *bguc->variable)
-					appendStringInfo(diff, " %s=%s", guc->name, *(bguc->variable) ? "true" : "false");
+				if (bguc->reset_val != value)
+					appendStringInfo(diff, " %s=%s", guc->name, value ? "true" : "false");
 				break;
 			}
 		case PGC_INT:
 			{
 				struct config_int *iguc = (struct config_int *) guc;
+				int			value = session ? session->val.intval : *iguc->variable;
 
 				appendStringInfo(option, " -c %s=%d", guc->name, iguc->reset_val);
-				if (iguc->reset_val != *iguc->variable)
-					appendStringInfo(diff, " %s=%d", guc->name, *iguc->variable);
+				if (iguc->reset_val != value)
+					appendStringInfo(diff, " %s=%d", guc->name, value);
 				break;
 			}
 		case PGC_REAL:
 			{
 				struct config_real *rguc = (struct config_real *) guc;
+				double		value = session ? session->val.realval : *rguc->variable;
 
 				appendStringInfo(option, " -c %s=%f", guc->name, rguc->reset_val);
-				if (rguc->reset_val != *rguc->variable)
-					appendStringInfo(diff, " %s=%f", guc->name, *rguc->variable);
+				if (rguc->reset_val != value)
+					appendStringInfo(diff, " %s=%f", guc->name, value);
 				break;
 			}
 		case PGC_STRING:
@@ -379,7 +408,8 @@ addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
 				 */
 				struct config_string *sguc = (struct config_string *) guc;
 				const char *reset_val = sguc->reset_val ? sguc->reset_val : "";
-				const char *variable = *sguc->variable ? *sguc->variable : "";
+				const char *current = session ? session->val.stringval : *sguc->variable;
+				const char *variable = current ? current : "";
 				int			i;
 
 				appendStringInfo(option, " -c %s=", guc->name);
@@ -412,6 +442,7 @@ addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
 			{
 				struct config_enum *eguc = (struct config_enum *) guc;
 				int			value = eguc->reset_val;
+				int			current = session ? session->val.enumval : *eguc->variable;
 				const char *str = config_enum_lookup_by_value(eguc, value);
 				int			i;
 
@@ -429,9 +460,9 @@ addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
 
 					appendStringInfoChar(option, str[i]);
 				}
-				if (value != *eguc->variable)
+				if (value != current)
 				{
-					const char *p = config_enum_lookup_by_value(eguc, *eguc->variable);
+					const char *p = config_enum_lookup_by_value(eguc, current);
 					appendStringInfo(diff, " %s=", guc->name);
 					for (i = 0; p[i] != '\0'; i++)
 					{
