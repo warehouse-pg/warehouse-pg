@@ -1,9 +1,11 @@
 #include "postgres.h"
 
 #include "access/brin_xlog.h"
+#include "access/bufmask.h"
 #include "access/heapam.h"
 #include "access/heapam_xlog.h"
 #include "access/hash_xlog.h"
+#include "access/spgist_private.h"
 #include "access/spgxlog.h"
 #include "access/nbtxlog.h"
 #include "access/gistxlog.h"
@@ -206,6 +208,16 @@ mask_block(char *pagedata, BlockNumber blockno, Oid relam, int relkind)
 
 		case SPGIST_AM_OID:
 			spg_mask(pagedata, blockno);
+
+			/*
+			 * The metapage's cache of last-used pages is updated without WAL
+			 * (SpGistUpdateMetaPage()), so a mirror keeps the values the
+			 * index was built with.  It is only a hint: a promoted mirror
+			 * checks any page it names before using it.
+			 */
+			if (blockno == SPGIST_METAPAGE_BLKNO)
+				memset(&SpGistPageGetMeta((Page) pagedata)->lastUsedPages,
+					   MASK_MARKER, sizeof(SpGistLUPCache));
 			break;
 
 		case BRIN_AM_OID:
