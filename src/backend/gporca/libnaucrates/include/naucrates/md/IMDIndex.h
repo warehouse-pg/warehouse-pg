@@ -59,6 +59,11 @@ public:
 	// is the index clustered
 	virtual BOOL IsClustered() const = 0;
 
+	// number of table pages one BRIN block range covers; 0 for an index that
+	// is not a BRIN index or that leaves it to the default of the table's
+	// storage
+	virtual ULONG PagesPerRange() const = 0;
+
 	// is the index partitioned
 	virtual BOOL IsPartitioned() const = 0;
 

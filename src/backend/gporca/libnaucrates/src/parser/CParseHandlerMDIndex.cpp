@@ -38,6 +38,7 @@ CParseHandlerMDIndex::CParseHandlerMDIndex(
 	  m_mdid(nullptr),
 	  m_mdname(nullptr),
 	  m_clustered(false),
+	  m_pages_per_range(0),
 	  m_amcanorder(false),
 	  m_index_type(IMDIndex::EmdindSentinel),
 	  m_mdid_item_type(nullptr),
@@ -112,6 +113,12 @@ CParseHandlerMDIndex::StartElement(const XMLCh *const element_uri,
 	m_clustered = CDXLOperatorFactory::ExtractConvertAttrValueToBool(
 		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
 		EdxltokenIndexClustered, EdxltokenIndex);
+
+	// parse the block range size of a BRIN index
+	m_pages_per_range = CDXLOperatorFactory::ExtractConvertAttrValueToUlong(
+		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+		EdxltokenIndexPagesPerRange, EdxltokenIndex, true /* is_optional */,
+		0 /* default_value */);
 
 	// parse index access method ordering
 	m_amcanorder = CDXLOperatorFactory::ExtractConvertAttrValueToBool(
@@ -225,7 +232,7 @@ CParseHandlerMDIndex::EndElement(const XMLCh *const,  // element_uri,
 		m_mp, m_mdid, m_mdname, m_clustered, is_partitioned, m_amcanorder,
 		m_index_type, m_mdid_item_type, m_index_key_cols_array,
 		m_included_cols_array, m_returnable_cols_array, mdid_opfamilies_array,
-		child_indexes, m_sort_direction, m_nulls_direction);
+		child_indexes, m_sort_direction, m_nulls_direction, m_pages_per_range);
 
 	// deactivate handler
 	m_parse_handler_mgr->DeactivateHandler();

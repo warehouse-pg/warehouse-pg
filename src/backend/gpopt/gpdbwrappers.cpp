@@ -34,8 +34,10 @@
 #include "catalog/pg_collation.h"
 extern "C" {
 #include "access/amapi.h"
+#include "access/brin.h"
 #include "access/external.h"
 #include "access/genam.h"
+#include "access/table.h"
 #include "catalog/aocatalog.h"
 #include "catalog/pg_inherits.h"
 #include "foreign/fdwapi.h"
@@ -785,6 +787,187 @@ public:
 	}
 };
 }  // namespace
+
+// Absolute correlation stored in one pg_statistic row, or -1 if it has none.
+static double
+StatsTupleCorrelation(HeapTuple stats_tup)
+{
+	double		result = -1.0;
+	AttStatsSlot sslot;
+
+	if (get_attstatsslot(&sslot, stats_tup, STATISTIC_KIND_CORRELATION,
+						 InvalidOid, ATTSTATSSLOT_NUMBERS))
+	{
+		if (sslot.nnumbers > 0)
+			result = fabs(sslot.numbers[0]);
+		free_attstatsslot(&sslot);
+	}
+	return result;
+}
+
+// Absolute correlation of a leaf partition's column, or -1 if pg_statistic
+// has none.  The row is read with an index scan of pg_statistic rather than
+// through the syscache: the caller walks every leaf of a partitioned table,
+// and the syscache would keep a copy of each leaf's row, histogram included,
+// for the sake of one number.
+static double
+LeafColCorrelation(Relation statrel, Oid relid, AttrNumber attnum)
+{
+	double		result = -1.0;
+	ScanKeyData key[3];
+	SysScanDesc scan;
+	HeapTuple	stats_tup;
+
+	ScanKeyInit(&key[0], Anum_pg_statistic_starelid, BTEqualStrategyNumber,
+				F_OIDEQ, ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[1], Anum_pg_statistic_staattnum, BTEqualStrategyNumber,
+				F_INT2EQ, Int16GetDatum(attnum));
+	ScanKeyInit(&key[2], Anum_pg_statistic_stainherit, BTEqualStrategyNumber,
+				F_BOOLEQ, BoolGetDatum(false));
+	scan = systable_beginscan(statrel, StatisticRelidAttnumInhIndexId, true,
+							  NULL, 3, key);
+	stats_tup = systable_getnext(scan);
+	if (HeapTupleIsValid(stats_tup))
+		result = StatsTupleCorrelation(stats_tup);
+	systable_endscan(scan);
+	return result;
+}
+
+// Attribute number of the column called attname in a leaf, which is attnum
+// unless the leaf's columns are laid out differently from the root's.
+static AttrNumber
+LeafAttnum(Relation leafrel, const char *attname, AttrNumber attnum)
+{
+	TupleDesc	tupdesc = RelationGetDescr(leafrel);
+
+	if (attnum <= tupdesc->natts)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, attnum - 1);
+
+		if (!att->attisdropped && strcmp(NameStr(att->attname), attname) == 0)
+			return attnum;
+	}
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+
+		if (!att->attisdropped && strcmp(NameStr(att->attname), attname) == 0)
+			return (AttrNumber) (i + 1);
+	}
+	return InvalidAttrNumber;
+}
+
+// Absolute correlation between a column and the physical order of the rows,
+// 0 if it is not known.
+//
+// A BRIN scan visits (ranges needed / correlation) ranges, so for a
+// partitioned table, whose index is a set of per-leaf indexes, the leaves are
+// combined through the reciprocal: the result is the mean of the leaves'
+// correlations weighted by their rows, taken harmonically.  A few stray rows
+// in a default partition then barely move it, while a large leaf in random
+// order pulls it down as far as its share of the rows.  The root's own
+// statistic, when it has one, describes the order of the rows across the
+// leaves and is not used.  A leaf's correlation is not taken below
+// minLeafCorrelation, which bounds what one leaf can contribute.  The leaves
+// are not locked, as in cdb_estimate_partitioned_numtuples().
+//
+// The walk over the leaves costs time in proportion to their number, so the
+// caller asks only when a scan that needs the value is costed.  Each leaf is
+// looked at through its relcache entry, which is there already: the page
+// count of a partitioned table is the sum over its leaves
+// (cdb_estimate_partitioned_numpages) and was taken when the table's
+// statistics were derived.
+double
+gpdb::GetColCorrelation(Relation rel, AttrNumber attnum)
+{
+	GP_WRAP_START;
+	{
+		const double minLeafCorrelation = 0.001;
+		Oid			relid = RelationGetRelid(rel);
+
+		if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		{
+			double		result = -1.0;
+			HeapTuple	stats_tup = SearchSysCache3(STATRELATTINH,
+													ObjectIdGetDatum(relid),
+													Int16GetDatum(attnum),
+													BoolGetDatum(false));
+
+			if (HeapTupleIsValid(stats_tup))
+			{
+				result = StatsTupleCorrelation(stats_tup);
+				ReleaseSysCache(stats_tup);
+			}
+			return (result < 0) ? 0 : result;
+		}
+
+		char	   *attname = get_attname(relid, attnum, true);
+
+		if (attname == NULL)
+			return 0;
+
+		List	   *inheritors = find_all_inheritors(relid, NoLock, NULL);
+		ListCell   *lc;
+		Relation	statrel = table_open(StatisticRelationId, AccessShareLock);
+		double		sumRows = 0;
+		double		sumRowsOverCorrelation = 0;
+
+		foreach(lc, inheritors)
+		{
+			Oid			childid = lfirst_oid(lc);
+			Relation	childrel;
+			double		childrows = 0;
+			AttrNumber	childattnum = InvalidAttrNumber;
+			double		childcorr;
+
+			/*
+			 * Only leaves that have rows and the statistic count.  That
+			 * leaves out the partitioned tables in the list, a leaf that is
+			 * empty or too small for ANALYZE to store a value, one that was
+			 * never analyzed, and one that has gone away since the list was
+			 * built.
+			 */
+			childrel = RelationIdGetRelation(childid);
+			if (childrel == NULL)
+				continue;
+			if (childrel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+				childrows = childrel->rd_rel->reltuples;
+			if (childrows > 0)
+				childattnum = LeafAttnum(childrel, attname, attnum);
+			RelationClose(childrel);
+			if (childattnum == InvalidAttrNumber)
+				continue;
+
+			childcorr = LeafColCorrelation(statrel, childid, childattnum);
+			if (childcorr < 0)
+				continue;
+
+			sumRows += childrows;
+			sumRowsOverCorrelation +=
+				childrows / Max(childcorr, minLeafCorrelation);
+		}
+		table_close(statrel, AccessShareLock);
+		list_free(inheritors);
+		pfree(attname);
+		return (sumRows > 0) ? sumRows / sumRowsOverCorrelation : 0;
+	}
+	GP_WRAP_END;
+	return 0;
+}
+
+BlockNumber
+gpdb::BrinPagesPerRange(Relation index_rel)
+{
+	GP_WRAP_START;
+	{
+		if (!BrinIsPagesPerRangeDefined(index_rel->rd_options))
+			return 0;
+
+		return ((BrinOptions *) index_rel->rd_options)->pagesPerRange;
+	}
+	GP_WRAP_END;
+	return 0;
+}
 
 HeapTuple
 gpdb::GetAttStats(Oid relid, AttrNumber attnum)
