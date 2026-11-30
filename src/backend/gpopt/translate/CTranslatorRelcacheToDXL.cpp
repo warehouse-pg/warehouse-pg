@@ -1138,7 +1138,10 @@ CTranslatorRelcacheToDXL::RetrieveIndex(CMemoryPool *mp,
 		mp, mdid_index, mdname, index_clustered, index_partitioned,
 		index_amcanorder, index_type, mdid_item_type, index_key_cols_array,
 		included_cols, returnable_cols, op_families_mdids, child_index_oids,
-		sort_direction, nulls_direction);
+		sort_direction, nulls_direction,
+		IMDIndex::EmdindBrin == index_type
+			? gpdb::BrinPagesPerRange(index_rel.get())
+			: 0);
 
 	GPOS_DELETE_ARRAY(attno_mapping);
 	return index;
@@ -1896,6 +1899,52 @@ CTranslatorRelcacheToDXL::RetrieveColStats(CMemoryPool *mp,
 	IMDId *mdid_rel = mdid_col_stats->GetRelMdId();
 	ULONG pos = mdid_col_stats->Position();
 	OID rel_oid = CMDIdGPDB::CastMdid(mdid_rel)->Oid();
+
+	// The column statistics of an index key carry one thing, the correlation
+	// between the key's column and the physical row order of the table. They
+	// are asked for only when a scan of the index is costed, so that reading
+	// the statistic, which takes a pass over the leaves of a partitioned
+	// table, is not paid by queries that never consider the index.
+	{
+		gpdb::RelationWrapper index_rel = gpdb::GetRelation(rel_oid);
+
+		if (index_rel &&
+			(RELKIND_INDEX == index_rel->rd_rel->relkind ||
+			 RELKIND_PARTITIONED_INDEX == index_rel->rd_rel->relkind))
+		{
+			CDouble correlation(0.0);
+			const CHAR *key_name = "";
+
+			// an expression key has no column behind it
+			if (pos < (ULONG) index_rel->rd_index->indnkeyatts &&
+				0 < index_rel->rd_index->indkey.values[pos])
+			{
+				gpdb::RelationWrapper table_rel =
+					gpdb::GetRelation(index_rel->rd_index->indrelid);
+				if (table_rel)
+				{
+					correlation = CDouble(gpdb::GetColCorrelation(
+						table_rel.get(), index_rel->rd_index->indkey.values[pos]));
+				}
+				key_name =
+					NameStr(TupleDescAttr(index_rel->rd_att, pos)->attname);
+			}
+
+			CWStringDynamic *key_name_str =
+				CDXLUtils::CreateDynamicStringFromCharArray(mp, key_name);
+			CMDName *md_keyname = GPOS_NEW(mp) CMDName(mp, key_name_str);
+			GPOS_DELETE(key_name_str);
+
+			mdid_col_stats->AddRef();
+			return GPOS_NEW(mp) CDXLColStats(
+				mp, mdid_col_stats, md_keyname, CStatistics::DefaultColumnWidth,
+				CDouble(0.0) /* null_freq */,
+				CDouble(0.0) /* distinct_remaining */,
+				CDouble(0.0) /* freq_remaining */,
+				GPOS_NEW(mp) CDXLBucketArray(mp),
+				true /* is_col_stats_missing */, correlation);
+		}
+	}
 
 	const IMDRelation *md_rel = md_accessor->RetrieveRel(mdid_rel);
 	const IMDColumn *md_col = md_rel->GetMdCol(pos);

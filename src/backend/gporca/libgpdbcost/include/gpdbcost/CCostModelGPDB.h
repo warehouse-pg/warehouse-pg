@@ -192,6 +192,15 @@ private:
 							const CCostModelGPDB *pcmgpdb,
 							const SCostingInfo *pci);
 
+	// cost of a bitmap table scan whose index condition is made of BRIN
+	// probes only
+	static CCost CostBrinBitmapTableScan(CExpressionHandle &exprhdl,
+										 const CCostModelGPDB *pcmgpdb,
+										 const SCostingInfo *pci,
+										 ULONG ulPagesPerRange,
+										 CDouble dCorrelation, ULONG ulProbes,
+										 ULONG ulCondCols);
+
 	// cost of bitmap scan when the NDV is small
 	static CCost CostBitmapSmallNDV(const CCostModelGPDB *pcmgpdb,
 									const SCostingInfo *pci, CDouble dNDV);

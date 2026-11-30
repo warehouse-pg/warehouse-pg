@@ -34,7 +34,7 @@ CDXLColStats::CDXLColStats(CMemoryPool *mp, CMDIdColStats *mdid_col_stats,
 						   CMDName *mdname, CDouble width, CDouble null_freq,
 						   CDouble distinct_remaining, CDouble freq_remaining,
 						   CDXLBucketArray *dxl_stats_bucket_array,
-						   BOOL is_col_stats_missing)
+						   BOOL is_col_stats_missing, CDouble correlation)
 	: m_mp(mp),
 	  m_mdid_col_stats(mdid_col_stats),
 	  m_mdname(mdname),
@@ -43,7 +43,8 @@ CDXLColStats::CDXLColStats(CMemoryPool *mp, CMDIdColStats *mdid_col_stats,
 	  m_distinct_remaining(distinct_remaining),
 	  m_freq_remaining(freq_remaining),
 	  m_dxl_stats_bucket_array(dxl_stats_bucket_array),
-	  m_is_col_stats_missing(is_col_stats_missing)
+	  m_is_col_stats_missing(is_col_stats_missing),
+	  m_correlation(correlation)
 {
 	GPOS_ASSERT(mdid_col_stats->IsValid());
 	GPOS_ASSERT(nullptr != dxl_stats_bucket_array);
@@ -167,6 +168,13 @@ CDXLColStats::Serialize(CXMLSerializer *xml_serializer) const
 	xml_serializer->AddAttribute(
 		CDXLTokens::GetDXLTokenStr(EdxltokenColStatsMissing),
 		m_is_col_stats_missing);
+	// an unknown correlation is not written, so that a document without the
+	// statistic serializes the same with or without this attribute
+	if (CDouble(0.0) != m_correlation)
+	{
+		xml_serializer->AddAttribute(
+			CDXLTokens::GetDXLTokenStr(EdxltokenColCorrelation), m_correlation);
+	}
 
 	GPOS_CHECK_ABORT;
 

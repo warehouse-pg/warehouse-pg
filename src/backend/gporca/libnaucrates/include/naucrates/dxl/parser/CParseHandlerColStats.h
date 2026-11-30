@@ -53,6 +53,9 @@ private:
 	// null fraction
 	CDouble m_null_freq;
 
+	// correlation with the physical row order
+	CDouble m_correlation;
+
 	// ndistinct of remaining tuples
 	CDouble m_distinct_remaining;
 

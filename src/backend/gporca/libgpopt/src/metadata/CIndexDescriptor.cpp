@@ -33,13 +33,14 @@ CIndexDescriptor::CIndexDescriptor(
 	CMemoryPool *mp, IMDId *pmdidIndex, const CName &name,
 	CColumnDescriptorArray *pdrgcoldescKeyCols,
 	CColumnDescriptorArray *pdrgcoldescIncludedCols, BOOL is_clustered,
-	IMDIndex::EmdindexType index_type)
+	IMDIndex::EmdindexType index_type, ULONG pages_per_range)
 	: m_pmdidIndex(pmdidIndex),
 	  m_name(mp, name),
 	  m_pdrgpcoldescKeyCols(pdrgcoldescKeyCols),
 	  m_pdrgpcoldescIncludedCols(pdrgcoldescIncludedCols),
 	  m_clustered(is_clustered),
-	  m_index_type(index_type)
+	  m_index_type(index_type),
+	  m_pages_per_range(pages_per_range)
 {
 	GPOS_ASSERT(nullptr != mp);
 	GPOS_ASSERT(pmdidIndex->IsValid());
@@ -138,7 +139,8 @@ CIndexDescriptor::Pindexdesc(CMemoryPool *mp, const CTableDescriptor *ptabdesc,
 	// create the index descriptors
 	CIndexDescriptor *pindexdesc = GPOS_NEW(mp) CIndexDescriptor(
 		mp, pmdindex->MDId(), CName(&strIndexName), pdrgcoldescKey,
-		pdrgcoldescIncluded, pmdindex->IsClustered(), pmdindex->IndexType());
+		pdrgcoldescIncluded, pmdindex->IsClustered(), pmdindex->IndexType(),
+		pmdindex->PagesPerRange());
 	return pindexdesc;
 }
 
