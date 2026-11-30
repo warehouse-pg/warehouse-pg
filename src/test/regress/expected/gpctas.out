@@ -280,3 +280,110 @@ SELECT reloptions, attnum, attoptions FROM pg_class c JOIN pg_attribute_encoding
  {appendonly=true,compresstype=zstd,orientation=column} |      1 | {compresstype=zstd,blocksize=32768,compresslevel=1}
 (1 row)
 
+-- CREATE TABLE AS EXECUTE takes the same DISTRIBUTED clauses as CTAS from a
+-- query, with and without WITH NO DATA.
+PREPARE ctas_ex_q(int) AS SELECT g AS a, 'r' || g AS b FROM generate_series(1, 6) g WHERE g > $1;
+SET optimizer = on;
+CREATE TABLE ctas_ex_hash AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_rand AS EXECUTE ctas_ex_q(2) WITH DATA DISTRIBUTED RANDOMLY;
+CREATE TABLE ctas_ex_repl AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED;
+CREATE TABLE ctas_ex_nodata AS EXECUTE ctas_ex_q(2) WITH NO DATA DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_cols(x, y) AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (y);
+SET optimizer = off;
+CREATE TABLE ctas_ex_hash_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_rand_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED RANDOMLY;
+CREATE TABLE ctas_ex_repl_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED;
+RESET optimizer;
+SELECT localoid::regclass AS tbl, policytype, distkey
+FROM gp_distribution_policy
+WHERE localoid::regclass::text LIKE 'ctas_ex_%'
+ORDER BY localoid::regclass::text;
+       tbl        | policytype | distkey 
+------------------+------------+---------
+ ctas_ex_cols     | p          | 2
+ ctas_ex_hash     | p          | 2
+ ctas_ex_hash_off | p          | 2
+ ctas_ex_nodata   | p          | 2
+ ctas_ex_rand     | p          | 
+ ctas_ex_rand_off | p          | 
+ ctas_ex_repl     | r          | 
+ ctas_ex_repl_off | r          | 
+(8 rows)
+
+SELECT count(*) FROM ctas_ex_nodata;
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM ctas_ex_cols ORDER BY x;
+ x | y  
+---+----
+ 3 | r3
+ 4 | r4
+ 5 | r5
+ 6 | r6
+(4 rows)
+
+SELECT count(*) FROM ctas_ex_hash_off;
+ count 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM ctas_ex_repl_off;
+ count 
+-------
+     4
+(1 row)
+
+CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (nosuch);
+ERROR:  column "nosuch" named in DISTRIBUTED BY clause does not exist
+-- The row count of a replicated target is the table's, not the sum over
+-- segments.
+DO $$
+DECLARE n bigint;
+BEGIN
+  EXECUTE 'CREATE TABLE ctas_ex_cnt AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'rows: %', n;
+END $$;
+NOTICE:  rows: 4
+DROP TABLE ctas_ex_cnt;
+-- A plain EXECUTE after a CTAS EXECUTE of the same statement is unaffected by
+-- the CTAS, with or without a DISTRIBUTED clause.
+CREATE TABLE ctas_ex_dsrc(a int, b text) DISTRIBUTED BY (a);
+INSERT INTO ctas_ex_dsrc SELECT g, 'r' || g FROM generate_series(1, 6) g;
+PREPARE ctas_ex_dq(int) AS SELECT a, b FROM ctas_ex_dsrc WHERE a > $1;
+CREATE TABLE ctas_ex_dt AS EXECUTE ctas_ex_dq(2) DISTRIBUTED BY (b);
+EXECUTE ctas_ex_dq(2);
+ a | b  
+---+----
+ 3 | r3
+ 4 | r4
+ 5 | r5
+ 6 | r6
+(4 rows)
+
+CREATE TABLE ctas_ex_dn AS EXECUTE ctas_ex_dq(2);
+NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column(s) named 'a' as the Greenplum Database data distribution key for this table.
+HINT:  The 'DISTRIBUTED BY' clause determines the distribution of data. Make sure column(s) chosen are the optimal data distribution key to minimize skew.
+EXECUTE ctas_ex_dq(2);
+ a | b  
+---+----
+ 5 | r5
+ 6 | r6
+ 3 | r3
+ 4 | r4
+(4 rows)
+
+DEALLOCATE ctas_ex_dq;
+DROP TABLE ctas_ex_dt, ctas_ex_dn, ctas_ex_dsrc;
+-- Only a SELECT can be the source of a CTAS EXECUTE.
+PREPARE ctas_ex_ins AS INSERT INTO ctas_ex_hash VALUES (100, 'x') RETURNING a, b;
+CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_ins;
+ERROR:  prepared statement is not a SELECT
+DEALLOCATE ctas_ex_ins;
+DEALLOCATE ctas_ex_q;
+DROP TABLE ctas_ex_hash, ctas_ex_rand, ctas_ex_repl, ctas_ex_nodata, ctas_ex_cols,
+  ctas_ex_hash_off, ctas_ex_rand_off, ctas_ex_repl_off;
