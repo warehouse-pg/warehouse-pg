@@ -868,8 +868,13 @@ updatesetbit_inpage(Relation rel, uint64 tidnum,
 	START_CRIT_SECTION();
 
 	MarkBufferDirty(bitmapBuffer);
+	BMBitmapPageClearStaleNext(bitmapOpaque);
 	if (BufferIsValid(nextBuffer))
+	{
 		MarkBufferDirty(nextBuffer);
+		BMBitmapPageClearStaleNext((BMBitmapOpaque)
+								   PageGetSpecialPointer(BufferGetPage(nextBuffer)));
+	}
 
 	if (new_lastpage)
 	{
@@ -1479,6 +1484,8 @@ _bitmap_write_bitmapwords_on_page(Page bitmapPage, BMTIDBuffer *buf, int startWo
 	BM_HRL_WORD		hwords[BM_MAX_NUM_OF_HEADER_WORDS + 1];
 	uint64			num_hwords;
 	uint32			start_hword_bit, end_hword_bit, final_start_hword_bit;
+
+	BMBitmapPageClearStaleNext(bitmapPageOpaque);
 
 	cwords = bitmapPageOpaque->bm_hrl_words_used;
 
