@@ -1078,8 +1078,10 @@ _bitmap_log_bitmapwords(Relation rel,
 		/*
 		 * The pages are linked up by now, so take each page's next pointer
 		 * from the page itself.  Redo stores it as is, and for the last page
-		 * that must be what the page has, normally InvalidBlockNumber: block
-		 * zero is the metapage, and a scan sent there never ends.
+		 * that must be InvalidBlockNumber: block zero is the metapage, and a
+		 * scan sent there fails to read the block it takes for the next one.
+		 * A zero left on the page by an older release was cleared when the
+		 * words were written.
 		 */
 		xlBitmapwordsPage->bm_next_blkno =
 			BMBitmapPageGetNext((BMBitmapOpaque) PageGetSpecialPointer(bitmapPage));

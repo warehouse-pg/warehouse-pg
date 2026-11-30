@@ -246,6 +246,19 @@ BMBitmapPageGetNext(BMBitmapOpaque opaque)
 }
 
 /*
+ * Replace such a zero with InvalidBlockNumber.  Call this on a bitmap page
+ * when modifying it, so the page matches the next pointer that its WAL record
+ * logs through BMBitmapPageGetNext() and a mirror replaying the record ends up
+ * with the same page.
+ */
+static inline void
+BMBitmapPageClearStaleNext(BMBitmapOpaque opaque)
+{
+	if (opaque->bm_bitmap_next == BM_METAPAGE)
+		opaque->bm_bitmap_next = InvalidBlockNumber;
+}
+
+/*
  * Approximately 4078 words per 8K page
  */
 #define BM_MAX_NUM_OF_HRL_WORDS_PER_PAGE \
