@@ -34,6 +34,7 @@
 -- teardown cleanup for the test
 1Uq:
 1U:ALTER SYSTEM reset shared_buffers;
+1Uq:
 2:SELECT pg_ctl(datadir, 'restart') from gp_segment_configuration where role = 'p' and content = 1;
 3:SELECT gp_inject_fault_infinite('checkpoint', 'reset', dbid) FROM gp_segment_configuration WHERE role='p';
 
@@ -85,3 +86,45 @@ select count(*) from test_bitmap where type = 520;
 0: select count(*) from test_bitmap where type = 520;
 0: drop table test_bitmap;
 
+
+-- Replaying a batch of bitmap words that spans several pages must set the
+-- LOV item's tail to the last page of the batch, also when the pages are
+-- restored from full-page images.  The index build writes each value's
+-- words in one batch of a few new pages, which are logged as full-page
+-- images, and the checkpoint fault keeps the restart replaying them.  With
+-- the tail left at the first page, the insert after recovery appended to
+-- the wrong page and the scan lost rows.  All rows are on one segment, the
+-- one that is restarted.
+6:SELECT gp_inject_fault_infinite('fts_probe', 'skip', dbid)
+    FROM gp_segment_configuration WHERE role='p' AND content=-1;
+6:SELECT gp_request_fts_probe_scan();
+6:SELECT gp_wait_until_triggered_fault('fts_probe', 1, dbid)
+    FROM gp_segment_configuration WHERE role='p' AND content=-1;
+6:CREATE TABLE bm_tail(a int, b int) DISTRIBUTED BY (a);
+6:INSERT INTO bm_tail SELECT 1, i % 2 FROM generate_series(1, 600000) i;
+6:SELECT gp_inject_fault_infinite('checkpoint', 'skip', dbid) FROM gp_segment_configuration WHERE role='p';
+6:CHECKPOINT;
+6:CREATE INDEX ON bm_tail USING bitmap (b);
+6:SELECT pg_ctl(datadir, 'restart') FROM gp_segment_configuration
+    WHERE role = 'p' AND content = (SELECT gp_segment_id FROM bm_tail LIMIT 1);
+-- Check the replayed tails before anything is inserted, as the insert path
+-- would follow a stale tail to the last page and hide it: a tail page has
+-- no next page.  With three segments, a = 1 is on content 1.
+-- start_ignore
+7:CREATE EXTENSION IF NOT EXISTS pageinspect;
+-- end_ignore
+1U:SELECT l.itemoffset, h.next_blkno
+    FROM bm_lov_page_items('bm_tail_b_idx', 1) l,
+         bm_bitmap_page_header('bm_tail_b_idx', l.lov_tail_blkno::int4) h
+    WHERE l.lov_tail_blkno <> 4294967295 AND h.next_blkno <> 4294967295;
+1Uq:
+7:SET enable_seqscan to off;
+7:SET optimizer to off;
+7:SET statement_timeout to '60s';
+7:INSERT INTO bm_tail SELECT 1, i % 2 FROM generate_series(1, 1000) i;
+7:SELECT count(*) FROM bm_tail WHERE b = 1;
+7:DROP TABLE bm_tail;
+7:SELECT gp_inject_fault_infinite('checkpoint', 'reset', dbid) FROM gp_segment_configuration WHERE role='p';
+7:SELECT gp_inject_fault('fts_probe', 'reset', dbid) FROM gp_segment_configuration WHERE role='p' AND content=-1;
+6q:
+7q:
