@@ -450,7 +450,7 @@ END $$;
 NOTICE:  rows: 4
 DROP TABLE ctas_ex_cnt;
 -- A plain EXECUTE after a CTAS EXECUTE of the same statement is unaffected by
--- the CTAS.
+-- the CTAS, with or without a DISTRIBUTED clause.
 CREATE TABLE ctas_ex_dsrc(a int, b text) DISTRIBUTED BY (a);
 INSERT INTO ctas_ex_dsrc SELECT g, 'r' || g FROM generate_series(1, 6) g;
 PREPARE ctas_ex_dq(int) AS SELECT a, b FROM ctas_ex_dsrc WHERE a > $1;
@@ -464,8 +464,18 @@ EXECUTE ctas_ex_dq(2);
  6 | r6
 (4 rows)
 
+CREATE TABLE ctas_ex_dn AS EXECUTE ctas_ex_dq(2);
+EXECUTE ctas_ex_dq(2);
+ a | b  
+---+----
+ 3 | r3
+ 4 | r4
+ 5 | r5
+ 6 | r6
+(4 rows)
+
 DEALLOCATE ctas_ex_dq;
-DROP TABLE ctas_ex_dt, ctas_ex_dsrc;
+DROP TABLE ctas_ex_dt, ctas_ex_dn, ctas_ex_dsrc;
 -- Only a SELECT can be the source of a CTAS EXECUTE.
 PREPARE ctas_ex_ins AS INSERT INTO ctas_ex_hash VALUES (100, 'x') RETURNING a, b;
 CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_ins;
