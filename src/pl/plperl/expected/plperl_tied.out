@@ -301,3 +301,32 @@ SELECT tied_spi_still_works();
                     7
 (1 row)
 
+-- The same for spi_exec_prepared and spi_query_prepared, with a plan
+-- prepared in the function body while SPI is still connected.
+CREATE FUNCTION tied_late_prepared(text) RETURNS text[] AS $$
+	our $late_what = $_[0];
+	our $late_plan = spi_prepare('select $1 as a', 'int');
+	package PLPerlLatePrep;
+	sub TIESCALAR { bless \(my $s), $_[0] }
+	sub FETCH
+	{
+		return main::spi_exec_prepared($main::late_plan, 1)->{status}
+			if $main::late_what eq 'exec_prepared';
+		main::spi_query_prepared($main::late_plan, 1);
+		return 'cursor';
+	}
+	sub STORE { }
+	package main;
+	my $r = [ 'x' ];
+	tie $r->[0], 'PLPerlLatePrep';
+	return $r;
+$$ LANGUAGE plperl;
+SELECT tied_late_prepared('exec_prepared');
+   tied_late_prepared    
+-------------------------
+ {SPI_ERROR_UNCONNECTED}
+(1 row)
+
+SELECT tied_late_prepared('query_prepared');
+ERROR:  SPI_cursor_open called while not connected at line 10.
+CONTEXT:  PL/Perl function "tied_late_prepared"

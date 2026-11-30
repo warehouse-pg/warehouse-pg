@@ -223,3 +223,27 @@ CREATE FUNCTION tied_spi_still_works() RETURNS int AS $$
 $$ LANGUAGE plperl;
 
 SELECT tied_spi_still_works();
+
+-- The same for spi_exec_prepared and spi_query_prepared, with a plan
+-- prepared in the function body while SPI is still connected.
+CREATE FUNCTION tied_late_prepared(text) RETURNS text[] AS $$
+	our $late_what = $_[0];
+	our $late_plan = spi_prepare('select $1 as a', 'int');
+	package PLPerlLatePrep;
+	sub TIESCALAR { bless \(my $s), $_[0] }
+	sub FETCH
+	{
+		return main::spi_exec_prepared($main::late_plan, 1)->{status}
+			if $main::late_what eq 'exec_prepared';
+		main::spi_query_prepared($main::late_plan, 1);
+		return 'cursor';
+	}
+	sub STORE { }
+	package main;
+	my $r = [ 'x' ];
+	tie $r->[0], 'PLPerlLatePrep';
+	return $r;
+$$ LANGUAGE plperl;
+
+SELECT tied_late_prepared('exec_prepared');
+SELECT tied_late_prepared('query_prepared');
