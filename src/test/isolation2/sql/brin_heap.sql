@@ -5,6 +5,9 @@
 
 -- Turn off sequential scans to force usage of BRIN indexes for scans.
 SET enable_seqscan TO off;
+-- WHPG: GPORCA does not read enable_seqscan and would scan these
+-- small tables sequentially, so turn off its table scans as well.
+SET optimizer_enable_tablescan TO off;
 
 -- Ensure that we can summarize the last partial range in case it was extended
 -- by another transaction, while summarization was in flight.
@@ -140,3 +143,4 @@ SELECT gp_inject_fault('brin_bitmap_page_added', 'reset', dbid)
 FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 
 RESET enable_seqscan;
+RESET optimizer_enable_tablescan;

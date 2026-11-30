@@ -51,6 +51,12 @@ public:
 	// null fraction
 	virtual CDouble GetNullFreq() const = 0;
 
+	// absolute correlation between the column's values and the physical row
+	// order, in [0, 1]. It is carried by the column statistics of an index
+	// key, which are fetched when a scan of the index is costed; 0 on a
+	// table column's statistics and when unknown
+	virtual CDouble Correlation() const = 0;
+
 	// ndistinct of remaining tuples
 	virtual CDouble GetDistinctRemain() const = 0;
 

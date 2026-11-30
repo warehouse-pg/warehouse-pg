@@ -14,7 +14,9 @@
 #include <limits>
 
 #include "gpopt/base/CColRefSetIter.h"
+#include "gpopt/base/CColRefTable.h"
 #include "gpopt/base/COptCtxt.h"
+#include "gpopt/base/COptimizationContext.h"
 #include "gpopt/base/COrderSpec.h"
 #include "gpopt/base/CWindowFrame.h"
 #include "gpopt/engine/CHint.h"
@@ -35,9 +37,14 @@
 #include "gpopt/operators/CPhysicalStreamAgg.h"
 #include "gpopt/operators/CPhysicalUnionAll.h"
 #include "gpopt/operators/CPredicateUtils.h"
+#include "gpopt/operators/CScalarBitmapBoolOp.h"
 #include "gpopt/operators/CScalarBitmapIndexProbe.h"
 #include "gpopt/optimizer/COptimizerConfig.h"
+#include "gpopt/search/CGroup.h"
+#include "gpopt/search/CGroupExpression.h"
 #include "gpopt/xforms/CXformUtils.h"
+#include "naucrates/md/CMDIdGPDB.h"
+#include "naucrates/md/IMDColStats.h"
 #include "naucrates/statistics/CStatisticsUtils.h"
 
 using namespace gpos;
@@ -1821,6 +1828,307 @@ CCostModelGPDB::GetCommonIndexData(T *ptr, ULONG &ulIndexKeys,
 
 //---------------------------------------------------------------------------
 //	@function:
+//		FBrinBitmapIndexCond
+//
+//	@doc:
+//		Is the index condition of a bitmap table scan made of BRIN probes
+//		only, alone or combined with BitmapAnd/BitmapOr? If so, return what
+//		the cost of the scan depends on:
+//
+//		- the correlation with the physical row order. A probe can use each
+//		  of its key columns equally, so its best ordered column counts. A
+//		  BitmapOr visits the ranges of every child, so its worst child
+//		  counts; a BitmapAnd visits only ranges all children mark, so its
+//		  best child does.
+//		- the number of probes whose ranges add up: one per probe under a
+//		  BitmapOr, the fewest of the children under a BitmapAnd.
+//		- the largest block range size among the indexes.
+//
+//---------------------------------------------------------------------------
+static BOOL
+FBrinBitmapIndexCond(CMemoryPool *mp, CExpression *pexpr,
+					 CTableDescriptor *ptabdesc, CColRefSet *outerRefs,
+					 CDouble *pdCorrelation, ULONG *pulProbes,
+					 ULONG *pulPagesPerRange)
+{
+	COperator::EOperatorId op_id = pexpr->Pop()->Eopid();
+
+	if (COperator::EopScalarBitmapIndexProbe == op_id)
+	{
+		CIndexDescriptor *pindexdesc =
+			CScalarBitmapIndexProbe::PopConvert(pexpr->Pop())->Pindexdesc();
+		if (IMDIndex::EmdindBrin != pindexdesc->IndexType())
+		{
+			return false;
+		}
+
+		// The correlation is kept with the index: the column statistics of
+		// the index key at a position carry the correlation of the column
+		// behind it, and are fetched here, when a probe is costed, and not
+		// with the table's statistics. A column statistics id is written
+		// to DXL without the type of the object it belongs to and is read
+		// back as that of a relation, so the id is built that way.
+		CMDAccessor *md_accessor = COptCtxt::PoctxtFromTLS()->Pmda();
+		CMDIdGPDB *pmdidKeyStats = GPOS_NEW(mp) CMDIdGPDB(
+			IMDId::EmdidRel, CMDIdGPDB::CastMdid(pindexdesc->MDId())->Oid());
+		CDouble dCorrelation(0.0);
+		const IMDRelation *pmdrel = md_accessor->RetrieveRel(ptabdesc->MDId());
+		const IMDIndex *pmdindex =
+			md_accessor->RetrieveIndex(pindexdesc->MDId());
+		CColRefSet *pcrsUsed = pexpr->DeriveUsedColumns();
+		const ULONG ulKeys = pmdindex->Keys();
+		for (ULONG ulKey = 0; ulKey < ulKeys; ulKey++)
+		{
+			const INT attno =
+				pmdrel->GetMdCol(pmdindex->KeyAt(ulKey))->AttrNum();
+			BOOL fUsed = false;
+			CColRefSetIter crsi(*pcrsUsed);
+			while (!fUsed && crsi.Advance())
+			{
+				CColRef *colref = crsi.Pcr();
+				fUsed = !outerRefs->FMember(colref) &&
+						CColRef::EcrtTable == colref->Ecrt() &&
+						attno == CColRefTable::PcrConvert(colref)->AttrNum();
+			}
+			if (!fUsed)
+			{
+				continue;
+			}
+			const IMDColStats *pmdcolstats =
+				md_accessor->Pmdcolstats(mp, pmdidKeyStats, ulKey);
+			dCorrelation =
+				std::max(dCorrelation.Get(), pmdcolstats->Correlation().Get());
+		}
+		pmdidKeyStats->Release();
+
+		*pdCorrelation = dCorrelation;
+		*pulProbes = 1;
+		*pulPagesPerRange = pindexdesc->PagesPerRange();
+		return true;
+	}
+
+	if (COperator::EopScalarBitmapBoolOp != op_id)
+	{
+		return false;
+	}
+
+	const BOOL fOr = (CScalarBitmapBoolOp::EbitmapboolOr ==
+					  CScalarBitmapBoolOp::PopConvert(pexpr->Pop())
+						  ->Ebitmapboolop());
+	const ULONG arity = pexpr->Arity();
+	for (ULONG ul = 0; ul < arity; ul++)
+	{
+		CDouble dChildCorrelation(0.0);
+		ULONG ulChildProbes = 0;
+		ULONG ulChildPagesPerRange = 0;
+		if (!FBrinBitmapIndexCond(mp, (*pexpr)[ul], ptabdesc, outerRefs,
+								  &dChildCorrelation, &ulChildProbes,
+								  &ulChildPagesPerRange))
+		{
+			return false;
+		}
+
+		if (0 == ul)
+		{
+			*pdCorrelation = dChildCorrelation;
+			*pulProbes = ulChildProbes;
+			*pulPagesPerRange = ulChildPagesPerRange;
+		}
+		else if (fOr)
+		{
+			*pdCorrelation =
+				std::min(pdCorrelation->Get(), dChildCorrelation.Get());
+			*pulProbes += ulChildProbes;
+			*pulPagesPerRange =
+				std::max(*pulPagesPerRange, ulChildPagesPerRange);
+		}
+		else
+		{
+			*pdCorrelation =
+				std::max(pdCorrelation->Get(), dChildCorrelation.Get());
+			*pulProbes = std::min(*pulProbes, ulChildProbes);
+			*pulPagesPerRange =
+				std::max(*pulPagesPerRange, ulChildPagesPerRange);
+		}
+	}
+
+	return 0 < arity;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		DBrinRowsFetched
+//
+//	@doc:
+//		Rows that one bind of a bitmap table scan reads from the table when
+//		its index condition is made of BRIN probes only.
+//
+//		A BRIN index does not point at rows: it marks whole block ranges that
+//		may hold a match, and the scan then reads every row of those ranges
+//		and rechecks the condition on each.
+//
+//		The ranges visited are estimated as the planner does in
+//		brincostestimate(): the fewest ranges that could hold the matching
+//		rows if the column followed the physical row order, divided by the
+//		column's correlation with that order, and at most the whole table.
+//		With no correlation the scan reads the whole table. Every probe
+//		whose ranges add to the others' (ulProbes) lands in a range of its
+//		own at least.
+//
+//---------------------------------------------------------------------------
+static CDouble
+DBrinRowsFetched(const CCostModelGPDB *pcmgpdb, CPhysicalScan *popScan,
+				 CDouble dRowsOut, ULONG ulPagesPerRange, CDouble dCorrelation,
+				 ULONG ulProbes)
+{
+	GPOS_ASSERT(0 < ulProbes);
+
+	// rows of one logical block of an append-optimized table; a BRIN "page"
+	// on such a table is one logical block
+	const DOUBLE dRowsPerAOLogicalBlock = 32768.0;
+	// block range sizes assumed when the index metadata does not carry one
+	const DOUBLE dDefaultPagesPerRangeHeap = 32.0;
+	const DOUBLE dDefaultPagesPerRangeAO = 1.0;
+
+	CTableDescriptor *ptabdesc = popScan->Ptabdesc();
+	IStatistics *pstatsBase = popScan->PstatsBaseTable();
+
+	const CDouble dTableRows = pstatsBase->Rows();
+	// rows of the table that one segment scans: a share of a table that is
+	// spread over the segments, all of one that is not, which is how the
+	// rows of a table scan are counted
+	const IMDRelation::Ereldistrpolicy ereldist =
+		ptabdesc->GetRelDistribution();
+	const BOOL isSpreadOverSegments = IMDRelation::EreldistrHash == ereldist ||
+									  IMDRelation::EreldistrRandom == ereldist;
+	const CDouble dTableRowsPerHost = std::max(
+		1.0, isSpreadOverSegments ? pcmgpdb->DRowsPerHost(dTableRows).Get()
+								  : dTableRows.Get());
+	// A partitioned table has the storage its leaves share, whatever the
+	// root declares; one whose leaves differ is costed as a heap table.
+	const BOOL isAOTable = ptabdesc->IsAORowOrColTable();
+
+	// rows covered by one block range
+	CDouble dPagesPerRange(ulPagesPerRange);
+	if (dPagesPerRange < 1.0)
+	{
+		dPagesPerRange =
+			isAOTable ? dDefaultPagesPerRangeAO : dDefaultPagesPerRangeHeap;
+	}
+	CDouble dRowsPerRange = dTableRowsPerHost;
+	if (isAOTable)
+	{
+		dRowsPerRange = dPagesPerRange * dRowsPerAOLogicalBlock;
+	}
+	else if (0 < pstatsBase->RelPages())
+	{
+		dRowsPerRange =
+			dPagesPerRange * dTableRows / CDouble(pstatsBase->RelPages());
+	}
+	dRowsPerRange = std::max(
+		1.0, std::min(dRowsPerRange.Get(), dTableRowsPerHost.Get()));
+
+	CDouble dRowsFetched = dTableRowsPerHost;
+	if (CStatistics::Epsilon < dCorrelation)
+	{
+		const CDouble dMinRanges =
+			(std::max(1.0, dRowsOut.Get()) / dRowsPerRange).Ceil() +
+			CDouble(ulProbes - 1);
+		dRowsFetched = std::min(
+			dTableRowsPerHost.Get(),
+			(dMinRanges * dRowsPerRange / dCorrelation).Get());
+	}
+	return dRowsFetched;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CCostModelGPDB::CostBrinBitmapTableScan
+//
+//	@doc:
+//		Cost of a bitmap table scan whose index condition is made of BRIN
+//		probes only.
+//
+//		The scan reads every row of the block ranges the index marks and
+//		rechecks the condition on each (see DBrinRowsFetched). The cost is
+//		therefore that of a table scan plus a filter over the rows of the
+//		visited ranges, not a function of the rows returned.
+//
+//		Every rebind visits its ranges again and is charged for them; this is
+//		what a nested loop probing the index once per outer row pays.
+//
+//---------------------------------------------------------------------------
+CCost
+CCostModelGPDB::CostBrinBitmapTableScan(CExpressionHandle &exprhdl,
+										const CCostModelGPDB *pcmgpdb,
+										const SCostingInfo *pci,
+										ULONG ulPagesPerRange,
+										CDouble dCorrelation, ULONG ulProbes,
+										ULONG ulCondCols)
+{
+	// Reading and rechecking a row through the bitmap costs more than a table
+	// scan with a filter does per row. Measured on an optimized build with a
+	// BRIN scan that visits every range of a 6M-row table against the Seq
+	// Scan: 1.55 times on heap, 1.12 on AO row. On AO column the Staged Seq
+	// Scan reads the filter column first and the others only for the rows
+	// that pass, which this model does not price; on an ordered column the
+	// index still wins or ties there from 0.1% to 30% of the rows.
+	const DOUBLE dBrinFetchOverhead = 1.5;
+	// The same per-row cost, for the binds after the first. A rebind competes
+	// with a hash join rather than with a table scan, and this model prices a
+	// hash join's work per row several times higher than a scan and filter.
+	// Measured on an optimized build: probing a 3M-row table (1M rows and 15
+	// ranges per segment) once per outer row breaks even with the hash join
+	// between 2 and 3 outer rows; with this factor the nested loop is chosen
+	// for one outer row and the hash join from two on.
+	const DOUBLE dBrinRebindOverhead = 4.5;
+
+	CPhysicalScan *popScan = CPhysicalScan::PopConvert(exprhdl.Pop());
+	IStatistics *pstatsBase = popScan->PstatsBaseTable();
+
+	// rows read from the table by one rebind
+	const CDouble dRowsFetched =
+		DBrinRowsFetched(pcmgpdb, popScan, pci->Rows(), ulPagesPerRange,
+						 dCorrelation, ulProbes);
+
+	const CDouble dInitScan =
+		pcmgpdb->GetCostModelParams()
+			->PcpLookup(CCostModelParamsGPDB::EcpInitScanFactor)
+			->Get();
+	const CDouble dTableScanCostUnit =
+		pcmgpdb->GetCostModelParams()
+			->PcpLookup(CCostModelParamsGPDB::EcpTableScanCostUnit)
+			->Get();
+	const CDouble dFilterColCostUnit =
+		pcmgpdb->GetCostModelParams()
+			->PcpLookup(CCostModelParamsGPDB::EcpFilterColCostUnit)
+			->Get();
+	const CDouble dInitRebind =
+		pcmgpdb->GetCostModelParams()
+			->PcpLookup(CCostModelParamsGPDB::EcpBitmapScanRebindCost)
+			->Get();
+
+	// the per-row cost of a table scan with the index condition as a filter
+	const CDouble dCostPerRow =
+		pstatsBase->Width() * dTableScanCostUnit +
+		CDouble(ulCondCols) * dFilterColCostUnit;
+
+	// No discount on the initial cost, unlike the other bitmap scans: it
+	// outweighs the per-row cost of all but very large tables and would make
+	// the index win where it reads the whole table. The rebind cost is for
+	// the binds after the first, whose setup the initial cost stands for, so
+	// that a single scan compares with a table scan on the rows read alone.
+	const CDouble dCostFirstBind =
+		dBrinFetchOverhead * dRowsFetched * dCostPerRow;
+	const CDouble dCostPerRebind =
+		dBrinRebindOverhead * dRowsFetched * dCostPerRow + dInitRebind;
+	const CDouble dRebinds = std::max(0.0, pci->NumRebinds() - 1.0);
+	return CCost(dInitScan + dCostFirstBind + dRebinds * dCostPerRebind);
+}
+
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CCostModelGPDB::CostIndexScan
 //
 //	@doc:
@@ -2140,6 +2448,27 @@ CCostModelGPDB::CostBitmapTableScan(CMemoryPool *mp, CExpressionHandle &exprhdl,
 			->PcpLookup(CCostModelParamsGPDB::EcpBitmapScanRebindCost)
 			->Get();
 
+	if (!GPOS_FTRACE(EopttraceLegacyCostModel))
+	{
+		// BRIN probes, alone or under BitmapAnd/BitmapOr, have a cost model
+		// of their own; a condition that mixes them with probes of other
+		// index types is costed below with those
+		CDouble dBrinCorrelation(0.0);
+		ULONG ulBrinProbes = 0;
+		ULONG ulBrinPagesPerRange = 0;
+		if (FBrinBitmapIndexCond(
+				mp, pexprIndexCond,
+				CPhysicalScan::PopConvert(exprhdl.Pop())->Ptabdesc(), outerRefs,
+				&dBrinCorrelation, &ulBrinProbes, &ulBrinPagesPerRange))
+		{
+			result = CostBrinBitmapTableScan(
+				exprhdl, pcmgpdb, pci, ulBrinPagesPerRange, dBrinCorrelation,
+				ulBrinProbes, std::max((ULONG) 1, pcrsLocalUsed->Size()));
+			pcrsLocalUsed->Release();
+			return result;
+		}
+	}
+
 	if (COperator::EopScalarBitmapIndexProbe !=
 			pexprIndexCond->Pop()->Eopid() ||
 		1 < pcrsLocalUsed->Size() ||
@@ -2256,20 +2585,13 @@ CCostModelGPDB::CostBitmapTableScan(CMemoryPool *mp, CExpressionHandle &exprhdl,
 			CDouble bitmap_union_cost_per_distinct_value(0.000027);
 			CDouble init_cost_advantage_for_bitmap_scan(0.9);
 
-			if (IMDIndex::EmdindBitmap != indexType &&
-				IMDIndex::EmdindBrin != indexType)
+			if (IMDIndex::EmdindBitmap != indexType)
 			{
 				// The per-NDV page cost stands for reading one stored bitmap per
 				// distinct value, which only a bitmap index does. Btree, hash, GIN
 				// and GiST indexes store no bitmaps; the bitmap is built from the
-				// entries the index scan returns.
-				//
-				// BRIN stores none either, but it keeps the charge: it is the only
-				// cost of a BRIN probe here that does not scale with the rows
-				// returned, and a probe reads at least one whole block range
-				// from the table (all of it when the column does not follow
-				// the physical order). Neither the range size nor the
-				// column's correlation is known to the cost model.
+				// entries the index scan returns. A BRIN probe does not get
+				// here: it is costed by CostBrinBitmapTableScan above.
 				c3_dBitmapPageCost = 0.0;
 			}
 
@@ -2438,8 +2760,49 @@ CCostModelGPDB::CostFilter(CMemoryPool *mp, CExpressionHandle &exprhdl,
 	GPOS_ASSERT(nullptr != pci);
 	GPOS_ASSERT(COperator::EopPhysicalFilter == exprhdl.Pop()->Eopid());
 
-	const DOUBLE dInput = pci->PdRows()[0];
+	DOUBLE dInput = pci->PdRows()[0];
 	const ULONG ulFilterCols = exprhdl.DeriveUsedColumns(1)->Size();
+
+	// A bitmap table scan over BRIN probes hands up the rows that pass its
+	// recheck, but it reads every row of the ranges the index marks. A table
+	// scan under the same filter is charged for every row it reads, so the
+	// filter above the BRIN scan is charged for the rows read as well.
+	// Otherwise each column the filter uses makes only the table scan more
+	// expensive, and a BRIN scan that reads the whole table undercuts it.
+	COperator *popChild = exprhdl.Pop(0 /*child_index*/);
+	if (!GPOS_FTRACE(EopttraceLegacyCostModel) && nullptr != popChild &&
+		(COperator::EopPhysicalBitmapTableScan == popChild->Eopid() ||
+		 COperator::EopPhysicalDynamicBitmapTableScan == popChild->Eopid()))
+	{
+		CExpression *pexprIndexCond = nullptr;
+		if (nullptr != exprhdl.Pexpr())
+		{
+			pexprIndexCond = (*(*exprhdl.Pexpr())[0])[1];
+		}
+		else if (nullptr != exprhdl.Pcc())
+		{
+			CGroupExpression *pgexprScan =
+				(*exprhdl.Pcc()->Pdrgpoc())[0]->PccBest()->Pgexpr();
+			pexprIndexCond = (*pgexprScan)[1]->PexprScalarRep();
+		}
+
+		CPhysicalScan *popScan = CPhysicalScan::PopConvert(popChild);
+		CDouble dBrinCorrelation(0.0);
+		ULONG ulBrinProbes = 0;
+		ULONG ulBrinPagesPerRange = 0;
+		if (nullptr != pexprIndexCond &&
+			FBrinBitmapIndexCond(mp, pexprIndexCond, popScan->Ptabdesc(),
+								 exprhdl.DeriveOuterReferences(0),
+								 &dBrinCorrelation, &ulBrinProbes,
+								 &ulBrinPagesPerRange))
+		{
+			dInput = std::max(
+				dInput, DBrinRowsFetched(pcmgpdb, popScan, CDouble(dInput),
+										 ulBrinPagesPerRange, dBrinCorrelation,
+										 ulBrinProbes)
+							.Get());
+		}
+	}
 
 	const CDouble dFilterColCostUnit =
 		pcmgpdb->GetCostModelParams()
