@@ -32,10 +32,15 @@ Code:
 probe rows come from: the join's outer input, through Result nodes and down
 the outer side of inner, left, semi and anti joins -- a star join is a chain
 of hash joins over one fact scan, and every dimension's filter can be tested
-there -- stopping at a Motion, a Material, a Sort, a right or full join, an
-Append or anything else. If that is a SeqScan or DynamicSeqScan of a base
-relation and the join's outer hash key is a column of it, carried down the
-outer side unchanged, the pass
+there -- stopping at a Motion, a Material, a Sort, a right or full join or
+anything else. If that is a SeqScan or DynamicSeqScan of a base relation and
+the join's outer hash key is a column of it, carried down the outer side
+unchanged, the pass does the following. If it is an Append of such scans --
+the Postgres planner reads a partitioned table so -- every child scan that
+has the key as a column gets the clause, over its own column (partitions
+may keep a column at different attribute numbers) and the one Param; a
+child that is something else is passed over and its rows reach the join
+unfiltered. For each scan the pass
 
 - allocates an exec Param (`paramExecTypes`, type internal),
 - puts a `RuntimeFilterExpr` over that Param, the column, the join's hash
@@ -265,9 +270,20 @@ call per row.
 ## What is declined
 
 - a probe under a Motion (the filter would have to cross slices; see below),
-  under an Append, a right or full join, a dedup-semi join, a Sort or
-  anything but a Result or an inner, left, semi or anti join whose outer side
-  carries the key;
+  a right or full join, a dedup-semi join, a Sort or anything but a Result,
+  an Append or an inner, left, semi or anti join whose outer side carries
+  the key;
+- a parallel-aware Append, and an Append none of whose children is a scan
+  with the key as a column;
+- the lead of a Staged Scan, for a filter over a key the join itself prunes
+  the probe's Append by: a Partition Selector on the join's inner side
+  leaves the partitions that hold matching keys, and the join's estimate,
+  taken over the rows before pruning, says nothing of the rows they hold.
+  The clause is planned with an estimate of 1 and runs as an ordinary
+  clause; a scan that another clause already stages keeps that Staged Scan,
+  and loses this clause if the two cannot go together (see "Limitations and
+  follow-ups"). A join on several keys takes one it does not prune by,
+  where there is one;
 - a probe under a Material: a Material rescanned with its child unchanged
   replays what it stored, so rows the previous filter dropped would never be
   read again after the hash table is rebuilt with other keys (the inner side
@@ -615,9 +631,7 @@ ends up on the hashed side, and then it is the join order that is wrong
 and ANALYZE that mends it: on a TPC-DS schema loaded and never analyzed,
 q03, q42, q52 and q89 redistribute and hash the 86M-row fact and probe with
 the 73k-row `date_dim`. This is one table on one machine; it shows the
-mechanism, not what every schema gains. The Postgres planner also plans a partitioned fact as an Append of
-partition scans, which the pass does not reach yet (follow-up), so the
-TPC-DS facts get no filter under it.
+mechanism, not what every schema gains.
 
 **The fast path alone.** A 12M-row AOCO fact of 8 columns joined to a
 120k-key dimension, 1% of the fact's keys, clustered at the start of each
@@ -718,12 +732,39 @@ and the EXPLAIN stay.
   statistics; a selective predicate on the probe scan's other columns leaves
   it optimistic (the probe's distinct values are those of the whole column).
   The probe's watch on the filter covers what the estimate misses.
-- Under the Postgres planner a partitioned probe gets no filter: it is an
-  Append of the partitions' scans, and the pass stops at the Append. The
-  clause would go on each child scan, with the key translated to the
-  partition's column (partitions may lay their columns out differently).
-  GPORCA's DynamicSeqScan is covered, so a query loses its filter when
-  GPORCA falls back to the Postgres planner.
+- Under the Postgres planner a partitioned probe is an Append of the
+  partitions' scans, and each scan gets its own clause and makes its own
+  Staged Scan decision: planning time grows with the number of partitions
+  (a few milliseconds for some hundred), which a query of a few tens of
+  milliseconds notices.
+- A filter over a key the join itself prunes such a probe by -- a Partition
+  Selector on the join's inner side hands the Append its surviving
+  partitions -- is planned without an estimate of its worth. Only
+  partitions holding matching keys are read. When the join selects a run of
+  consecutive key values -- a year, a quarter -- those partitions are full
+  of matches but for the two at the ends, and the filter has next to
+  nothing left to remove; when the selected keys are scattered through the
+  partitions -- one weekday, the first days of each month -- most of their
+  rows have no match. Nothing at plan time tells the two cases apart, and
+  the join's estimate is over the rows before pruning. So the clause claims
+  nothing. It runs as an ordinary clause: in the second case it drops the
+  unmatched rows, in the first its filter is soon at rest and the scan
+  leaves the clause out. It never leads a Staged Scan and never takes one
+  from a clause whose estimate holds, which is placed first for that
+  reason. The second case thereby gives up the staged read, the other
+  columns fetched for the survivors only. Letting such a filter lead would
+  need a Staged Scan that gives way at no cost once the filter rests: a
+  scan that has fallen back still runs its qual inside the access method,
+  row by row, and under an Append every partition's scan would pay that.
+- That rule reads the selectors of an Append and so is the Postgres
+  planner's; GPORCA's Dynamic Seq Scan is outside it. One that the pruning
+  join reads directly does not need it: GPORCA's row count for the scan
+  already allows for the partition selection, so the join's estimate says
+  the filter would remove nothing and it is declined -- also where the
+  selected keys are scattered and it would have removed rows. One under a
+  lower join, or an arm of a UNION ALL, is judged by the join's estimate,
+  which is optimistic in the way described above, and its filter may lead
+  the Staged Scan.
 - The raw-datum fast path is Phase A's. Once the first-batch check hands a
   segment file back to the ordinary scan, and on heap and AO row tables, the
   clause runs through `ExecQual()` and a function call per row; a batch probe

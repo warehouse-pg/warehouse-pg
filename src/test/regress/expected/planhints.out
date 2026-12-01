@@ -45,12 +45,16 @@ EXPLAIN (costs off) SELECT t1.a, t2.a, t3.a FROM my_table AS t1 JOIN your_table 
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -105,12 +109,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -1051,12 +1059,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -1098,12 +1110,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -1145,12 +1161,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -1691,12 +1711,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1
@@ -2072,12 +2096,16 @@ error hint:
                      Partition Selectors: $0
                      ->  Seq Scan on our_table_1_prt_p1_1 t3
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_2 t3_1
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_3 t3_2
                            Filter: (a < 42)
+                           Runtime Filter: a
                      ->  Seq Scan on our_table_1_prt_p1_4 t3_3
                            Filter: (a < 42)
+                           Runtime Filter: a
                ->  Hash
                      ->  Partition Selector (selector id: $0)
                            ->  Seq Scan on my_table t1

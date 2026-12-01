@@ -383,7 +383,9 @@ explain (costs off) select part_dpe.* from part_dpe, part_dpe_dim where part_dpe
                ->  Foreign Scan on part_dpe_e2
                ->  Foreign Scan on part_dpe_e3
                ->  Seq Scan on part_dpe_p4
+                     Runtime Filter: a
                ->  Seq Scan on part_dpe_p5
+                     Runtime Filter: a
                ->  Foreign Scan on part_dpe_edef
          ->  Hash
                ->  Partition Selector (selector id: $0)
