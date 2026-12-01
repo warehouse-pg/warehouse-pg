@@ -3840,12 +3840,13 @@ drop table extstats_fact, extstats_dim;
 
 -- Functional-dependency extended statistics: a conjunction of equality
 -- filters on the covered columns is estimated as
---   P(a,b) = P(a) * (degree + (1 - degree) * P(b))
--- i.e. the implied column's own selectivity, discounted by the degree to
--- which the dependency holds. Half of the a-groups below obey b = a % 10 and
--- the other half are noise, so degree(a => b) = 0.5. Autovacuum is disabled on
--- the table so that an automatic ANALYZE cannot re-create the column statistics
--- dropped by the ALTER COLUMN TYPE below.
+--   P(a,b) = degree * min(P(a), P(b)) + (1 - degree) * P(a) * P(b)
+-- i.e. in the fraction of rows where the dependency holds the implied filter
+-- can remove at most what the less selective side already removes, and the
+-- rest is treated as independent. Half of the a-groups below obey b = a % 10
+-- and the other half are noise, so degree(a => b) = 0.5. Autovacuum is
+-- disabled on the table so that an automatic ANALYZE cannot re-create the
+-- column statistics dropped by the ALTER COLUMN TYPE below.
 create table dep_t(id int, a int, b int) with (autovacuum_enabled = false) distributed by (id);
 insert into dep_t
 select g, g % 100,
@@ -3873,8 +3874,17 @@ $$;
 set optimizer = on;
 -- P(a = 1) = 0.01
 select * from dep_estimated_rows('select * from dep_t where a = 1');
--- P(b = 1) = 0.055: 10000 * 0.01 * (0.5 + 0.5 * 0.055) = 53, not 100
+-- P(b = 1) = 0.055 >= P(a = 1): 10000 * (0.5 * 0.01 + 0.5 * 0.01 * 0.055) = 53,
+-- not 100
 select * from dep_estimated_rows('select * from dep_t where a = 1 and b = 1');
+-- P(b = 55) = 0.005 < P(a = 1): the dependent rows can match at most P(b), so
+-- 10000 * (0.5 * 0.005 + 0.5 * 0.01 * 0.005) = 25.25 (GPORCA rounds it to 26,
+-- the planner to 25); the older P(a) * (degree + (1 - degree) * P(b)) form
+-- would say 51, more than P(b) alone allows. The planner uses the same formula.
+select * from dep_estimated_rows('select * from dep_t where a = 1 and b = 55');
+set optimizer = off;
+select * from dep_estimated_rows('select * from dep_t where a = 1 and b = 55');
+set optimizer = on;
 -- a range filter on the determining column does not match the dependency;
 -- both filters take the regular per-column path
 select * from dep_estimated_rows('select * from dep_t where a < 5 and b = 1');
@@ -3890,6 +3900,30 @@ select * from dep_estimated_rows('select distinct b from dep_t where a = 1 and b
 -- rather than collapsing to a single row
 alter table dep_t alter column b type bigint;
 select * from dep_estimated_rows('select * from dep_t where a = 1 and b = 1');
+-- Chained dependencies are applied in the planner's order. The statistics
+-- object below holds (a,c => b) and (a => c); (a,c => b) is collected first,
+-- so (a => c) is applied first and the implying side of (a,c => b) is
+-- P(a) * P(c|a), more than P(b = 77) alone, which puts the estimate on the
+-- branch of the formula where b's filter is capped by what the dependent
+-- rows allow. Applying (a,c => b) first, with the raw P(a) * P(c) as implying
+-- side, would take the other branch and estimate more rows than b = 77 alone
+-- selects.
+create table dep_chain(id int, a int, b int, c int)
+  with (autovacuum_enabled = false) distributed by (id);
+insert into dep_chain
+select g, g % 100,
+       case when g % 1000 between 500 and 504 then 77 else (g % 100) / 10 end,
+       case when g % 1000 < 30 then 99 else (g % 100) / 10 end
+from generate_series(1, 10000) g;
+create statistics dep_chain_abc (dependencies) on a, b, c from dep_chain;
+analyze dep_chain;
+select * from dep_estimated_rows('select * from dep_chain where b = 77');
+select * from dep_estimated_rows('select * from dep_chain where a = 1 and b = 77 and c = 99');
+-- the planner's estimate for the same query
+set optimizer = off;
+select * from dep_estimated_rows('select * from dep_chain where a = 1 and b = 77 and c = 99');
+set optimizer = on;
+drop table dep_chain;
 reset optimizer;
 drop function dep_estimated_rows(text);
 drop table dep_t;
