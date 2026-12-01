@@ -811,15 +811,12 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	 * transient tree returned below only, never to the cached query_list that
 	 * a plain EXECUTE of the same statement will plan from.
 	 *
-	 * Only a SELECT can be the source of a CTAS; ExecuteQuery() rejects
-	 * anything else.
+	 * Only a single SELECT can be the source of a CTAS; ExecuteQuery()
+	 * rejects anything else, including a rule-expanded multi-query list.
 	 */
-	if (intoClause)
+	if (intoClause && list_length(tlist) == 1)
 	{
-		Query	   *query;
-
-		Assert(list_length(tlist) == 1);
-		query = (Query *) linitial(tlist);
+		Query	   *query = linitial_node(Query, tlist);
 
 		if (query->commandType == CMD_SELECT)
 		{
