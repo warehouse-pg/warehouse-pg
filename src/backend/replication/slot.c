@@ -1927,10 +1927,33 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec)
 		SaveSlotToPath(slot, path, ERROR);
 	}
 
-	LWLockRelease(ReplicationSlotAllocationLock);
-
+	/*
+	 * Publish the new horizons before letting go of the allocation lock: a
+	 * restartpoint takes it (shared) in CheckPointReplicationSlots and reads
+	 * the minimum afterwards, so it must see this slot's restart_lsn.
+	 */
 	ReplicationSlotsComputeRequiredXmin(false);
 	ReplicationSlotsComputeRequiredLSN();
+
+	LWLockRelease(ReplicationSlotAllocationLock);
+
+	/*
+	 * A restartpoint that had already read the old minimum may have removed
+	 * the slot's WAL since the check above; if so the slot is useless.
+	 */
+	if (fresh)
+	{
+		XLogSegNo	segno;
+
+		XLByteToSeg(xlrec->restart_lsn, segno, wal_segment_size);
+		if (segno <= XLogGetLastRemovedSegno())
+		{
+			ereport(LOG,
+					(errmsg("dropping replication slot \"%s\" on standby: required WAL was removed",
+							NameStr(xlrec->name))));
+			ReplicationSlotDropPtr(slot);
+		}
+	}
 }
 
 static void
@@ -2055,8 +2078,17 @@ replslot_redo(XLogReaderState *record)
 		MemoryContextSwitchTo(oldcxt);
 		edata = CopyErrorData();
 		FlushErrorState();
+
+		/*
+		 * Redo is called with no LWLock held, so everything held now is from
+		 * this record.
+		 */
 		LWLockReleaseAll();
 		AtEOXact_Files(false);
+
+		/* the failed record may have changed a slot before failing */
+		ReplicationSlotsComputeRequiredXmin(false);
+		ReplicationSlotsComputeRequiredLSN();
 		ereport(WARNING,
 				(errmsg("could not apply replication slot record, slots on this standby may be stale: %s",
 						edata->message)));
