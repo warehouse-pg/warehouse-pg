@@ -99,8 +99,11 @@ extern bool cost_aocs_stagedscan(PlannerInfo *root, RelOptInfo *rel,
 extern void stagedscan_decide_orca_plan(PlannerGlobal *glob,
 										struct PlannedStmt *stmt,
 										bool hasRowSecurity);
-extern void stagedscan_decide_plan_scan(PlannerGlobal *glob, List *rtable,
+extern PlannerInfo *stagedscan_plan_pass_begin(PlannerGlobal *glob,
+											   List *rtable, bool *ownPartdir);
+extern void stagedscan_decide_plan_scan(PlannerInfo *scratch,
 										struct SeqScan *scan, bool dynamic);
+extern void stagedscan_plan_pass_end(PlannerGlobal *glob, bool ownPartdir);
 extern void cost_seqscan(Path *path, PlannerInfo *root, RelOptInfo *baserel,
 						 ParamPathInfo *param_info);
 extern void cost_samplescan(Path *path, PlannerInfo *root, RelOptInfo *baserel,

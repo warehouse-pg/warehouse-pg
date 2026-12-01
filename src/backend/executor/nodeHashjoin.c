@@ -345,21 +345,28 @@ ExecHashJoinPublishRuntimeFilter(HashJoinState *node, HashState *hashNode)
 }
 
 /*
- * Is the probe a Staged Scan that reads this join's filter column in one of
- * its stages? The scan is the join's outer input, through Result nodes and
- * the outer side of lower joins, as the planner pass found it; any other
- * shape, or a plain scan, answers no.
+ * Is 'plan' a Staged Scan that reads the filter column of the join whose
+ * filter Param is 'paramid' in one of its stages? Result nodes are looked
+ * through, and an Append answers for its children: yes when any of them
+ * does.
  */
 static bool
-ExecHashJoinFilterLeadsStagedScan(HashJoin *hj)
+ExecHashJoinScanLedByFilter(Plan *plan, int paramid)
 {
-	int			paramid = linitial_int(hj->rf_paramids);
-	Plan	   *plan = outerPlan(hj);
-
-	while (plan != NULL &&
-		   (IsA(plan, Result) || IsA(plan, HashJoin) ||
-			IsA(plan, NestLoop) || IsA(plan, MergeJoin)))
+	while (plan != NULL && IsA(plan, Result))
 		plan = outerPlan(plan);
+
+	if (plan != NULL && IsA(plan, Append))
+	{
+		ListCell   *lc;
+
+		foreach(lc, ((Append *) plan)->appendplans)
+		{
+			if (ExecHashJoinScanLedByFilter((Plan *) lfirst(lc), paramid))
+				return true;
+		}
+		return false;
+	}
 
 	if (plan != NULL && (IsA(plan, SeqScan) || IsA(plan, DynamicSeqScan)))
 	{
@@ -389,6 +396,26 @@ ExecHashJoinFilterLeadsStagedScan(HashJoin *hj)
 	}
 
 	return false;
+}
+
+/*
+ * Is the probe a Staged Scan that reads this join's filter column in one of
+ * its stages? The scan is the join's outer input, through Result nodes and
+ * the outer side of lower joins, as the planner pass found it -- or one of
+ * the scans under an Append there; any other shape, or a plain scan,
+ * answers no.
+ */
+static bool
+ExecHashJoinFilterLeadsStagedScan(HashJoin *hj)
+{
+	Plan	   *plan = outerPlan(hj);
+
+	while (plan != NULL &&
+		   (IsA(plan, Result) || IsA(plan, HashJoin) ||
+			IsA(plan, NestLoop) || IsA(plan, MergeJoin)))
+		plan = outerPlan(plan);
+
+	return ExecHashJoinScanLedByFilter(plan, linitial_int(hj->rf_paramids));
 }
 
 /* ----------------------------------------------------------------

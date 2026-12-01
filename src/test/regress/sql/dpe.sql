@@ -36,6 +36,11 @@ create schema dpe_single;
 set search_path='dpe_single';
 set gp_segments_for_planner=2;
 set optimizer_segments=2;
+-- These plans and row counts show what partition pruning does to the scans.
+-- A hash join's runtime filter would drop rows at the same scans and hide
+-- it, most of all in the runs that turn pruning off to compare against; the
+-- filter has a test of its own (runtime_filter).
+set whpg_enable_runtime_filter=off;
 
 drop table if exists pt;
 drop table if exists pt1;

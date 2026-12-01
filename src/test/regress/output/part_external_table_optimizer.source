@@ -383,6 +383,7 @@ HINT:  For non-partitioned tables, run analyze <table_name>(<column_list>). For 
          ->  Append
                ->  Dynamic Seq Scan on part_dpe
                      Number of partitions to scan: 2 (out of 6)
+                     Runtime Filter: a
                ->  Dynamic Foreign Scan on part_dpe
                      Number of partitions to scan: 4 (out of 6)
          ->  Hash

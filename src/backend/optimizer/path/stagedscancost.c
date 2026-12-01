@@ -1839,26 +1839,42 @@ stagedscan_decide_orca_plan(PlannerGlobal *glob, PlannedStmt *stmt,
 }
 
 /*
- * WHPG: decide Staged Scan again for one scan of a finished plan whose qual
- * another pass has just changed -- planrtfilter.c, adding a runtime filter
- * clause -- from the plan's own qual and target list, as the GPORCA pass
- * decides every scan. Works on either optimizer's plan; 'rtable' is what
- * the scan's scanrelid indexes. The caller has checked row-level security.
+ * WHPG: decide Staged Scan again for scans of a finished plan whose quals
+ * another pass changes -- planrtfilter.c, adding runtime filter clauses --
+ * from the plan's own qual and target list, as the GPORCA pass decides
+ * every scan. Works on either optimizer's plan; 'rtable' is what the
+ * scanrelids index. The caller has checked row-level security.
+ *
+ * The scratch PlannerInfo is made once for the pass, not once for a scan:
+ * its arrays are as long as the range table, and it keeps the RelOptInfo of
+ * every relation decided, which a second clause on the same scan uses
+ * again. A plan over a table of many partitions has a scan and a range
+ * table entry for each, and a scratch root per scan would cost the pass the
+ * square of their number.
+ *
+ * NULL when Staged Scan is off: stagedscan_decide_plan_scan() decides
+ * nothing then and needs no scratch root, and there is no pass to end.
  */
-void
-stagedscan_decide_plan_scan(PlannerGlobal *glob, List *rtable, SeqScan *scan,
-							bool dynamic)
+PlannerInfo *
+stagedscan_plan_pass_begin(PlannerGlobal *glob, List *rtable, bool *ownPartdir)
 {
-	PlannerInfo *root;
-	bool		ownPartdir;
+	*ownPartdir = false;
+	if (!whpg_enable_staged_scan)
+		return NULL;
+	*ownPartdir = (glob->partition_directory == NULL);
+	return stagedscan_scratch_root(glob, rtable);
+}
 
+void
+stagedscan_decide_plan_scan(PlannerInfo *scratch, SeqScan *scan, bool dynamic)
+{
 	if (!whpg_enable_staged_scan)
 		return;
+	stagedscan_decide_orca_scan(scratch, scan, dynamic);
+}
 
-	root = stagedscan_scratch_root(glob, rtable);
-	ownPartdir = (glob->partition_directory == NULL);
-
-	stagedscan_decide_orca_scan(root, scan, dynamic);
-
+void
+stagedscan_plan_pass_end(PlannerGlobal *glob, bool ownPartdir)
+{
 	stagedscan_release_partdir(glob, ownPartdir);
 }

@@ -770,6 +770,142 @@ SELECT rf_removed($$SELECT count(*) FROM rf_run_heap f JOIN rf_dim d ON f.k = d.
 SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_run_heap f JOIN rf_dim d ON f.k = d.k WHERE f.id IN (SELECT x FROM rf_ids_a) OR f.amt < 7$$)
 	AS subplan_run_heap;
 
+-- A partitioned fact. The Postgres planner reads it as an Append of the
+-- partitions' scans, and every scan gets the clause, over the join's one
+-- filter. The last partition is a heap table attached with its columns in
+-- another order and a dropped column before them: its clause is over its
+-- own column.
+CREATE TABLE rf_fact_app(id int, k int, amt int, tag text)
+	USING ao_column WITH (compresstype = zstd, compresslevel = 1)
+	DISTRIBUTED BY (id)
+	PARTITION BY RANGE (id) (START (1) END (150001) EVERY (50000));
+CREATE TABLE rf_fact_app_odd(junk int, tag text, amt int, k int, id int) DISTRIBUTED BY (id);
+ALTER TABLE rf_fact_app_odd DROP COLUMN junk;
+ALTER TABLE rf_fact_app ATTACH PARTITION rf_fact_app_odd FOR VALUES FROM (150001) TO (200001);
+INSERT INTO rf_fact_app SELECT id, k, amt, tag FROM rf_fact_heap;
+ANALYZE rf_fact_app;
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(f.amt) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3;
+SELECT count(*), sum(f.amt) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3;
+SELECT rf_same($$SELECT md5(string_agg(f.id::text, ',' ORDER BY f.id)) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$)
+	AS append_same;
+
+-- The scans together remove every row without a match: what is left is what
+-- the join returns.
+SELECT count(*) AS unmatched FROM rf_fact_app f
+ WHERE NOT EXISTS (SELECT 1 FROM rf_dim d WHERE d.k = f.k AND d.flag = 3) \gset
+SELECT rf_removed($$SELECT count(*) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$)
+	= :unmatched AS append_removed;
+
+-- A second join above the first: its key comes down the first join's outer
+-- side to the Append, and each scan gets a clause for either join. (The
+-- filters are forced: over heap partitions and with these sizes the second
+-- one is not what the gates would plan.)
+SET whpg_runtime_filter_force = on;
+SELECT rf_planned($$SELECT count(*) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k JOIN rf_dim_40 e ON f.amt = e.k WHERE d.flag = 3$$)
+	AS append_chain_planned;
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k JOIN rf_dim_40 e ON f.amt = e.k WHERE d.flag = 3$$)
+	AS append_chain;
+RESET whpg_runtime_filter_force;
+
+-- Partitions pruned at plan time have no scan, and the rest keep theirs.
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_app f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3 AND f.id > 120000$$)
+	AS append_pruned;
+
+-- A semi join filters the Append's scans; an anti join and a left join,
+-- which keep the rows without a match, do not.
+SELECT rf_planned($$SELECT count(*) FROM rf_fact_app f WHERE f.k IN (SELECT k FROM rf_dim WHERE flag = 3)$$) AS append_semi,
+	   rf_planned($$SELECT count(*) FROM rf_fact_app f WHERE NOT EXISTS (SELECT 1 FROM rf_dim d WHERE d.k = f.k AND d.flag = 3)$$) AS append_anti,
+	   rf_planned($$SELECT count(*) FROM rf_fact_app f LEFT JOIN rf_dim d ON f.k = d.k AND d.flag = 3$$) AS append_left;
+SELECT rf_same($$SELECT count(*)::text FROM rf_fact_app f WHERE f.k IN (SELECT k FROM rf_dim WHERE flag = 3)$$)
+	AS append_semi_same;
+
+-- A UNION ALL is an Append too. A branch that is a scan with the key as a
+-- column gets the clause; one that computes the column is passed over and
+-- its rows reach the join unfiltered.
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (SELECT k FROM rf_fact_heap UNION ALL SELECT k + 0 FROM rf_fact_ao) f
+  JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3;
+SELECT rf_same($$SELECT count(*)::text FROM (SELECT k FROM rf_fact_heap UNION ALL SELECT k + 0 FROM rf_fact_ao) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$)
+	AS union_all_same;
+
+-- No branch a scan with the key as a column: no filter.
+SELECT rf_declined($$SELECT count(*) FROM (SELECT k + 0 AS k FROM rf_fact_heap UNION ALL SELECT k + 0 FROM rf_fact_ao) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$);
+
+-- The partitions read without the table they belong to: a partition that
+-- is itself partitioned, named in the query, and two leaves in a UNION ALL.
+-- The query has no lock on the table above them, and the pass, which reads
+-- a partitioned probe's statistics from an ancestor, takes them from one the
+-- query has locked or from the scans themselves.
+CREATE TABLE rf_fact_sub(id int, k int, amt int) DISTRIBUTED BY (id) PARTITION BY RANGE (id);
+CREATE TABLE rf_fact_sub_a PARTITION OF rf_fact_sub FOR VALUES FROM (1) TO (100001) PARTITION BY RANGE (id);
+CREATE TABLE rf_fact_sub_a1 PARTITION OF rf_fact_sub_a FOR VALUES FROM (1) TO (50001);
+CREATE TABLE rf_fact_sub_a2 PARTITION OF rf_fact_sub_a FOR VALUES FROM (50001) TO (100001);
+CREATE TABLE rf_fact_sub_b PARTITION OF rf_fact_sub FOR VALUES FROM (100001) TO (200001);
+INSERT INTO rf_fact_sub SELECT id, k, amt FROM rf_fact_heap;
+ANALYZE rf_fact_sub;
+SELECT rf_planned($$SELECT count(*) FROM rf_fact_sub_a f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS subpartition_planned,
+	   rf_planned($$SELECT count(*) FROM (SELECT k FROM rf_fact_sub_a1 UNION ALL SELECT k FROM rf_fact_sub_a2) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS leaves_planned;
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_sub_a f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS subpartition_same,
+	   rf_same($$SELECT count(*)::text FROM (SELECT k FROM rf_fact_sub_a1 UNION ALL SELECT k FROM rf_fact_sub_a2) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS leaves_same;
+
+-- Two partitioned tables in a UNION ALL make one Append of the partitions of
+-- both. Every scan gets the clause; the statistics the pass judges by are
+-- those of the first table.
+SELECT rf_planned($$SELECT count(*) FROM (SELECT k FROM rf_fact_app UNION ALL SELECT k FROM rf_fact_sub) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS two_tables_planned,
+	   rf_filters($$SELECT count(*) FROM (SELECT k FROM rf_fact_app UNION ALL SELECT k FROM rf_fact_sub) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS two_tables_clauses;
+SELECT rf_same($$SELECT count(*)::text FROM (SELECT k FROM rf_fact_app UNION ALL SELECT k FROM rf_fact_sub) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS two_tables_same;
+SELECT rf_planned($$SELECT count(*) FROM (SELECT amt, k FROM rf_fact_app UNION ALL SELECT amt, k FROM rf_fact_sub) f JOIN rf_dim d ON f.k = d.k AND f.amt = d.k + 0 WHERE d.flag = 3$$) AS two_tables_two_keys_planned;
+SELECT rf_same($$SELECT count(*)::text FROM (SELECT amt, k FROM rf_fact_app UNION ALL SELECT amt, k FROM rf_fact_sub) f JOIN rf_dim d ON f.k = d.k AND f.amt = d.k + 0 WHERE d.flag = 3$$) AS two_tables_two_keys_same;
+
+-- A join on the partition key prunes the Append through a Partition
+-- Selector. What its filter still finds to remove in the partitions that are
+-- read cannot be told at plan time, so the clause claims nothing: it is an
+-- ordinary clause of each scan and never the leader of a Staged Scan. Here
+-- the matching ids are a hundred of the first partition's 50000; pruning
+-- leaves that partition and the filter removes the rest of it.
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM rf_fact_app f JOIN rf_dim d ON f.id = d.k WHERE d.flag = 3;
+SELECT rf_removed($$SELECT count(*) FROM rf_fact_app f JOIN rf_dim d ON f.id = d.k WHERE d.flag = 3$$)
+		 BETWEEN 49900 - 3 AND 49900 AS pruning_join_removed;
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_app f JOIN rf_dim d ON f.id = d.k WHERE d.flag = 3$$) AS pruning_join_same;
+
+-- Keys scattered through every partition: the join prunes none of them, and
+-- its filter drops the two rows in three that have no match.
+CREATE TABLE rf_ids_third(x int) DISTRIBUTED BY (x);
+INSERT INTO rf_ids_third SELECT i * 3 FROM generate_series(1, 66666) i;
+ANALYZE rf_ids_third;
+SELECT rf_planned($$SELECT count(*) FROM rf_fact_app f JOIN rf_ids_third t ON f.id = t.x$$) AS scattered_keys_planned,
+	   rf_removed($$SELECT count(*) FROM rf_fact_app f JOIN rf_ids_third t ON f.id = t.x$$)
+		 BETWEEN 133334 - 3 AND 133334 AS scattered_keys_removed;
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_app f JOIN rf_ids_third t ON f.id = t.x$$) AS scattered_keys_same;
+
+-- Such a clause is placed after every other join's, whichever join is the
+-- lower, and may not cost a scan the Staged Scan another filter leads. With
+-- the pruning join below the join on k, k's filter still leads the AOCO
+-- partitions' scans and the id clause is left out of them; the heap
+-- partition takes both.
+SET join_collapse_limit = 1;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM rf_fact_app f JOIN rf_ids_third t ON f.id = t.x JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3;
+SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_app f JOIN rf_ids_third t ON f.id = t.x JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$) AS pruning_join_below_same;
+RESET join_collapse_limit;
+
+-- A join on several keys takes one it does not prune by, where there is
+-- one: that key's estimate is of the rows the scans read.
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM rf_fact_app f JOIN rf_dim d ON f.id = d.k AND f.k = d.kb WHERE d.flag = 3;
+SELECT rf_same($$SELECT count(*)::text FROM rf_fact_app f JOIN rf_dim d ON f.id = d.k AND f.k = d.kb WHERE d.flag = 3$$) AS pruning_join_two_keys_same;
+
+-- A useless filter is rested across the partitions: the tally is the
+-- filter's, so the rows of one partition's scan count on in the next.
+SET whpg_runtime_filter_force = on;
+SELECT rf_fault_hits('runtime_filter_rested', $$SELECT count(*) FROM rf_fact_app f JOIN rf_dim_all d ON f.k = d.k$$) > 0
+	AS append_useless_rested;
+SELECT rf_same($$SELECT md5(string_agg(f.id::text, ',' ORDER BY f.id)) FROM rf_fact_app f JOIN rf_dim_all d ON f.k = d.k$$)
+	AS append_useless_same;
+RESET whpg_runtime_filter_force;
+
 ----------------------------------------------------------------------
 -- Part 2: GPORCA
 ----------------------------------------------------------------------
@@ -860,6 +996,16 @@ SELECT rf_planned($$SELECT count(*) FROM rf_fact_part f JOIN rf_dim d ON f.k = d
 	AS subplan_part_planned;
 SELECT rf_same($$SELECT count(*) || ':' || sum(f.amt) FROM rf_fact_part f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3 AND (f.id IN (SELECT x FROM rf_ids_a) OR f.id IN (SELECT x FROM rf_ids_b))$$)
 	AS subplan_part;
+
+-- A UNION ALL under GPORCA is an Append too, of scans or of Results over
+-- them. Whatever its branches get, the answer is the same.
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (SELECT k FROM rf_fact_heap UNION ALL SELECT k FROM rf_fact_ao) f
+  JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3;
+SELECT rf_same($$SELECT count(*)::text FROM (SELECT k FROM rf_fact_heap UNION ALL SELECT k FROM rf_fact_ao) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$)
+	AS orca_union_all_same;
+SELECT rf_same($$SELECT count(*)::text FROM (SELECT k FROM rf_fact_part UNION ALL SELECT amt FROM rf_fact_aoco) f JOIN rf_dim d ON f.k = d.k WHERE d.flag = 3$$)
+	AS orca_union_all_part_same;
 
 -- A useless filter on the partitioned fact is rested for every partition's
 -- scan together: the tally is the filter's own, not each scan's, so the

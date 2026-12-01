@@ -13226,7 +13226,9 @@ explain (costs off) select * from tpart_dim d join tpart_ao_btree f on d.a=f.a w
          Hash Cond: (f.a = d.a)
          ->  Append
                ->  Seq Scan on tpart_ao_btree_1_prt_1 f
+                     Runtime Filter: a
                ->  Seq Scan on tpart_ao_btree_1_prt_2 f_1
+                     Runtime Filter: a
          ->  Hash
                ->  Seq Scan on tpart_dim d
                      Filter: (b = 1)
@@ -13579,7 +13581,9 @@ where d.msisdn=f.subscriberaddress and
          ->  Append
                Partition Selectors: $0
                ->  Seq Scan on stg_xdr_crce_cdr_1_prt_1
+                     Runtime Filter: subscriberaddress
                ->  Seq Scan on stg_xdr_crce_cdr_1_prt_2
+                     Runtime Filter: subscriberaddress
          ->  Hash
                ->  Partition Selector (selector id: $0)
                      ->  Broadcast Motion 3:3  (slice2; segments: 3)

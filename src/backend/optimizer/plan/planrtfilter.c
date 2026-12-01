@@ -8,7 +8,9 @@
  * slice -- the join's outer input, looked for through Result nodes and down
  * the outer side of joins that hand the probe row's columns on unchanged,
  * stopping at a Motion -- and whose outer hash key is a column of that scan,
- * the pass:
+ * the pass does the following. The probe rows may also come from an Append
+ * of such scans, as the Postgres planner reads a partitioned table: each
+ * child scan then gets the clause, over its own column.
  *
  *	 - allocates an exec Param, which the join sets to the filter once its
  *	   hash table is built (nodeHashjoin.c) and before it reads a single
@@ -58,9 +60,11 @@
 
 #include "access/table.h"
 #include "catalog/gp_distribution_policy.h"
+#include "catalog/partition.h"
 #include "catalog/pg_statistic.h"
 #include "catalog/pg_type.h"
 #include "cdb/cdbutil.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/plannodes.h"
@@ -69,7 +73,9 @@
 #include "optimizer/planmain.h"
 #include "optimizer/walkers.h"
 #include "parser/parsetree.h"
+#include "storage/lock.h"
 #include "utils/lsyscache.h"
+#include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/runtimefilter.h"
 #include "utils/syscache.h"
@@ -82,6 +88,9 @@ typedef struct RuntimeFilterPlanContext
 	List	  **paramExecTypes;	/* where a new Param is declared */
 	bool		orcaRows;		/* the row estimates are GPORCA's (rf_plan_rows()) */
 	int			sliceIndex;		/* the slice the node being walked runs in, -1 unknown */
+	PlannerInfo *stagedRoot;	/* for the Staged Scan decisions, made on first use */
+	bool		stagedOwnPartdir;
+	List	   *pending;		/* RfPending: filters to place after the others */
 } RuntimeFilterPlanContext;
 
 /*
@@ -194,16 +203,143 @@ rf_through_targetlist(Node *key, Plan *plan)
  */
 typedef enum RfProbeSearch
 {
-	RF_PROBE_FOUND,				/* *scan is the probe scan, in this slice */
+	RF_PROBE_FOUND,				/* *probes are the probe scans, in this slice */
 	RF_PROBE_MOTION,			/* the probe rows come from another slice */
-	RF_PROBE_UNSUPPORTED		/* a join, an Append, an expression key, ... */
+	RF_PROBE_UNSUPPORTED		/* a join, a Sort, an expression key, ... */
 } RfProbeSearch;
 
+/* A scan the probe rows come from, and the hash key as a column of it. */
+typedef struct RfProbe
+{
+	SeqScan    *scan;
+	Node	   *scanKey;
+	bool		dynamic;		/* a DynamicSeqScan */
+	Append	   *append;			/* the Append the scan is a child of, if any */
+	bool		pruned;			/* the join prunes that Append by the key */
+} RfProbe;
+
+/* A join's filter, decided on and waiting to be placed (rf_place_filter()). */
+typedef struct RfPending
+{
+	HashJoin   *hj;
+	List	   *probes;
+	Oid			opno;
+	Oid			collation;
+	double		sel;
+	int			keyidx;
+} RfPending;
+
 /*
- * Find the scan the probe rows come from: the join's outer input, through
+ * 'cur' is a SeqScan or a DynamicSeqScan and 'key' the hash key in terms of
+ * its input: the probe for it, or NULL when the key is not a column of the
+ * scanned relation.
+ */
+static RfProbe *
+rf_scan_probe(Plan *cur, Node *key)
+{
+	SeqScan    *found = (SeqScan *) cur;
+	Node	   *bare = key;
+	RfProbe    *probe;
+
+	while (IsA(bare, RelabelType))
+		bare = (Node *) ((RelabelType *) bare)->arg;
+	if (!IsA(bare, Var) ||
+		((Var *) bare)->varno != found->scan.scanrelid ||
+		((Var *) bare)->varattno <= 0)
+		return NULL;
+
+	/*
+	 * A relabel to a polymorphic type names no type to hash by: GPORCA
+	 * writes an array key as (karr)::anyarray, and the probe looks its hash
+	 * function up by the key's type (runtimefilter_probe_init()). The
+	 * column's own type is what the join hashes; the key is taken down to
+	 * it.
+	 */
+	while (IsA(key, RelabelType) &&
+		   IsPolymorphicType(((RelabelType *) key)->resulttype))
+		key = (Node *) ((RelabelType *) key)->arg;
+
+	probe = palloc(sizeof(RfProbe));
+	probe->scan = found;
+	probe->scanKey = copyObject(key);
+	probe->dynamic = IsA(cur, DynamicSeqScan);
+	probe->append = NULL;
+	probe->pruned = false;
+	return probe;
+}
+
+/* Is 'key' a reference to a column of the node's child, relabeled or not? */
+static bool
+rf_key_is_outer_var(Node *key)
+{
+	while (IsA(key, RelabelType))
+		key = (Node *) ((RelabelType *) key)->arg;
+	return IsA(key, Var) && ((Var *) key)->varno == OUTER_VAR;
+}
+
+/*
+ * The probe scans under an Append, appended to *probes. 'key' is the hash
+ * key as the Append hands it on, a reference to the children's target lists
+ * by position (set_plan_references() writes an Append's target list so);
+ * each child translates it to its own column, which partitions may keep at
+ * different attribute numbers.
+ *
+ * A child qualifies when it is a scan of a base relation -- through Result
+ * nodes, or another Append -- with the key as a column. One that does not
+ * (a foreign or external partition, an index scan, a child that computes
+ * the column, one fed by a Motion) is passed over: its rows reach the join
+ * unfiltered, as they do without a filter, and the other children's are
+ * filtered. Dropping rows without a match from some of the children only is
+ * as right as dropping them from all.
+ */
+static void
+rf_append_probes(Append *append, Node *key, List **probes)
+{
+	ListCell   *lc;
+
+	if (append->plan.parallel_aware || !rf_key_is_outer_var(key))
+		return;
+
+	foreach(lc, append->appendplans)
+	{
+		Plan	   *child = (Plan *) lfirst(lc);
+		Node	   *childKey = key;
+
+		for (;;)
+		{
+			childKey = rf_through_targetlist(childKey, child);
+			if (childKey == NULL)
+				break;
+
+			if (IsA(child, SeqScan) || IsA(child, DynamicSeqScan))
+			{
+				RfProbe    *probe = rf_scan_probe(child, childKey);
+
+				if (probe != NULL)
+				{
+					probe->append = append;
+					*probes = lappend(*probes, probe);
+				}
+				break;
+			}
+			if (IsA(child, Result) && outerPlan(child) != NULL)
+			{
+				child = outerPlan(child);
+				continue;
+			}
+			if (IsA(child, Append))
+				rf_append_probes((Append *) child, childKey, probes);
+			break;
+		}
+	}
+}
+
+/*
+ * Find the scans the probe rows come from: the join's outer input, through
  * nodes that pass every row on unchanged and keep none, within the slice.
- * 'key' is the outer hash key as the join sees it; when found, *scanKey is
- * that key as the scan sees it, a column of the scanned relation.
+ * 'key' is the outer hash key as the join sees it; when found, *probes holds
+ * the scan with that key as it sees it, a column of the scanned relation --
+ * or, under an Append, each child scan that has it so (rf_append_probes()).
  *
  * A Result passes rows on. So does the outer side of a join of the kinds
  * rf_lower_join_ok() admits, as far as the key column is concerned: a star
@@ -222,12 +358,11 @@ typedef enum RfProbeSearch
  * it is safe to pass; a Sort is not, for the same reason as a Material.
  */
 static RfProbeSearch
-rf_find_probe_scan(Plan *outer, Node *key, SeqScan **scan, Node **scanKey,
-				   bool *dynamic)
+rf_find_probe_scan(Plan *outer, Node *key, List **probes)
 {
 	Plan	   *cur = outer;
 
-	*scan = NULL;
+	*probes = NIL;
 	for (;;)
 	{
 		key = rf_through_targetlist(key, cur);
@@ -236,31 +371,22 @@ rf_find_probe_scan(Plan *outer, Node *key, SeqScan **scan, Node **scanKey,
 
 		if (IsA(cur, SeqScan) || IsA(cur, DynamicSeqScan))
 		{
-			SeqScan    *found = (SeqScan *) cur;
-			Node	   *bare = key;
+			RfProbe    *probe = rf_scan_probe(cur, key);
 
-			while (IsA(bare, RelabelType))
-				bare = (Node *) ((RelabelType *) bare)->arg;
-			if (!IsA(bare, Var) ||
-				((Var *) bare)->varno != found->scan.scanrelid ||
-				((Var *) bare)->varattno <= 0)
+			if (probe == NULL)
 				return RF_PROBE_UNSUPPORTED;
-
-			/*
-			 * A relabel to a polymorphic type names no type to hash by:
-			 * GPORCA writes an array key as (karr)::anyarray, and the
-			 * probe looks its hash function up by the key's type
-			 * (runtimefilter_probe_init()). The column's own type is what
-			 * the join hashes; the key is taken down to it.
-			 */
-			while (IsA(key, RelabelType) &&
-				   IsPolymorphicType(((RelabelType *) key)->resulttype))
-				key = (Node *) ((RelabelType *) key)->arg;
-
-			*scan = found;
-			*scanKey = copyObject(key);
-			*dynamic = IsA(cur, DynamicSeqScan);
+			*probes = list_make1(probe);
 			return RF_PROBE_FOUND;
+		}
+
+		/*
+		 * An Append hands its children's rows on one after the other and
+		 * re-reads them on rescan.
+		 */
+		if (IsA(cur, Append))
+		{
+			rf_append_probes((Append *) cur, key, probes);
+			return *probes != NIL ? RF_PROBE_FOUND : RF_PROBE_UNSUPPORTED;
 		}
 
 		/* 'key' now names cur's input; one level down */
@@ -281,7 +407,7 @@ rf_find_probe_scan(Plan *outer, Node *key, SeqScan **scan, Node **scanKey,
 		if (IsA(cur, Motion))
 			return RF_PROBE_MOTION;
 
-		/* a Material, a right or full join, an Append, a Sort, a Limit, ... */
+		/* a Material, a right or full join, a Sort, a Limit, ... */
 		return RF_PROBE_UNSUPPORTED;
 	}
 }
@@ -359,6 +485,133 @@ rf_column_ndistinct(Relation rel, AttrNumber attnum)
 						   : rel->rd_rel->reltuples);
 }
 
+/* Does this session hold a lock on the relation, of any strength? */
+static bool
+rf_relation_locked(Oid relid)
+{
+	LOCKTAG		tag;
+
+	SET_LOCKTAG_RELATION(tag, MyDatabaseId, relid);
+	for (LOCKMODE mode = AccessShareLock; mode <= AccessExclusiveLock; mode++)
+	{
+		if (LockHeldByMe(&tag, mode))
+			return true;
+	}
+	return false;
+}
+
+/* Has the column a pg_statistic row, of its own or inherited? */
+static bool
+rf_column_has_stats(Oid relid, AttrNumber attnum)
+{
+	return SearchSysCacheExists3(STATRELATTINH, ObjectIdGetDatum(relid),
+								 Int16GetDatum(attnum), BoolGetDatum(true)) ||
+		SearchSysCacheExists3(STATRELATTINH, ObjectIdGetDatum(relid),
+							  Int16GetDatum(attnum), BoolGetDatum(false));
+}
+
+/* The relation and column a probe scans, false when it is not a relation's. */
+static bool
+rf_probe_column(RuntimeFilterPlanContext *cx, RfProbe *probe,
+				Oid *relid, AttrNumber *attnum)
+{
+	Node	   *key = probe->scanKey;
+	RangeTblEntry *rte;
+
+	while (key != NULL && IsA(key, RelabelType))
+		key = (Node *) ((RelabelType *) key)->arg;
+	if (key == NULL || !IsA(key, Var) ||
+		probe->scan->scan.scanrelid <= 0 ||
+		probe->scan->scan.scanrelid > list_length(cx->rtable))
+		return false;
+	rte = rt_fetch(probe->scan->scan.scanrelid, cx->rtable);
+	if (rte->rtekind != RTE_RELATION)
+		return false;
+	*relid = rte->relid;
+	*attnum = ((Var *) key)->varattno;
+	return true;
+}
+
+/*
+ * The column whose statistics describe the probe key: the scan's own, or,
+ * for the scans of an Append over a partitioned table's partitions, that of
+ * the partitioned table, which carries the statistics of all of them
+ * together -- one partition's distinct values would understate the probe's.
+ * The table is the topmost ancestor of the first scan's partition that the
+ * query has locked, which is the one it names or one above it, and that has
+ * statistics for the column; an ancestor the query does not reach is not
+ * opened, and one never analyzed says nothing of partitions that were.
+ * Short of such an ancestor one scan's own column stands for the others:
+ * the first that has statistics, so that a probe counts as never analyzed
+ * only when none of its scans was. False when the scan is not of a
+ * relation.
+ *
+ * The first scan's table stands for the whole Append also when the Append
+ * reads more than that table, a UNION ALL of two partitioned tables being
+ * flattened into one. That is on purpose: one table's distinct values are
+ * no more than the Append's, so the share of probe rows expected to match
+ * (rf_key_match_fraction()) comes out too high if anything, and the error
+ * can cost a filter but not add one. Only a join on several keys reads the
+ * figure at all.
+ */
+static bool
+rf_probe_stat_column(RuntimeFilterPlanContext *cx, List *probes,
+					 Oid *relid, AttrNumber *attnum)
+{
+	if (!rf_probe_column(cx, (RfProbe *) linitial(probes), relid, attnum))
+		return false;
+
+	if (list_length(probes) > 1 && get_rel_relispartition(*relid))
+	{
+		List	   *ancestors = get_partition_ancestors(*relid);
+		char	   *attname = get_attname(*relid, *attnum, true);
+
+		/* the list runs from the parent up; take the topmost that serves */
+		for (int i = list_length(ancestors) - 1; attname != NULL && i >= 0; i--)
+		{
+			Oid			ancestor = list_nth_oid(ancestors, i);
+			AttrNumber	ancestorAttnum;
+
+			if (!rf_relation_locked(ancestor))
+				continue;
+			ancestorAttnum = get_attnum(ancestor, attname);
+			if (ancestorAttnum == InvalidAttrNumber ||
+				!rf_column_has_stats(ancestor, ancestorAttnum))
+				continue;
+			*relid = ancestor;
+			*attnum = ancestorAttnum;
+			list_free(ancestors);
+			return true;
+		}
+		list_free(ancestors);
+	}
+
+	/*
+	 * No ancestor serves. A scan with statistics stands for the others
+	 * sooner than one without -- an empty partition, or one never analyzed
+	 * -- so that the estimate and rf_plan_unjudged() see the same thing.
+	 */
+	if (list_length(probes) > 1 && !rf_column_has_stats(*relid, *attnum))
+	{
+		ListCell   *lc;
+
+		foreach(lc, probes)
+		{
+			Oid			otherRelid;
+			AttrNumber	otherAttnum;
+
+			if (rf_probe_column(cx, (RfProbe *) lfirst(lc), &otherRelid, &otherAttnum) &&
+				rf_column_has_stats(otherRelid, otherAttnum))
+			{
+				*relid = otherRelid;
+				*attnum = otherAttnum;
+				break;
+			}
+		}
+	}
+	return true;
+}
+
 /*
  * The base column 'key' names, looked for down the plan from 'plan' through
  * the target lists its Vars refer to (OUTER_VAR and INNER_VAR, as the final
@@ -433,12 +686,11 @@ rf_trace_column(Node *key, Plan *plan, List *rtable,
  */
 static bool
 rf_key_match_fraction(RuntimeFilterPlanContext *cx, HashJoin *hj, int i,
-					  SeqScan *scan, Node *scanKey, double probeRows,
+					  List *probes, double probeRows,
 					  double buildRows, double *fraction)
 {
-	Node	   *probeKey = scanKey;
-	Var		   *probeVar;
-	RangeTblEntry *rte;
+	Oid			probeRelid;
+	AttrNumber	probeAttnum;
 	Relation	probeRel;
 	GpPolicy   *policy;
 	OpExpr	   *hashclause;
@@ -448,23 +700,15 @@ rf_key_match_fraction(RuntimeFilterPlanContext *cx, HashJoin *hj, int i,
 	double		probeDistinct;
 	double		innerKeys;
 
-	while (IsA(probeKey, RelabelType))
-		probeKey = (Node *) ((RelabelType *) probeKey)->arg;
-	Assert(IsA(probeKey, Var));
-	probeVar = (Var *) probeKey;
-
-	if (scan->scan.scanrelid <= 0 ||
-		scan->scan.scanrelid > list_length(cx->rtable))
-		return false;
-	rte = rt_fetch(scan->scan.scanrelid, cx->rtable);
-	if (rte->rtekind != RTE_RELATION)
+	if (!rf_probe_stat_column(cx, probes, &probeRelid, &probeAttnum))
 		return false;
 
-	probeRel = table_open(rte->relid, NoLock);	/* the query holds its lock */
-	probeDistinct = rf_column_ndistinct(probeRel, probeVar->varattno);
+	/* the query holds a lock on the relation (rf_probe_stat_column()) */
+	probeRel = table_open(probeRelid, NoLock);
+	probeDistinct = rf_column_ndistinct(probeRel, probeAttnum);
 	policy = probeRel->rd_cdbpolicy;
 	if (policy != NULL && policy->ptype == POLICYTYPE_PARTITIONED &&
-		policy->nattrs == 1 && policy->attrs[0] == probeVar->varattno)
+		policy->nattrs == 1 && policy->attrs[0] == probeAttnum)
 		buildRows *= nseg;
 	table_close(probeRel, NoLock);
 	if (probeDistinct <= 0)
@@ -487,6 +731,123 @@ rf_key_match_fraction(RuntimeFilterPlanContext *cx, HashJoin *hj, int i,
 
 	*fraction = Min(1.0, innerKeys / probeDistinct);
 	return true;
+}
+
+/*
+ * Does the join prune the Append by this key already? It does when a
+ * Partition Selector on the join's inner side hands the Append its surviving
+ * partitions (joinpartprune.c) and the key is a partition key of a table the
+ * selector prunes: 'attname' is the key column's name, which a partition
+ * shares with the tables above it.
+ */
+static bool
+rf_append_pruned_by_key(RuntimeFilterPlanContext *cx, HashJoin *hj,
+						Append *append, const char *attname)
+{
+	Plan	   *plan;
+
+	if (append->join_prune_paramids == NIL)
+		return false;
+
+	/* the selectors of a hash join sit under its Hash, one above the other */
+	for (plan = outerPlan(innerPlan(hj));
+		 plan != NULL && IsA(plan, PartitionSelector);
+		 plan = outerPlan(plan))
+	{
+		PartitionSelector *ps = (PartitionSelector *) plan;
+		ListCell   *lc;
+
+		if (ps->part_prune_info == NULL ||
+			!list_member_int(append->join_prune_paramids, ps->paramid))
+			continue;
+
+		foreach(lc, ps->part_prune_info->prune_infos)
+		{
+			ListCell   *lc2;
+
+			foreach(lc2, (List *) lfirst(lc))
+			{
+				PartitionedRelPruneInfo *pinfo = lfirst_node(PartitionedRelPruneInfo, lc2);
+				RangeTblEntry *rte;
+				Relation	rel;
+				PartitionKey partkey;
+				bool		found = false;
+
+				/* a level the join's clauses do not prune */
+				if (pinfo->exec_pruning_steps == NIL ||
+					pinfo->rtindex <= 0 ||
+					pinfo->rtindex > list_length(cx->rtable))
+					continue;
+				rte = rt_fetch(pinfo->rtindex, cx->rtable);
+				if (rte->rtekind != RTE_RELATION)
+					continue;
+
+				rel = table_open(rte->relid, NoLock);	/* the query holds its lock */
+				partkey = RelationGetPartitionKey(rel);
+				for (int i = 0; partkey != NULL && i < partkey->partnatts; i++)
+				{
+					AttrNumber	partattno = partkey->partattrs[i];
+
+					if (partattno > 0 &&
+						strcmp(NameStr(TupleDescAttr(RelationGetDescr(rel),
+													 partattno - 1)->attname),
+							   attname) == 0)
+						found = true;
+				}
+				table_close(rel, NoLock);
+				if (found)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+/*
+ * Mark the scans whose Append the join prunes by the key
+ * (rf_append_pruned_by_key()), and say how many there are. The partitions
+ * such an Append still reads are those that hold matching keys. When the
+ * join selects a run of consecutive keys nearly all of their rows match, and
+ * the filter has next to nothing left to remove; when the selected keys are
+ * scattered through the partitions -- one weekday, of partitions some days
+ * wide -- it removes what pruning cannot. Nothing at plan time tells the two
+ * apart, and the join's survivor estimate, taken over the Append's rows
+ * before pruning, says nothing of the rows that are read: rf_place_filter()
+ * places such a scan's clause with that in mind. Scans of the same Append
+ * follow one another in the list, so one answer serves each run of them.
+ */
+static int
+rf_mark_pruned_probes(RuntimeFilterPlanContext *cx, HashJoin *hj, List *probes)
+{
+	int			npruned = 0;
+	Append	   *last = NULL;
+	bool		lastPruned = false;
+	ListCell   *lc;
+
+	foreach(lc, probes)
+	{
+		RfProbe    *probe = (RfProbe *) lfirst(lc);
+
+		if (probe->append == NULL)
+			continue;
+		if (probe->append != last)
+		{
+			Oid			relid;
+			AttrNumber	attnum;
+			char	   *attname = NULL;
+
+			if (probe->append->join_prune_paramids != NIL &&
+				rf_probe_column(cx, probe, &relid, &attnum))
+				attname = get_attname(relid, attnum, true);
+			last = probe->append;
+			lastPruned = attname != NULL &&
+				rf_append_pruned_by_key(cx, hj, probe->append, attname);
+		}
+		probe->pruned = lastPruned;
+		if (lastPruned)
+			npruned++;
+	}
+	return npruned;
 }
 
 static bool
@@ -575,28 +936,131 @@ rf_plan_rows(RuntimeFilterPlanContext *cx, Plan *plan)
  * whole benefit. Also yes under whpg_runtime_filter_force.
  */
 static bool
-rf_plan_unjudged(RuntimeFilterPlanContext *cx, SeqScan *scan, Node *scanKey)
+rf_plan_unjudged(RuntimeFilterPlanContext *cx, List *probes)
 {
-	RangeTblEntry *rte;
+	Oid			relid;
+	AttrNumber	attnum;
 	Relation	rel;
 	bool		stats;
 
 	if (whpg_runtime_filter_force)
 		return true;
 
-	while (scanKey != NULL && IsA(scanKey, RelabelType))
-		scanKey = (Node *) ((RelabelType *) scanKey)->arg;
-	if (scanKey == NULL || !IsA(scanKey, Var) ||
-		scan->scan.scanrelid <= 0 ||
-		scan->scan.scanrelid > list_length(cx->rtable))
+	if (!rf_probe_stat_column(cx, probes, &relid, &attnum))
 		return false;
-	rte = rt_fetch(scan->scan.scanrelid, cx->rtable);
-	if (rte->rtekind != RTE_RELATION)
-		return false;
-	rel = table_open(rte->relid, NoLock);	/* the query holds its lock */
-	stats = rf_column_ndistinct(rel, ((Var *) scanKey)->varattno) > 0;
+	rel = table_open(relid, NoLock);	/* the query holds its lock */
+	stats = rf_column_ndistinct(rel, attnum) > 0;
 	table_close(rel, NoLock);
+
 	return !stats;
+}
+
+/*
+ * Give the join its Param and the probe scans their clauses over it; the
+ * join has a filter when one of the scans keeps its clause. 'sel' is the
+ * estimate of the probe rows that survive, 'keyidx' the hash key the filter
+ * is over.
+ */
+static void
+rf_place_filter(RuntimeFilterPlanContext *cx, HashJoin *hj, List *probes,
+				Oid opno, Oid collation, double sel, int keyidx)
+{
+	int			paramid;
+	int			kept = 0;
+	ListCell   *lc;
+
+	/* the Param the join will set */
+	paramid = list_length(*cx->paramExecTypes);
+	*cx->paramExecTypes = lappend_oid(*cx->paramExecTypes, INTERNALOID);
+
+	/*
+	 * With a new clause in its predicate, an AOCO scan may now be worth
+	 * running as a Staged Scan, or a staged one may want another stage
+	 * order; the same cost model decides as for any other clause.
+	 *
+	 * It may also decline a scan it accepted with the clauses it had. The
+	 * Staged Scan model re-costs a single filter column as if it were
+	 * clustered, because a single-stage Phase A can fall back to the
+	 * ordinary scan when the survivors turn out dense, while a multi-column
+	 * predicate is taken at its pessimistic estimate, since it cannot. A
+	 * second filter column can thus cost the scan the staged read of its
+	 * first key -- Phase A's fast path over that column, the other columns
+	 * fetched for the survivors only -- for one more clause in the ordinary
+	 * path, and that trade loses every time it was measured (TPC-DS q56,
+	 * q88, q90, q96: 6 to 22 points of the gain given back). Such a clause
+	 * is left out, and the scan keeps the filters it had. The joins are
+	 * visited bottom-up, so the filter nearest the scan -- the lowest join,
+	 * which the optimizer placed there for its selectivity -- is the one
+	 * kept.
+	 *
+	 * A scan the join prunes by the key (rf_mark_pruned_probes()) has no
+	 * survivor estimate to give the model: the join's is over the rows
+	 * before pruning, and of the rows read afterwards the filter may remove
+	 * most or none. Its clause therefore claims nothing, an estimate of 1.
+	 * It is planned all the same: as an ordinary clause it drops the rows
+	 * pruning could not, and costs next to nothing when there are none,
+	 * since its filter is then at rest and the scan leaves the clause out
+	 * (SeqScanWatchRuntimeFilters()). What it may not do is lead a Staged
+	 * Scan, or take the lead from a clause whose estimate holds. (It did,
+	 * with the join's estimate: Phase A led by the partition key's filter
+	 * kept every row, the scan went back to the ordinary path, and another
+	 * filter's staged read went with it.) These joins are placed after all
+	 * the others (runtimefilter_decide_plan()), so that the scan has its
+	 * other filters by then and the rule above -- a clause that would cost
+	 * the scan its Staged Scan is left out -- keeps them.
+	 *
+	 * Under an Append every child scan gets its own clause over the one
+	 * Param, and decides for itself; the join has a filter when any of them
+	 * keeps the clause.
+	 */
+	foreach(lc, probes)
+	{
+		RfProbe    *probe = (RfProbe *) lfirst(lc);
+		SeqScan    *scan = probe->scan;
+		Expr	   *clause;
+		bool		wasStaged = scan->staged.enabled;
+		List	   *stagedAttnos = scan->staged.filterAttnos;
+		int			stagedWidth = scan->staged.phaseAWidth;
+		double		stagedSel = scan->staged.phaseASel;
+		double		clauseSel = probe->pruned ? 1.0 : sel;
+
+		clause = runtimefilter_make_clause(paramid, (Expr *) probe->scanKey,
+										   opno, collation, clauseSel);
+		rf_add_clause(scan, clause, clauseSel);
+
+		/*
+		 * A clause that claims nothing makes no Staged Scan of a scan that
+		 * is not one: there is nothing to decide again, and with a scan per
+		 * partition the deciding is most of what a clause costs to plan.
+		 */
+		if (probe->pruned && !wasStaged)
+		{
+			kept++;
+			continue;
+		}
+		if (cx->stagedRoot == NULL)
+			cx->stagedRoot = stagedscan_plan_pass_begin(cx->glob, cx->rtable,
+														&cx->stagedOwnPartdir);
+		stagedscan_decide_plan_scan(cx->stagedRoot, scan, probe->dynamic);
+		if (wasStaged && !scan->staged.enabled)
+		{
+			scan->scan.plan.qual = list_delete_ptr(scan->scan.plan.qual, clause);
+			scan->staged.enabled = true;
+			scan->staged.filterAttnos = stagedAttnos;
+			scan->staged.phaseAWidth = stagedWidth;
+			scan->staged.phaseASel = stagedSel;
+			continue;
+		}
+		kept++;
+	}
+	if (kept == 0)
+	{
+		*cx->paramExecTypes = list_truncate(*cx->paramExecTypes, paramid);
+		hj->rf_decline = RF_DECLINE_STAGED_SCAN;
+		return;
+	}
+	hj->rf_paramids = lappend_int(hj->rf_paramids, paramid);
+	hj->rf_keyidx = keyidx;
 }
 
 static void
@@ -607,25 +1071,26 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 	int			nkeys;
 	int			best = -1;
 	int			declined = RF_DECLINE_NONE;
-	SeqScan    *scan = NULL;
-	Node	   *scanKey = NULL;
-	bool		dynamic = false;
+	List	   *probes = NIL;
 	Oid			opno = InvalidOid;
 	double		sel = 1.0;
 	double		probeRows;
 	double		buildRows;
 	double		joinSel;
 	bool		unjudged;
+	bool		bestPruned = false;
 	Oid			collation;
-	int			paramid;
-	Expr	   *clause;
-	bool		wasStaged;
-	List	   *stagedAttnos;
-	int			stagedWidth;
-	double		stagedSel;
+	bool		parallel;
+	bool		later;
+	ListCell   *lc;
 
 	if (hj->rf_paramids != NIL)
 		return;
+	foreach(lc, cx->pending)
+	{
+		if (((RfPending *) lfirst(lc))->hj == hj)
+			return;
+	}
 	if (!rf_join_type_ok(hj->join.jointype))
 	{
 		hj->rf_decline = RF_DECLINE_JOIN_TYPE;
@@ -667,17 +1132,29 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 	 */
 	for (int i = 0; i < nkeys; i++)
 	{
-		SeqScan    *keyScan;
-		Node	   *keyScanKey;
-		bool		keyDynamic;
+		List	   *keyProbes;
+		Node	   *keyScanKey = NULL;
 		Oid			keyOp = InvalidOid;
 		double		keySel = 1.0;
 		int			keyDecline = RF_DECLINE_NONE;
+		bool		keyPruned = false;
 
 		switch (rf_find_probe_scan(outer, (Node *) list_nth(hj->hashkeys, i),
-								   &keyScan, &keyScanKey, &keyDynamic))
+								   &keyProbes))
 		{
 			case RF_PROBE_FOUND:
+				/* an Append's children have the key at one type */
+				keyScanKey = ((RfProbe *) linitial(keyProbes))->scanKey;
+				foreach(lc, keyProbes)
+				{
+					if (exprType(((RfProbe *) lfirst(lc))->scanKey) !=
+						exprType(keyScanKey))
+						keyDecline = RF_DECLINE_PROBE_NOT_SCAN;
+				}
+
+				if (keyDecline == RF_DECLINE_NONE)
+					keyPruned = rf_mark_pruned_probes(cx, hj, keyProbes) ==
+						list_length(keyProbes);
 				break;
 			case RF_PROBE_MOTION:
 				/*
@@ -722,10 +1199,10 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 		{
 			if (nkeys == 1)
 				keySel = joinSel;
-			else if (rf_key_match_fraction(cx, hj, i, keyScan, keyScanKey,
+			else if (rf_key_match_fraction(cx, hj, i, keyProbes,
 										   probeRows, buildRows, &keySel))
 				keySel = Max(keySel, joinSel);
-			else if (rf_plan_unjudged(cx, keyScan, keyScanKey))
+			else if (rf_plan_unjudged(cx, keyProbes))
 				keySel = joinSel;	/* nothing to choose by: the first such key will do */
 			else
 				keyDecline = RF_DECLINE_KEY_STATS;
@@ -737,14 +1214,20 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 				declined = keyDecline;
 			continue;
 		}
-		if (best < 0 || keySel < sel)
+
+		/*
+		 * A key the join prunes every probe scan by comes after one it does
+		 * not: what its filter would still remove is not known
+		 * (rf_mark_pruned_probes()), the other key's estimate holds.
+		 */
+		if (best < 0 || (bestPruned && !keyPruned) ||
+			(bestPruned == keyPruned && keySel < sel))
 		{
 			best = i;
-			scan = keyScan;
-			scanKey = keyScanKey;
-			dynamic = keyDynamic;
+			probes = keyProbes;
 			opno = keyOp;
 			sel = keySel;
+			bestPruned = keyPruned;
 		}
 	}
 	if (best < 0)
@@ -752,7 +1235,13 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 		hj->rf_decline = declined;
 		return;
 	}
-	if (scan->scan.plan.parallel_aware)
+	parallel = false;
+	foreach(lc, probes)
+	{
+		if (((RfProbe *) lfirst(lc))->scan->scan.plan.parallel_aware)
+			parallel = true;
+	}
+	if (parallel)
 	{
 		hj->rf_decline = RF_DECLINE_PARALLEL;
 		return;
@@ -765,7 +1254,7 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 	 * too large for a filter within the size limit would only be dropped at
 	 * run time, after a pass over it.
 	 */
-	unjudged = rf_plan_unjudged(cx, scan, scanKey);
+	unjudged = rf_plan_unjudged(cx, probes);
 	if (!unjudged &&
 		(probeRows < RF_MIN_PROBE_ROWS || probeRows <= 0))
 	{
@@ -786,52 +1275,30 @@ rf_consider_hashjoin(RuntimeFilterPlanContext *cx, HashJoin *hj)
 	collation = list_length(hj->hashcollations) > best ?
 		list_nth_oid(hj->hashcollations, best) : InvalidOid;
 
-	/* the Param the join will set */
-	paramid = list_length(*cx->paramExecTypes);
-	*cx->paramExecTypes = lappend_oid(*cx->paramExecTypes, INTERNALOID);
-
-	clause = runtimefilter_make_clause(paramid, (Expr *) scanKey, opno,
-									   collation, sel);
-	rf_add_clause(scan, clause, sel);
-
 	/*
-	 * With a new clause in its predicate, an AOCO scan may now be worth
-	 * running as a Staged Scan, or a staged one may want another stage
-	 * order; the same cost model decides as for any other clause.
-	 *
-	 * It may also decline a scan it accepted with the clauses it had. The
-	 * Staged Scan model re-costs a single filter column as if it were
-	 * clustered, because a single-stage Phase A can fall back to the
-	 * ordinary scan when the survivors turn out dense, while a multi-column
-	 * predicate is taken at its pessimistic estimate, since it cannot. A
-	 * second filter column can thus cost the scan the staged read of its
-	 * first key -- Phase A's fast path over that column, the other columns
-	 * fetched for the survivors only -- for one more clause in the ordinary
-	 * path, and that trade loses every time it was measured (TPC-DS q56,
-	 * q88, q90, q96: 6 to 22 points of the gain given back). Such a clause
-	 * is left out, and the scan keeps the filters it had. The joins are
-	 * visited bottom-up, so the filter nearest the scan -- the lowest join,
-	 * which the optimizer placed there for its selectivity -- is the one
-	 * kept.
+	 * A filter over a key the join prunes a probe scan by is placed when
+	 * every other join's is in place (rf_place_filter()).
 	 */
-	wasStaged = scan->staged.enabled;
-	stagedAttnos = scan->staged.filterAttnos;
-	stagedWidth = scan->staged.phaseAWidth;
-	stagedSel = scan->staged.phaseASel;
-	stagedscan_decide_plan_scan(cx->glob, cx->rtable, scan, dynamic);
-	if (wasStaged && !scan->staged.enabled)
+	later = false;
+	foreach(lc, probes)
 	{
-		scan->scan.plan.qual = list_delete_ptr(scan->scan.plan.qual, clause);
-		scan->staged.enabled = true;
-		scan->staged.filterAttnos = stagedAttnos;
-		scan->staged.phaseAWidth = stagedWidth;
-		scan->staged.phaseASel = stagedSel;
-		*cx->paramExecTypes = list_truncate(*cx->paramExecTypes, paramid);
-		hj->rf_decline = RF_DECLINE_STAGED_SCAN;
+		if (((RfProbe *) lfirst(lc))->pruned)
+			later = true;
+	}
+	if (later)
+	{
+		RfPending  *pending = (RfPending *) palloc(sizeof(RfPending));
+
+		pending->hj = hj;
+		pending->probes = probes;
+		pending->opno = opno;
+		pending->collation = collation;
+		pending->sel = sel;
+		pending->keyidx = best;
+		cx->pending = lappend(cx->pending, pending);
 		return;
 	}
-	hj->rf_paramids = lappend_int(hj->rf_paramids, paramid);
-	hj->rf_keyidx = best;
+	rf_place_filter(cx, hj, probes, opno, collation, sel, best);
 }
 
 static bool
@@ -910,6 +1377,9 @@ runtimefilter_decide_plan(PlannerGlobal *glob, Plan *plan, List *subplans,
 	cx.rtable = rtable;
 	cx.paramExecTypes = paramExecTypes;
 	cx.orcaRows = orcaRows;
+	cx.stagedRoot = NULL;
+	cx.stagedOwnPartdir = false;
+	cx.pending = NIL;
 
 	/*
 	 * The plan's top node runs in slice 0; a subplan's where it is called
@@ -925,4 +1395,16 @@ runtimefilter_decide_plan(PlannerGlobal *glob, Plan *plan, List *subplans,
 		(void) rf_plan_walker((Node *) lfirst(lc), &cx);
 		i++;
 	}
+
+	/* the filters that wait for every other to be in place (rf_place_filter()) */
+	foreach(lc, cx.pending)
+	{
+		RfPending  *pending = (RfPending *) lfirst(lc);
+
+		rf_place_filter(&cx, pending->hj, pending->probes, pending->opno,
+						pending->collation, pending->sel, pending->keyidx);
+	}
+
+	if (cx.stagedRoot != NULL)
+		stagedscan_plan_pass_end(glob, cx.stagedOwnPartdir);
 }
