@@ -224,7 +224,7 @@ extern bool InvalidateObsoleteReplicationSlots(XLogSegNo oldestSegno);
 
 extern void StartupReplicationSlots(void);
 extern void CheckPointReplicationSlots(void);
-extern XLogRecPtr LogReplicationSlotStates(void);
+extern XLogRecPtr LogReplicationSlotStates(bool force_snapshots);
 
 extern void CheckSlotRequirements(void);
 

@@ -161,6 +161,10 @@ LogicalDecodingProcessRecord(LogicalDecodingContext *ctx, XLogReaderState *recor
 									buf.origptr);
 			break;
 
+		case RM_REPLSLOT_ID:
+			/* WHPG: slot state records are only meaningful to a mirror */
+			break;
+
 		case RM_APPEND_ONLY_ID:
 			/*
 			 * GPDB_94_MERGE_FIXME: logical decoding hasn't been implemented for

@@ -623,12 +623,12 @@ StartReplication(StartReplicationCmd *cmd)
 	}
 
 	/*
-	 * A standby that connects (a rebuilt or rejoined mirror) gets the logical
+	 * WHPG: a standby that connects (a rebuilt or rejoined mirror) gets the logical
 	 * slot state right away, rather than at the next checkpoint.
 	 */
 	if (!am_cascading_walsender)
 	{
-		XLogRecPtr	lsn = LogReplicationSlotStates();
+		XLogRecPtr	lsn = LogReplicationSlotStates(true);
 
 		/* the WAL writer would leave a partial page unflushed, and unsent */
 		if (!XLogRecPtrIsInvalid(lsn))

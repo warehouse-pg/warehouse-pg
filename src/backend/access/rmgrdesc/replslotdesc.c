@@ -22,11 +22,15 @@ replslot_desc(StringInfo buf, XLogReaderState *record)
 	{
 		xl_replslot_upsert *xlrec = (xl_replslot_upsert *) rec;
 
+		Size		extra = XLogRecGetDataLen(record) - sizeof(xl_replslot_upsert);
+
 		appendStringInfo(buf, "slot %s: restart_lsn %X/%X, confirmed_flush %X/%X, catalog_xmin %u",
 						 NameStr(xlrec->name),
 						 (uint32) (xlrec->restart_lsn >> 32), (uint32) xlrec->restart_lsn,
 						 (uint32) (xlrec->confirmed_flush >> 32), (uint32) xlrec->confirmed_flush,
 						 xlrec->catalog_xmin);
+		if (extra > 0)
+			appendStringInfo(buf, ", snapshot %zu bytes", extra);
 	}
 	else if (info == XLOG_REPLSLOT_DROP)
 	{

@@ -279,4 +279,84 @@ ok( $s2->poll_query_until(
 		'1'),
 	'slot with available WAL is created');
 
+# With no logical slots ever created, no slot records are written at all, so
+# an older binary can still replay this WAL.
+my $p3 = PostgreSQL::Test::Cluster->new('primary3');
+$p3->init(allows_streaming => 1);
+$p3->append_conf('postgresql.conf', "wal_level = logical\n");
+$p3->start;
+my $quiet_start = $p3->safe_psql('postgres', "select pg_current_wal_lsn()");
+$p3->backup('b3');
+my $s3 = PostgreSQL::Test::Cluster->new('standby4');
+$s3->init_from_backup($p3, 'b3', has_streaming => 1);
+$s3->start;
+$p3->safe_psql('postgres', "checkpoint");
+$p3->wait_for_catchup($s3);
+my $quiet_end = $p3->safe_psql('postgres', "select pg_current_wal_lsn()");
+# pg_waldump over the segments covering [from, to] (a range may straddle the
+# segment switch made by a base backup)
+sub dump_wal
+{
+	my ($node, $from, $to) = @_;
+	my ($f1, $f2) = map { $node->safe_psql('postgres', "select pg_walfile_name('$_')") } ($from, $to);
+	my ($out) = run_command(
+		[ 'pg_waldump', '-p', $node->data_dir . '/pg_wal', $f1, $f2 ]);
+	return $out;
+}
+
+my $dump_out = dump_wal($p3, $quiet_start, $quiet_end);
+like($dump_out, qr/rmgr: Standby/, 'waldump reads the quiet range');
+unlike($dump_out, qr/rmgr: ReplicationSlot/,
+	'no slot records without logical slots');
+# ...until a slot is created and dropped: one empty set clears the mirror
+$p3->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('t', 'test_decoding')");
+$p3->safe_psql('postgres', "select pg_drop_replication_slot('t')");
+$p3->safe_psql('postgres', "checkpoint");
+$p3->wait_for_catchup($s3);
+my $after_end = $p3->safe_psql('postgres', "select pg_current_wal_lsn()");
+$dump_out = dump_wal($p3, $quiet_end, $after_end);
+like($dump_out, qr/REPLSLOT_SET/, 'slot set written once slots existed');
+
+# A running transaction at restart_lsn means decoding cannot become consistent
+# from scratch, so the promoted standby needs the primary's snapshot file.
+my $p4 = PostgreSQL::Test::Cluster->new('primary4');
+$p4->init(allows_streaming => 1);
+$p4->append_conf('postgresql.conf', "wal_level = logical\n");
+$p4->start;
+$p4->safe_psql('postgres', "create table t(a int)");
+$p4->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('s', 'test_decoding')");
+$p4->backup('b4');
+my $s4 = PostgreSQL::Test::Cluster->new('standby5');
+$s4->init_from_backup($p4, 'b4', has_streaming => 1);
+$s4->start;
+my $hold = $p4->background_psql('postgres');
+$hold->query_safe("begin; select txid_current();");
+for my $i (1 .. 3)
+{
+	$p4->safe_psql('postgres', "insert into t values ($i)");
+	$p4->safe_psql('postgres', "checkpoint");
+	$p4->safe_psql('postgres',
+		"select count(*) from pg_logical_slot_get_changes('s', NULL, NULL)");
+}
+$p4->safe_psql('postgres', "insert into t values (100)");
+$p4->safe_psql('postgres', "checkpoint");
+$p4->wait_for_catchup($s4);
+my $want = $p4->safe_psql('postgres',
+	"select count(*) from pg_logical_slot_peek_changes('s', NULL, NULL) "
+	  . "where data like '%INSERT:%'");
+$p4->stop('immediate');
+eval { $hold->quit };
+$s4->promote;
+$s4->poll_query_until('postgres', "select not pg_is_in_recovery()");
+my @snaps = glob($s4->data_dir . '/pg_logical/snapshots/*.snap');
+ok(scalar(@snaps) > 0, 'snapshot file reached the standby');
+is( $s4->safe_psql(
+		'postgres',
+		"select count(*) from pg_logical_slot_peek_changes('s', NULL, NULL) "
+		  . "where data like '%INSERT:%'"),
+	$want,
+	'promoted standby decodes what the primary would have');
+
 done_testing();

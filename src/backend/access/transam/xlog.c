@@ -10068,12 +10068,12 @@ CheckPointGuts(XLogRecPtr checkPointRedo, int flags)
 	CheckPointRelationMap();
 
 	/*
-	 * Re-send the state of logical slots to the mirrors, so one that was
+	 * WHPG: re-send the state of logical slots to the mirrors, so one that was
 	 * rebuilt or rejoined gets them without waiting for a slot to move.  Not
 	 * in a shutdown checkpoint, whose record has to be the last.
 	 */
 	if (!(flags & CHECKPOINT_IS_SHUTDOWN))
-		LogReplicationSlotStates();
+		LogReplicationSlotStates(false);
 	CheckPointReplicationSlots();
 	CheckPointSnapBuild();
 	CheckPointLogicalRewriteHeap();
