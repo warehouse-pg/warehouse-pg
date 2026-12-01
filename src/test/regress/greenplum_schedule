@@ -303,6 +303,7 @@ test: uaocs_compaction/drop_column
 # the end of VACUUM FULL.
 test: uao_catalog_tables
 test: uaocs_catalog_tables
+test: ao_segfile
 test: uao_compaction/threshold
 test: uaocs_compaction/threshold
 test: uao_ddl/analyze_ao_table_every_dml_row uao_ddl/analyze_ao_table_every_dml_column
