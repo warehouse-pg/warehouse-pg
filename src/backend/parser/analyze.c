@@ -125,7 +125,6 @@ static void transformLockingClause(ParseState *pstate, Query *qry,
 					   LockingClause *lc, bool pushedDown);
 
 static int get_distkey_by_name(char *key, IntoClause *into, Query *qry, bool *found);
-static void setQryDistributionPolicy(IntoClause *into, Query *qry);
 
 static Query *transformGroupedWindows(ParseState *pstate, Query *qry);
 static void init_grouped_window_context(grouped_window_ctx *ctx, Query *qry);
@@ -3327,6 +3326,7 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 {
 	Query	   *result;
 	Query	   *query;
+	bool		is_execute;
 
 	/* transform contained query */
 	query = transformStmt(pstate, stmt->query);
@@ -3398,7 +3398,15 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 	 * In binary upgrade mode, we need to create materialize view in utility mode. So we
 	 * should enable the setQryDistributionPolicy function in binary upgrade mode.
 	 */
-	if (stmt->into->distributedBy && (Gp_role == GP_ROLE_DISPATCH || IsBinaryUpgrade))
+	/*
+	 * CREATE TABLE AS EXECUTE has no target list yet; the policy is applied
+	 * in RevalidateCachedQuery() instead.
+	 */
+	is_execute = query->commandType == CMD_UTILITY &&
+		IsA(query->utilityStmt, ExecuteStmt);
+
+	if (stmt->into->distributedBy && !is_execute &&
+		(Gp_role == GP_ROLE_DISPATCH || IsBinaryUpgrade))
 		setQryDistributionPolicy(stmt->into, (Query *)stmt->query);
 
 	return result;
@@ -3758,7 +3766,7 @@ get_distkey_by_name(char *key, IntoClause *into, Query *qry, bool *found)
  * default here. We delay that into the planner because we'll have more
  * information available at that point (see apply_motion()).
  */
-static void
+void
 setQryDistributionPolicy(IntoClause *into, Query *qry)
 {
 	ListCell   *lc;

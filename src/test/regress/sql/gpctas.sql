@@ -169,3 +169,59 @@ set gp_default_storage_options to 'appendonly=true,blocksize=32768,compresstype=
 CREATE TABLE test_issue_12936 AS (SELECT 'test' as test) WITH NO DATA;
 SELECT * FROM test_issue_12936;
 SELECT reloptions, attnum, attoptions FROM pg_class c JOIN pg_attribute_encoding ON (oid = attrelid) WHERE relname = 'test_issue_12936';
+-- CREATE TABLE AS EXECUTE takes the same DISTRIBUTED clauses as CTAS from a
+-- query, with and without WITH NO DATA.
+PREPARE ctas_ex_q(int) AS SELECT g AS a, 'r' || g AS b FROM generate_series(1, 6) g WHERE g > $1;
+
+SET optimizer = on;
+CREATE TABLE ctas_ex_hash AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_rand AS EXECUTE ctas_ex_q(2) WITH DATA DISTRIBUTED RANDOMLY;
+CREATE TABLE ctas_ex_repl AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED;
+CREATE TABLE ctas_ex_nodata AS EXECUTE ctas_ex_q(2) WITH NO DATA DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_cols(x, y) AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (y);
+SET optimizer = off;
+CREATE TABLE ctas_ex_hash_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (b);
+CREATE TABLE ctas_ex_rand_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED RANDOMLY;
+CREATE TABLE ctas_ex_repl_off AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED;
+RESET optimizer;
+SELECT localoid::regclass AS tbl, policytype, distkey
+FROM gp_distribution_policy
+WHERE localoid::regclass::text LIKE 'ctas_ex_%'
+ORDER BY localoid::regclass::text;
+SELECT count(*) FROM ctas_ex_nodata;
+SELECT * FROM ctas_ex_cols ORDER BY x;
+SELECT count(*) FROM ctas_ex_hash_off;
+SELECT count(*) FROM ctas_ex_repl_off;
+CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_q(2) DISTRIBUTED BY (nosuch);
+
+-- The row count of a replicated target is the table's, not the sum over
+-- segments.
+DO $$
+DECLARE n bigint;
+BEGIN
+  EXECUTE 'CREATE TABLE ctas_ex_cnt AS EXECUTE ctas_ex_q(2) DISTRIBUTED REPLICATED';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'rows: %', n;
+END $$;
+DROP TABLE ctas_ex_cnt;
+
+-- A plain EXECUTE after a CTAS EXECUTE of the same statement is unaffected by
+-- the CTAS, with or without a DISTRIBUTED clause.
+CREATE TABLE ctas_ex_dsrc(a int, b text) DISTRIBUTED BY (a);
+INSERT INTO ctas_ex_dsrc SELECT g, 'r' || g FROM generate_series(1, 6) g;
+PREPARE ctas_ex_dq(int) AS SELECT a, b FROM ctas_ex_dsrc WHERE a > $1;
+CREATE TABLE ctas_ex_dt AS EXECUTE ctas_ex_dq(2) DISTRIBUTED BY (b);
+EXECUTE ctas_ex_dq(2);
+CREATE TABLE ctas_ex_dn AS EXECUTE ctas_ex_dq(2);
+EXECUTE ctas_ex_dq(2);
+DEALLOCATE ctas_ex_dq;
+DROP TABLE ctas_ex_dt, ctas_ex_dn, ctas_ex_dsrc;
+
+-- Only a SELECT can be the source of a CTAS EXECUTE.
+PREPARE ctas_ex_ins AS INSERT INTO ctas_ex_hash VALUES (100, 'x') RETURNING a, b;
+CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_ins;
+DEALLOCATE ctas_ex_ins;
+
+DEALLOCATE ctas_ex_q;
+DROP TABLE ctas_ex_hash, ctas_ex_rand, ctas_ex_repl, ctas_ex_nodata, ctas_ex_cols,
+  ctas_ex_hash_off, ctas_ex_rand_off, ctas_ex_repl_off;
