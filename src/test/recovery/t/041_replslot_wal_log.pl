@@ -4,6 +4,7 @@ use strict;
 use warnings;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
+use File::Path ();
 use Test::More;
 
 my $primary = PostgreSQL::Test::Cluster->new('primary');
@@ -108,6 +109,101 @@ command_like(
 	qr/REPLSLOT_UPSERT.*\n.*REPLSLOT_DROP/s,
 	'pg_waldump decodes slot records');
 
+# Crash recovery of a primary leaves its slot files alone: replaying our own
+# slot records must not change them.
+$primary->safe_psql('postgres',
+	"insert into t select g, 'c' from generate_series(1, 4) g");
+is(changes($primary, 'pg_logical_slot_get_changes'), 4, 'consume before crash');
+$primary->safe_psql('postgres', "checkpoint");
+my $before_crash = $primary->safe_psql('postgres', $slot_q);
+$primary->stop('immediate');
+$primary->start;
+is($primary->safe_psql('postgres', $slot_q),
+	$before_crash, 'slot unchanged by primary crash recovery');
+$primary->wait_for_catchup($standby);
+slot_synced('after primary crash');
+
+# A slot copy that the primary no longer has (e.g. a drop missed across a
+# rejoin) is dropped by the next full re-log.
+my $slots = $standby->data_dir . '/pg_replslot';
+my $saved = PostgreSQL::Test::Utils::tempdir;
+$primary->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('sx', 'test_decoding')");
+$primary->wait_for_catchup($standby);
+$standby->stop;
+PostgreSQL::Test::Utils::system_or_bail('cp', '-R', "$slots/sx", $saved);
+$standby->start;
+$primary->safe_psql('postgres', "select pg_drop_replication_slot('sx')");
+$primary->wait_for_catchup($standby);
+$standby->stop;
+PostgreSQL::Test::Utils::system_or_bail('cp', '-R', "$saved/sx", $slots);
+my $logpos = -s $standby->logfile;
+$standby->start;
+$primary->safe_psql('postgres', "checkpoint");
+$primary->wait_for_catchup($standby);
+ok( $standby->poll_query_until(
+		'postgres',
+		"select count(*) from pg_replication_slots where slot_name = 'sx'",
+		'0'),
+	'stale slot dropped by re-log');
+ok( $standby->log_contains(qr/dropping stale replication slot "sx"/, $logpos),
+	'drop came from the slot set record');
+slot_synced('after stale cleanup');
+
+# A standby that connects makes the primary log all slots at once (no
+# checkpoint needed), so a rebuilt or rejoined mirror need not wait for one.
+$primary->backup('bkp2');
+my $standby2 = PostgreSQL::Test::Cluster->new('standby2');
+$standby2->init_from_backup($primary, 'bkp2', has_streaming => 1);
+my $conn_start =
+  $primary->safe_psql('postgres', "select pg_current_wal_lsn()");
+$standby2->start;
+$primary->wait_for_catchup($standby2);
+my $conn_end = $primary->safe_psql('postgres', "select pg_current_wal_lsn()");
+command_like(
+	[
+		'pg_waldump', '-r', 'ReplicationSlot',
+		'-p', $primary->data_dir . '/pg_wal',
+		'-s', $conn_start, '-e', $conn_end
+	],
+	qr/REPLSLOT_UPSERT.*\n.*REPLSLOT_SET/s,
+	'walsender connect logs slot state and the slot set');
+$standby2->stop;
+
+# A standby with fewer slots than the primary reports it and carries on
+$primary->backup('bkp3');
+my $small = PostgreSQL::Test::Cluster->new('standby_small');
+$small->init_from_backup($primary, 'bkp3', has_streaming => 1);
+$small->append_conf('postgresql.conf', "max_replication_slots = 1\n");
+$small->start;
+$primary->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('f1', 'test_decoding')");
+$primary->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('f2', 'test_decoding')");
+$primary->wait_for_catchup($small);
+$small->wait_for_log(qr/cannot create slot "f2" on standby/);
+is( $small->safe_psql('postgres',
+		"select count(*) from pg_replication_slots where slot_name = 'f1'"),
+	'1',
+	'first slot created on small standby');
+$small->stop;
+$primary->safe_psql('postgres', "select pg_drop_replication_slot('f1')");
+$primary->safe_psql('postgres', "select pg_drop_replication_slot('f2')");
+
+# A failure to apply a record must not stop replay
+my $strayslot = "$slots/s3";
+mkdir $strayslot;
+PostgreSQL::Test::Utils::append_to_file("$strayslot/junk", "x");
+$primary->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('s3', 'test_decoding')");
+$primary->wait_for_catchup($standby);
+ok( $standby->log_contains(qr/could not apply replication slot record/),
+	'failure to create the slot on standby is reported');
+is($standby->safe_psql('postgres', "select 1"), '1', 'standby still running');
+$primary->safe_psql('postgres', "select pg_drop_replication_slot('s3')");
+$primary->wait_for_catchup($standby);
+File::Path::rmtree($strayslot);
+
 # Failover with the standby lagging behind in replay: the unconsumed window
 # includes a rewrite and catalog vacuums that need old catalog rows.
 $primary->safe_psql('postgres',
@@ -149,5 +245,38 @@ is( $standby->safe_psql('postgres',
 	'slot present on promoted standby');
 is(changes($standby, 'pg_logical_slot_peek_changes'),
 	20, 'promoted standby decodes exactly the unconsumed window');
+
+# A standby rebuilt from a base backup lacks the WAL a stale slot needs: the
+# slot must not be created, while a slot with WAL available is.
+my $p2 = PostgreSQL::Test::Cluster->new('primary2');
+$p2->init(allows_streaming => 1, extra => [ '--wal-segsize', '1' ]);
+$p2->append_conf('postgresql.conf', "wal_level = logical\n");
+$p2->start;
+$p2->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('old', 'test_decoding')");
+for my $i (1 .. 4)
+{
+	$p2->safe_psql('postgres',
+		"create table w$i as select g from generate_series(1, 20000) g");
+	$p2->safe_psql('postgres', "select pg_switch_wal()");
+}
+$p2->backup('b2');
+my $s2 = PostgreSQL::Test::Cluster->new('standby3');
+$s2->init_from_backup($p2, 'b2', has_streaming => 1);
+$s2->start;
+$p2->wait_for_catchup($s2);
+$s2->wait_for_log(qr/not creating replication slot "old" on standby/);
+is( $s2->safe_psql('postgres',
+		"select count(*) from pg_replication_slots where slot_name = 'old'"),
+	'0',
+	'slot whose WAL the standby lacks is not created');
+$p2->safe_psql('postgres',
+	"select pg_create_logical_replication_slot('new', 'test_decoding')");
+$p2->wait_for_catchup($s2);
+ok( $s2->poll_query_until(
+		'postgres',
+		"select count(*) from pg_replication_slots where slot_name = 'new'",
+		'1'),
+	'slot with available WAL is created');
 
 done_testing();

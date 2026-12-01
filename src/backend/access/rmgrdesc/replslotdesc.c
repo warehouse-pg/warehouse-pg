@@ -34,6 +34,12 @@ replslot_desc(StringInfo buf, XLogReaderState *record)
 
 		appendStringInfo(buf, "drop slot %s", NameStr(xlrec->name));
 	}
+	else if (info == XLOG_REPLSLOT_SET)
+	{
+		xl_replslot_set *xlrec = (xl_replslot_set *) rec;
+
+		appendStringInfo(buf, "slot set: %d slots", xlrec->nslots);
+	}
 }
 
 const char *
@@ -45,6 +51,8 @@ replslot_identify(uint8 info)
 			return "REPLSLOT_UPSERT";
 		case XLOG_REPLSLOT_DROP:
 			return "REPLSLOT_DROP";
+		case XLOG_REPLSLOT_SET:
+			return "REPLSLOT_SET";
 	}
 	return NULL;
 }

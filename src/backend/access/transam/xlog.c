@@ -3998,6 +3998,35 @@ CheckXLogRemoved(XLogSegNo segno, TimeLineID tli)
 }
 
 /*
+ * Return the number of the oldest WAL segment present in pg_wal (any
+ * timeline), or 0 if there is none.  Unlike lastRemovedSegNo this reflects
+ * what is on disk after a restart or a rebuild from a base backup.
+ */
+XLogSegNo
+XLogGetOldestSegno(void)
+{
+	DIR		   *xldir;
+	struct dirent *xlde;
+	XLogSegNo	oldest = 0;
+
+	xldir = AllocateDir(XLOGDIR);
+	while ((xlde = ReadDir(xldir, XLOGDIR)) != NULL)
+	{
+		TimeLineID	tli;
+		XLogSegNo	segno;
+
+		if (!IsXLogFileName(xlde->d_name))
+			continue;
+		XLogFromFileName(xlde->d_name, &tli, &segno, wal_segment_size);
+		if (oldest == 0 || segno < oldest)
+			oldest = segno;
+	}
+	FreeDir(xldir);
+
+	return oldest;
+}
+
+/*
  * Return the last WAL segment removed, or 0 if no segment has been removed
  * since startup.
  *
