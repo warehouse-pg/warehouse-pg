@@ -219,6 +219,27 @@ DROP FUNCTION public.exception_func();
 DROP TABLE test_tmp1;
 DROP TABLE test_tmp2;
 
+-- EXPLAIN ANALYZE CREATE TABLE AS EXECUTE creates and fills the target table
+-- like CREATE TABLE AS EXECUTE does.  It used to crash, because the plan was
+-- missing the into-clause.  The plans and the distribution NOTICE differ
+-- between the optimizers, so check the resulting tables instead.
+CREATE TABLE ctas_ea_src(a int, b text) DISTRIBUTED BY (a);
+INSERT INTO ctas_ea_src SELECT i, 'r' || i FROM generate_series(1, 6) i;
+PREPARE ctas_ea_q AS SELECT * FROM ctas_ea_src;
+-- start_ignore
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_t AS EXECUTE ctas_ea_q;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_nodata AS EXECUTE ctas_ea_q WITH NO DATA;
+EXPLAIN (COSTS OFF) CREATE TABLE ctas_ea_plain AS EXECUTE ctas_ea_q;
+-- end_ignore
+SELECT * FROM ctas_ea_t ORDER BY a;
+SELECT count(*) FROM ctas_ea_nodata;
+-- Plain EXPLAIN does not create the table.
+SELECT to_regclass('ctas_ea_plain');
+DEALLOCATE ctas_ea_q;
+DROP TABLE ctas_ea_src, ctas_ea_t, ctas_ea_nodata;
+
 -- CREATE TABLE IF NOT EXISTS ... AS takes the same DISTRIBUTED clauses as
 -- plain CTAS, and an existing name is skipped without touching its policy.
 CREATE TABLE IF NOT EXISTS ctas_ine_hash AS SELECT 1 AS a, 2 AS b DISTRIBUTED BY (b);

@@ -716,6 +716,29 @@ ExplainExecuteQuery(ExecuteStmt *execstmt, IntoClause *into, ExplainState *es,
 
 	plan_list = cplan->stmt_list;
 
+	/*
+	 * WHPG: EXPLAIN CREATE TABLE AS EXECUTE needs the same checks and the
+	 * same PlannedStmt into-clause as ExecuteQuery().  Without the
+	 * into-clause, the executor never calls intorel_initplan() to create the
+	 * target table, and EXPLAIN ANALYZE crashes in the IntoRel receiver.
+	 */
+	if (into)
+	{
+		PlannedStmt *pstmt;
+
+		if (list_length(plan_list) != 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("prepared statement is not a SELECT")));
+		pstmt = linitial_node(PlannedStmt, plan_list);
+		if (pstmt->commandType != CMD_SELECT)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("prepared statement is not a SELECT")));
+
+		pstmt->intoClause = copyObject(into);
+	}
+
 	/* Explain each query */
 	foreach(p, plan_list)
 	{
