@@ -59,6 +59,7 @@ typedef struct ParamWalkerContext
 	plan_tree_base_prefix base; /* Required prefix for
 								 * plan_tree_walker/mutator */
 	List	   *params;
+	Bitmapset  *initplanParams;	/* output params of all init plans */
 } ParamWalkerContext;
 
 /*
@@ -1566,6 +1567,15 @@ serializeParamsForDispatch(QueryDesc *queryDesc,
  * Then, rather than lazily-evaluating the SubPlan to get its value (as for
  * an internal parameter), the plan will just use the value that's already
  * in the EState->es_param_exec_vals array.
+ *
+ * WHPG: Only the output params of init plans are dispatched. Other
+ * PARAM_EXEC params, such as NestLoop params and the arguments of correlated
+ * SubPlans, are set by the slice that uses them, right before they are used.
+ * On the QD their values are only valid while the node that set them is
+ * running: a NestLoop param of a by-reference type points into the current
+ * outer tuple. Once an init plan whose QD slice ran such a NestLoop has
+ * finished, the param points to freed memory, and serializing it for the
+ * next dispatch could read a garbage length and crash.
  */
 static Bitmapset *
 getExecParamsToDispatch(PlannedStmt *stmt, ParamExecData *intPrm)
@@ -1591,6 +1601,7 @@ getExecParamsToDispatch(PlannedStmt *stmt, ParamExecData *intPrm)
 
 	exec_init_plan_tree_base(&context.base, stmt);
 	context.params = NIL;
+	context.initplanParams = NULL;
 	param_walker((Node *) plan, &context);
 
 	/*
@@ -1615,7 +1626,12 @@ getExecParamsToDispatch(PlannedStmt *stmt, ParamExecData *intPrm)
 	 */
 	for (i = 0; i < nIntPrm; i++)
 	{
-		Oid			paramType = findParamType(context.params, i);
+		Oid			paramType;
+
+		if (!bms_is_member(i, context.initplanParams))
+			continue;
+
+		paramType = findParamType(context.params, i);
 
 		if (paramType != InvalidOid)
 		{
@@ -1631,13 +1647,15 @@ getExecParamsToDispatch(PlannedStmt *stmt, ParamExecData *intPrm)
 	}
 
 	list_free(context.params);
+	bms_free(context.initplanParams);
 
 	return sendParams;
 }
 
 /*
  * Helper function param_walker() walks a plan and adds any Param nodes
- * to a list in the ParamWalkerContext.
+ * to a list in the ParamWalkerContext. It also collects the output params
+ * of the init plans it finds.
  *
  * This list is input to the function findParamType(), which loops over the
  * list looking for a specific paramid, and returns its type.
@@ -1656,6 +1674,18 @@ param_walker(Node *node, ParamWalkerContext *context)
 		{
 			context->params = lappend(context->params, param);
 			return false;
+		}
+	}
+	else if (IsA(node, SubPlan))
+	{
+		SubPlan    *subplan = (SubPlan *) node;
+		ListCell   *lc;
+
+		if (subplan->is_initplan)
+		{
+			foreach(lc, subplan->setParam)
+				context->initplanParams = bms_add_member(context->initplanParams,
+														 lfirst_int(lc));
 		}
 	}
 	return plan_tree_walker(node, param_walker, context, true);
