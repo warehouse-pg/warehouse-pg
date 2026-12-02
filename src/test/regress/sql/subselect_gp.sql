@@ -1805,3 +1805,37 @@ select (select count(*)
 drop table gp_entry_outer;
 drop table gp_segment;
 drop table gp_tmp;
+
+--
+-- An init plan whose root slice runs on the QD can set PARAM_EXEC params
+-- other than its outputs: here, the NestLoop param that passes o.s to the
+-- LATERAL subquery. Once the init plan has finished, that param points to a
+-- freed outer tuple. Only init plan outputs must be dispatched to the QEs;
+-- serializing the stale NestLoop param for the next dispatch (the second
+-- init plan, then the main plan) used to crash the QD.
+--
+create table initplan_nlparam_t1 (a int, s text) distributed by (a);
+create table initplan_nlparam_t2 (a int, b int) distributed by (a);
+insert into initplan_nlparam_t1 select i, repeat('x', 100) || i from generate_series(1, 20) i;
+insert into initplan_nlparam_t2 select i, i from generate_series(1, 100) i;
+analyze initplan_nlparam_t1;
+analyze initplan_nlparam_t2;
+explain (costs off)
+select (select max(x.l)
+        from (select s from initplan_nlparam_t1 order by a limit 10) o,
+             lateral (select length(o.s) + g as l from generate_series(1, 2) g offset 0) x) m1,
+       (select max(a) from initplan_nlparam_t2) m2
+from initplan_nlparam_t2 limit 1;
+select (select max(x.l)
+        from (select s from initplan_nlparam_t1 order by a limit 10) o,
+             lateral (select length(o.s) + g as l from generate_series(1, 2) g offset 0) x) m1,
+       (select max(a) from initplan_nlparam_t2) m2
+from initplan_nlparam_t2 limit 1;
+-- Same, with the stale param in the only init plan: the main plan's
+-- dispatch serializes it.
+select (select max(x.l)
+        from (select s from initplan_nlparam_t1 order by a limit 10) o,
+             lateral (select length(o.s) + g as l from generate_series(1, 2) g offset 0) x) m1
+from initplan_nlparam_t2 limit 1;
+drop table initplan_nlparam_t1;
+drop table initplan_nlparam_t2;
