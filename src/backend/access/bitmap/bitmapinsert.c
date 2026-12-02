@@ -1218,6 +1218,59 @@ mergewords(BMTIDBuffer *buf, bool lastWordFill)
 }
 
 /*
+ * _bitmap_get_last_bitmappage() -- lock the last bitmap page of a LOV item
+ *
+ * The LOV item's tail names the last page, but redo of
+ * XLOG_BITMAP_INSERT_WORDS in older releases set it only from the pages it
+ * replayed, not from the ones restored from full-page images, so after crash
+ * recovery or on a promoted mirror an index can have a tail that names an
+ * earlier page of the bitmap.  Appending there would cut the pages after it
+ * off the bitmap and lose their rows, so follow the next pointers to the
+ * real last page.  The caller sets the tail to the page it writes last.
+ *
+ * This only copes with indexes that WHPG 7 releases before the redo fix
+ * replayed.  pg_upgrade marks bitmap indexes invalid, so they are rebuilt on
+ * a newer major version; a major version that never released the old redo
+ * needs the redo fix but not this.
+ */
+static Buffer
+_bitmap_get_last_bitmappage(Relation rel, BMLOVItem lovItem)
+{
+	Buffer		bitmapBuffer;
+	BlockNumber blkno = lovItem->bm_lov_tail;
+	BlockNumber nblocks = RelationGetNumberOfBlocks(rel);
+	BlockNumber nfollowed = 0;
+
+	bitmapBuffer = _bitmap_getbuf(rel, blkno, BM_WRITE);
+	for (;;)
+	{
+		BMBitmapOpaque opaque = (BMBitmapOpaque)
+			PageGetSpecialPointer(BufferGetPage(bitmapBuffer));
+		BlockNumber next = BMBitmapPageGetNext(opaque);
+
+		if (next == InvalidBlockNumber)
+			break;
+		if (++nfollowed > nblocks)
+			ereport(ERROR,
+					(errcode(ERRCODE_INDEX_CORRUPTED),
+					 errmsg("bitmap pages of a LOV item form a loop in bitmap index \"%s\"",
+							RelationGetRelationName(rel)),
+					 errdetail("The loop goes through block %u.", next)));
+		_bitmap_relbuf(bitmapBuffer);
+		bitmapBuffer = _bitmap_getbuf(rel, next, BM_WRITE);
+		blkno = next;
+	}
+
+	if (nfollowed > 0)
+		ereport(LOG,
+				(errmsg("bitmap index \"%s\": LOV tail named block %u, the last bitmap page is block %u",
+						RelationGetRelationName(rel), lovItem->bm_lov_tail, blkno),
+				 errdetail("The tail was set by the redo of an older release; it is corrected now.")));
+
+	return bitmapBuffer;
+}
+
+/*
  * _bitmap_write_new_bitmapwords() -- write a given buffer of new bitmap words
  * 	into the end of bitmap page(s).
  *
@@ -1279,7 +1332,7 @@ _bitmap_write_new_bitmapwords(Relation rel,
 
 			if (is_first && lovItem->bm_lov_head != InvalidBlockNumber)
 			{
-				bitmapBuffer = _bitmap_getbuf(rel, lovItem->bm_lov_tail, BM_WRITE);
+				bitmapBuffer = _bitmap_get_last_bitmappage(rel, lovItem);
 
 				/* Append to an existing LOV page as much as fits */
 				bitmapPage = BufferGetPage(bitmapBuffer);
