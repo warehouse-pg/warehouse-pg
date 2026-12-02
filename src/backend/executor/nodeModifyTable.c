@@ -411,7 +411,7 @@ ExecReportDistKeyMisplaced(ResultRelInfo *resultRelInfo, const char *cmdname,
 					cmdname, RelationGetRelationName(named->ri_RelationDesc)),
 			 errdetail("The row's distribution key hashes to segment %d, but the row is being stored on segment %d.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.",
 					   target_seg, GpIdentity.segindex),
-			 errhint("Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).")));
+			 errhint("Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).")));
 }
 
 /*
@@ -700,39 +700,25 @@ ExecInsert(ModifyTableState *mtstate,
 		 */
 		if (gp_detect_data_correctness)
 		{
-			/* Initialize hash function and structure */
-			CdbHash  *hash;
-			Relation rel = resultRelInfo->ri_RelationDesc;
-			GpPolicy *policy = rel->rd_cdbpolicy;
+			Relation	rel = resultRelInfo->ri_RelationDesc;
+			GpPolicy   *policy = rel->rd_cdbpolicy;
+			CdbHash    *hash;
 
 			/* Skip randomly and replicated distributed relation */
 			if (!GpPolicyIsHashPartitioned(policy))
 				return NULL;
 
+			/*
+			 * Same hashing as the BEFORE ROW trigger check above
+			 * (dist_key_target_segment), so the two placement checks cannot
+			 * drift apart.  The hash is not cached: this mode is a one-off
+			 * diagnostic that inserts nothing.
+			 */
 			hash = makeCdbHashForRelation(rel);
-
-			cdbhashinit(hash);
-
-			/* Add every attribute in the distribution policy to the hash */
-			for (int i = 0; i < policy->nattrs; i++)
-			{
-				int			attnum = policy->attrs[i];
-				bool		isNull;
-				Datum		attr;
-
-				attr = slot_getattr(slot, attnum, &isNull);
-
-				cdbhash(hash, i + 1, attr, isNull);
-			}
-
-			/* End check if one tuple is in the wrong segment */
-			if (cdbhashreduce(hash) != GpIdentity.segindex)
-			{
+			if (dist_key_target_segment(hash, policy, slot) != GpIdentity.segindex)
 				ereport(ERROR,
 						(errcode(ERRCODE_CHECK_VIOLATION),
-								errmsg("trying to insert row into wrong segment")));
-			}
-
+						 errmsg("trying to insert row into wrong segment")));
 			freeCdbHash(hash);
 
 			/* Do nothing */

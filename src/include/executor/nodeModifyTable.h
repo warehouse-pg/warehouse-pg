@@ -22,7 +22,7 @@ extern void ExecEndModifyTable(ModifyTableState *node);
 extern void ExecReScanModifyTable(ModifyTableState *node);
 extern void ExecSquelchModifyTable(ModifyTableState *node);
 
-/* GPDB: refuse a row that a BEFORE ROW trigger left belonging to another segment */
+/* WHPG: refuse a row that a BEFORE ROW trigger left belonging to another segment */
 extern bool ExecDistKeyMisplaced(ResultRelInfo *resultRelInfo,
 								 EState *estate,
 								 TupleTableSlot *slot,

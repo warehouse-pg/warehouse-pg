@@ -25,7 +25,7 @@ CREATE TRIGGER trigdk_i BEFORE INSERT ON trigdk_t
 INSERT INTO trigdk_t SELECT g, g FROM generate_series(21, 40) g;
 ERROR:  INSERT cannot store a row of relation "trigdk_t" that belongs to another segment  (seg1 127.0.0.1:7003 pid=97622)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 DROP TRIGGER trigdk_i ON trigdk_t;
 -- 2. Plain UPDATE whose SET omits the key but whose BEFORE ROW trigger
 --    rewrites it: refused (no SplitUpdate, so the row would stay put).
@@ -34,12 +34,12 @@ CREATE TRIGGER trigdk_u BEFORE UPDATE ON trigdk_t
 UPDATE trigdk_t SET v = v + 1;
 ERROR:  UPDATE cannot store a row of relation "trigdk_t" that belongs to another segment  (seg0 127.0.0.1:7002 pid=97621)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 -- A no-op SET of the key also stays in place (no SplitUpdate): refused too.
 UPDATE trigdk_t SET k = k;
 ERROR:  UPDATE cannot store a row of relation "trigdk_t" that belongs to another segment  (seg0 127.0.0.1:7002 pid=97621)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 DROP TRIGGER trigdk_u ON trigdk_t;
 -- 1 and 2 were refused: nothing inserted or moved, every row on its segment.
 SELECT count(*) AS rows_with_new_key FROM trigdk_t WHERE k > 1000;
@@ -154,7 +154,7 @@ INSERT INTO trigdk_u SELECT g, 0 FROM generate_series(1, 20) g
   ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v;
 ERROR:  UPDATE cannot store a row of relation "trigdk_u" that belongs to another segment  (seg0 127.0.0.1:7002 pid=97621)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 DROP TRIGGER trigdk_uu ON trigdk_u;
 SELECT count(*) AS rows_with_new_key FROM trigdk_u WHERE k > 1000;
  rows_with_new_key 
@@ -185,7 +185,7 @@ CREATE TRIGGER trigdk_pu BEFORE UPDATE ON trigdk_p_1_prt_low
 UPDATE trigdk_p SET v = v + 1;
 ERROR:  UPDATE cannot store a row of relation "trigdk_p" that belongs to another segment  (seg0 127.0.0.1:7002 pid=97621)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 DROP TRIGGER trigdk_pu ON trigdk_p_1_prt_low;
 SELECT count(*) AS rows_with_new_key FROM trigdk_p WHERE k > 1000;
  rows_with_new_key 
@@ -257,7 +257,7 @@ CREATE TRIGGER trigdk_mu BEFORE UPDATE ON trigdk_m
 UPDATE trigdk_m SET v = v;
 ERROR:  UPDATE cannot store a row of relation "trigdk_m" that belongs to another segment  (seg0 127.0.0.1:7002 pid=97621)
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 SELECT count(*) AS updated FROM trigdk_m WHERE v = 2;
  updated 
 ---------

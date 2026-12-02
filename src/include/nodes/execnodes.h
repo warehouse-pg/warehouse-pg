@@ -521,7 +521,7 @@ typedef struct ResultRelInfo
 	struct CopyMultiInsertBuffer *ri_CopyMultiInsertBuffer;
 
 	/*
-	 * GPDB: hash of this relation's distribution policy, used by
+	 * WHPG: hash of this relation's distribution policy, used by
 	 * ExecDistKeyMisplaced() to verify that a BEFORE ROW trigger did not
 	 * move the row to another segment.  Built lazily on the first row that
 	 * needs it and reused for every later row; NULL until then, and left
@@ -1314,7 +1314,7 @@ typedef struct ModifyTableState
 	TupleConversionMap **mt_per_subplan_tupconv_maps;
 
 	/*
-	 * GPDB: true while a cross-partition UPDATE re-inserts a row whose source
+	 * WHPG: true while a cross-partition UPDATE re-inserts a row whose source
 	 * partition has a BEFORE ROW UPDATE trigger.  Tells ExecInsert to verify,
 	 * once the row is routed, that the trigger did not move it to another
 	 * segment.

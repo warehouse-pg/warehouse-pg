@@ -4772,17 +4772,17 @@ INSERT INTO qp_misc_jiras.test_trig
     SELECT i, 'after creating trigger' FROM generate_series(1, 20) i;
 ERROR:  INSERT cannot store a row of relation "test_trig" that belongs to another segment
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 -- A no-op SET of the key keeps the UPDATE in place (no SplitUpdate), so the
 -- trigger's rewrite is what would move the row.
 UPDATE qp_misc_jiras.test_trig SET id = id;
 ERROR:  UPDATE cannot store a row of relation "test_trig" that belongs to another segment
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 UPDATE qp_misc_jiras.test_trig SET aaa = aaa || 'x';
 ERROR:  UPDATE cannot store a row of relation "test_trig" that belongs to another segment
 DETAIL:  The row's distribution key hashes to segment N, but the row is being stored on segment N.  Either the statement or a BEFORE ROW trigger changed a distribution-key column, or the row was already stored on the wrong segment.
-HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which the coordinator evaluates before routing the row -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
+HINT:  Assign distribution-key columns in the statement, or with a column DEFAULT or an identity column, which are evaluated before the row is routed -- not in a BEFORE ROW trigger.  Redistribute a table that already holds misplaced rows with ALTER TABLE ... SET WITH (REORGANIZE=true).
 -- Nothing was inserted, updated, or moved.
 SELECT count(*) AS rows_total,
        count(*) FILTER (WHERE aaa = 'before creating trigger') AS rows_untouched
