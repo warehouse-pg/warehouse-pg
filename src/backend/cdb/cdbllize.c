@@ -814,7 +814,14 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 	planner_init_plan_tree_base(&context.base, root);
 	context.sliceDepth = 0;
 	context.subplan_workingQueue = NIL;
-	context.top_on_coordinator = (top_slice->gangType == GANGTYPE_UNALLOCATED);
+	/*
+	 * The top slice runs on the coordinator as the QD itself (no gang) or as
+	 * an entry-db reader gang: a parallel retrieve cursor whose result has
+	 * Entry locus gets the latter from
+	 * adjust_top_path_for_parallel_retrieve_cursor().
+	 */
+	context.top_on_coordinator = (top_slice->gangType == GANGTYPE_UNALLOCATED ||
+								  top_slice->gangType == GANGTYPE_ENTRYDB_READER);
 	context.slice_on_coordinator = context.top_on_coordinator;
 	context.cur_root = root;
 	context.under_dist_random = false;
@@ -1345,20 +1352,28 @@ check_coordinator_only_scan(Plan *plan,
 	if (!plan_reads_coordinator_only(plan, context->cur_root, &kind, &name))
 		return;
 
+	/*
+	 * The message does not presume a subquery: this runs on every plan node,
+	 * and the shape can arise without one (the hint names the usual cause).
+	 */
 	if (name != NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("correlated subquery over coordinator-only %s \"%s\" is not supported",
+				 errmsg("cannot read coordinator-only %s \"%s\" on the segments",
 						kind, name),
-				 errdetail("The rows of %s \"%s\" exist on the coordinator only, but the subquery would be evaluated on the segments.",
-						   kind, name)));
+				 errdetail("The rows of %s \"%s\" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.",
+						   kind, name),
+				 errhint("This usually comes from a correlated subquery over the %s.",
+						 kind)));
 	else
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("correlated subquery over a coordinator-only %s is not supported",
+				 errmsg("cannot evaluate a coordinator-only %s on the segments",
 						kind),
-				 errdetail("The %s produces its rows on the coordinator only, but the subquery would be evaluated on the segments.",
-						   kind)));
+				 errdetail("The %s produces its rows on the coordinator only, but the plan evaluates it in a slice that runs on the segments.",
+						   kind),
+				 errhint("This usually comes from a correlated subquery over the %s.",
+						 kind)));
 }
 
 /*

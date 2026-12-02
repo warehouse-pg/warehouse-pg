@@ -2000,16 +2000,18 @@ select e.id, l.cnt from co_outer e,
   lateral (select count(*) as cnt from gp_segment_configuration s
            where s.dbid = e.id) l
 where e.id <= 3 order by 1;
--- The outer query joins a writable CTE over a replicated table, or reads a
--- recursive CTE.  The planner cannot plan either shape here ("could not
--- devise a query plan", "Passing parameters across motion"), independently
--- of the checks above; recorded as they are.
-begin;
-with w as (insert into co_rep values (1), (2), (3) returning a)
-select e.id, (select count(*) from gp_segment_configuration s
-              join co_dim t on s.dbid = t.b where s.dbid = e.id) as cnt
-from co_outer e join w on w.a = e.id order by 1;
-rollback;
+-- The correlation parameter is an expression over the outer Var: the
+-- parameter itself is still the plain Var, so force_entry pins the outer rel
+-- to the coordinator and this keeps working.
+select o.id, (select count(*) from gp_segment_configuration s
+              join co_dim t on s.dbid = t.b
+              where s.dbid = o.id + 0) as cnt
+from co_outer o where o.id <= 3 order by 1;
+-- The outer query reads a recursive CTE.  The planner cannot plan this shape
+-- here ("Passing parameters across motion"), independently of the checks
+-- above; recorded as it is.  (The outer query joined to a writable CTE over
+-- a replicated table fails likewise, "could not devise a query plan", but
+-- trips an assertion in cdbpath.c on cassert builds, so it is not kept here.)
 with recursive r(n) as (
   select 1
   union all
@@ -2038,6 +2040,22 @@ from pg_class c where c.relname in ('co_outer', 'co_mid') order by 1;
 select r.a, (select count(*) from gp_segment_configuration s
              where s.dbid = r.a) as cnt
 from co_rep r order by 1;
+-- A view that is not flattened (it aggregates): the catalog scan sits under
+-- a SubqueryScan placed on the segments.  Returned NULL for every row.
+create view co_view_agg as
+  select dbid, count(*) as n from gp_segment_configuration group by dbid;
+select o.id, (select v.n from co_view_agg v where v.dbid = o.id) as n
+from co_outer o where o.id <= 3 order by 1;
+drop view co_view_agg;
+-- The generic plan of a prepared statement.  Returned 0 for every row.
+set plan_cache_mode = force_generic_plan;
+prepare co_q(int) as
+  select o.id, (select count(*) from gp_segment_configuration s
+                where s.dbid = o.id) as cnt
+  from co_outer o where o.id <= $1 order by 1;
+execute co_q(3);
+deallocate co_q;
+reset plan_cache_mode;
 -- Other relations with coordinator-only rows: the metadata tracking catalog,
 -- a DISTRIBUTED COORDINATOR ONLY table, an EXECUTE ON COORDINATOR external
 -- table, an EXECUTE ON COORDINATOR function in FROM and in the target list
@@ -2082,6 +2100,20 @@ select e.id, (select count(*) from pg_class c
 from co_outer e where e.id <= 3 order by 1;
 select e.id, (select count(*) from co_dim t where t.b = e.id) as cnt
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
+-- gp_dist_random() asks for each segment's own copy of what it reads, empty
+-- or not, so it is exempt from the check: a correlated SubPlan over
+-- gp_dist_random('<catalog>'), one over gp_dist_random('<view>') of the
+-- catalog, and a plain scan of such a view with no SubPlan at all.  All 0,
+-- as asked.
+select o.id, (select count(*) from gp_dist_random('gp_segment_configuration') s
+              where s.dbid = o.id) as cnt
+from co_outer o where o.id <= 3 order by 1;
+create view co_seg_view as select dbid, content from gp_segment_configuration;
+select o.id, (select count(*) from gp_dist_random('co_seg_view') s
+              where s.dbid = o.id) as cnt
+from co_outer o where o.id <= 3 order by 1;
+select count(*) from gp_dist_random('co_seg_view');
+drop view co_seg_view;
 drop function co_contentid();
 drop function co_contentid_i();
 drop external table co_ext;

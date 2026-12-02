@@ -4915,8 +4915,9 @@ order by o.x;
 select (select count(*)
         from gp_segment_configuration s
         where s.hostname = gp_segment.b) from gp_segment;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 drop table gp_entry_outer;
 drop table gp_segment;
 drop table gp_tmp;
@@ -5027,13 +5028,15 @@ select t.gp_segment_id,
        (select hostname from gp_segment_configuration s
         where s.content = t.gp_segment_id and s.role = 'p') as host
 from co_outer t where t.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select count(*) from gp_segment_configuration s
               where s.dbid = e.id) as cnt
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (a) the correlation parameter is an aggregate: force_entry pins nothing
 -- for it, so the SubPlan runs on the segments and reads their empty copy.
 -- Failed with "unexpected gang size" before.
@@ -5041,8 +5044,9 @@ select o.id, (select count(*) from gp_segment_configuration s
               join co_dim t on s.dbid = t.b
               where s.dbid = sum(o.k)) as cnt
 from co_outer o where o.id <= 3 group by o.id order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (b) nested two levels: force_entry pins only the middle level, and the
 -- inner SubPlan still runs on the segments.  Returned 200 for every row.
 select o.id, (select count(*) from co_mid m
@@ -5060,31 +5064,35 @@ select e.id, (select count(*) from gp_segment_configuration s
 from co_outer e
 left join (select k, coalesce(k, 0) % 3 + 1 as y from co_join) ss on e.id = ss.k
 where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id from co_outer e
 left join (select k, coalesce(k, 0) % 3 + 1 as y from co_join) ss on e.id = ss.k
 where e.id <= 3
   and (select count(*) from gp_segment_configuration s
        join co_dim t on s.dbid = t.b where s.dbid = ss.y) > 0
 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- a PlaceHolderVar with no Var inside
 select o.id, (select count(*) from gp_segment_configuration s
               join co_dim t on s.dbid = t.b where s.dbid = ss.one) as cnt
 from co_outer o left join (select 1 as one) ss on o.id = 1
 where o.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (e) an aggregate over a rel joined in the outer query
 select e.id, (select count(*) from gp_segment_configuration s
               join co_dim t on s.dbid = t.b
               where s.dbid = max(co_join.w) % 3 + 1) as cnt
 from co_outer e left join co_join on e.id = co_join.k
 where e.id <= 3 group by e.id order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (f) a plain Var of a rel joined in the outer query: force_entry gathers
 -- co_join to the coordinator and the join then redistributes it, a Motion
 -- directly on a Motion.  This tripped an assertion in make_motion().
@@ -5102,37 +5110,42 @@ select o.id, (select count(*) from
                         join co_dim t on s.dbid = t.b where s.dbid = m.d) > 0
                  offset 0) ss) as cnt
 from co_outer o where o.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (h) the correlation sits on the distributed rel only: nothing is forced,
 -- and the catalog scan is placed in the segment slice as is.
 select o.id, (select count(*) from gp_segment_configuration s
               join co_dim t on s.dbid = t.b
               where t.a > o.k - 100 and s.dbid <= 3) as cnt
 from co_outer o where o.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- the catalog behind a MATERIALIZED CTE, an OFFSET 0 subquery and a UNION ALL
 select e.id, (with c as materialized (select dbid from gp_segment_configuration)
               select count(*) from c join co_dim t on c.dbid = t.b
               where c.dbid = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select count(*) from
                 (select dbid from gp_segment_configuration offset 0) s
               where s.dbid = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select count(*) from
                 (select dbid from gp_segment_configuration
                  union all
                  select dbid from gp_segment_configuration) s
               where s.dbid = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- = ANY / NOT IN over a set holding a NULL, ORDER BY ... LIMIT 1, EXISTS in
 -- the target list, and a catalog filtered down to no rows: on a segment the
 -- set was always empty.
@@ -5140,45 +5153,52 @@ select e.id,
        e.id - 2 = any (select nullif(s.dbid, 2) from gp_segment_configuration s
                        where s.dbid <= 3 and s.dbid < e.id) as eq_any
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id,
        e.id - 2 not in (select nullif(s.dbid, 2) from gp_segment_configuration s
                         where s.dbid <= 3 and s.dbid < e.id) as not_in
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select s.dbid from gp_segment_configuration s
               where s.dbid > e.id and s.dbid <= 3
               order by s.dbid limit 1) as next_dbid
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, exists (select 1 from gp_segment_configuration s
                      where s.dbid = e.id) as found
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select count(*) from gp_segment_configuration s
               where s.dbid < 0 and s.dbid <> e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- DML and CTAS whose SubPlan reads the catalog
 begin;
 update co_outer set k = (select count(*) from gp_segment_configuration s
                          where s.dbid = co_outer.id)
 where id <= 3 or id = 15;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 rollback;
 begin;
 create table co_ctas as
 select e.id, (select count(*) from gp_segment_configuration s
               where s.dbid = e.id) as cnt
 from co_outer e where (e.id <= 3 or e.id = 15) distributed by (id);
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 rollback;
 -- a LATERAL subquery of the main query: the planner evaluates it on the
 -- coordinator, so it keeps working
@@ -5193,17 +5213,25 @@ where e.id <= 3 order by 1;
   3 |   1
 (3 rows)
 
--- The outer query joins a writable CTE over a replicated table, or reads a
--- recursive CTE.  The planner cannot plan either shape here ("could not
--- devise a query plan", "Passing parameters across motion"), independently
--- of the checks above; recorded as they are.
-begin;
-with w as (insert into co_rep values (1), (2), (3) returning a)
-select e.id, (select count(*) from gp_segment_configuration s
-              join co_dim t on s.dbid = t.b where s.dbid = e.id) as cnt
-from co_outer e join w on w.a = e.id order by 1;
-ERROR:  could not devise a query plan for the given query (pathnode.c:275)
-rollback;
+-- The correlation parameter is an expression over the outer Var: the
+-- parameter itself is still the plain Var, so force_entry pins the outer rel
+-- to the coordinator and this keeps working.
+select o.id, (select count(*) from gp_segment_configuration s
+              join co_dim t on s.dbid = t.b
+              where s.dbid = o.id + 0) as cnt
+from co_outer o where o.id <= 3 order by 1;
+ id | cnt 
+----+-----
+  1 |   1
+  2 |   1
+  3 |   1
+(3 rows)
+
+-- The outer query reads a recursive CTE.  The planner cannot plan this shape
+-- here ("Passing parameters across motion"), independently of the checks
+-- above; recorded as it is.  (The outer query joined to a writable CTE over
+-- a replicated table fails likewise, "could not devise a query plan", but
+-- trips an assertion in cdbpath.c on cassert builds, so it is not kept here.)
 with recursive r(n) as (
   select 1
   union all
@@ -5219,8 +5247,9 @@ select o.id, (select count(*) from (values (1), (2), (3)) v(x),
                        join co_dim t on s.dbid = t.b
                        where s.dbid = v.x and s.dbid <= o.k offset 0) l) as cnt
 from co_outer o where o.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- The outer query on the coordinator: a General (function scan) or an Entry
 -- (catalog) outer relation.  The SubPlan runs in the coordinator's process
 -- and reads the coordinator's rows: dbids 1, 2 and 3 exist on any cluster.
@@ -5248,8 +5277,31 @@ from pg_class c where c.relname in ('co_outer', 'co_mid') order by 1;
 select r.a, (select count(*) from gp_segment_configuration s
              where s.dbid = r.a) as cnt
 from co_rep r order by 1;
-ERROR:  correlated subquery over coordinator-only relation "gp_segment_configuration" is not supported
-DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
+-- A view that is not flattened (it aggregates): the catalog scan sits under
+-- a SubqueryScan placed on the segments.  Returned NULL for every row.
+create view co_view_agg as
+  select dbid, count(*) as n from gp_segment_configuration group by dbid;
+select o.id, (select v.n from co_view_agg v where v.dbid = o.id) as n
+from co_outer o where o.id <= 3 order by 1;
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
+drop view co_view_agg;
+-- The generic plan of a prepared statement.  Returned 0 for every row.
+set plan_cache_mode = force_generic_plan;
+prepare co_q(int) as
+  select o.id, (select count(*) from gp_segment_configuration s
+                where s.dbid = o.id) as cnt
+  from co_outer o where o.id <= $1 order by 1;
+execute co_q(3);
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
+deallocate co_q;
+reset plan_cache_mode;
 -- Other relations with coordinator-only rows: the metadata tracking catalog,
 -- a DISTRIBUTED COORDINATOR ONLY table, an EXECUTE ON COORDINATOR external
 -- table, an EXECUTE ON COORDINATOR function in FROM and in the target list
@@ -5263,18 +5315,21 @@ select o.name, (select count(*) from pg_stat_last_operation l
                 where l.staactionname = o.name
                   and l.objid = o.relid) as cnt
 from co_ops o order by 1;
-ERROR:  correlated subquery over coordinator-only relation "pg_stat_last_operation" is not supported
-DETAIL:  The rows of relation "pg_stat_last_operation" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "pg_stat_last_operation" on the segments
+DETAIL:  The rows of relation "pg_stat_last_operation" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 select e.id, (select count(*) from co_only x where x.a = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "co_only" is not supported
-DETAIL:  The rows of relation "co_only" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "co_only" on the segments
+DETAIL:  The rows of relation "co_only" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 create external web table co_ext (a int)
   execute 'echo $GP_SEGMENT_ID' on coordinator format 'text';
 select e.id, (select count(*) from co_ext x where x.a = e.id - 2) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only relation "co_ext" is not supported
-DETAIL:  The rows of relation "co_ext" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only relation "co_ext" on the segments
+DETAIL:  The rows of relation "co_ext" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 create function co_contentid() returns setof int as
   $$ select current_setting('gp_contentid')::int $$
   language sql execute on coordinator;
@@ -5282,13 +5337,15 @@ select e.id, (select count(*) from co_contentid() f(c)
               join co_dim t on t.b = f.c + 2
               where t.a = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only function "co_contentid" is not supported
-DETAIL:  The rows of function "co_contentid" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only function "co_contentid" on the segments
+DETAIL:  The rows of function "co_contentid" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the function.
 select e.id, (select count(*) from (select co_contentid() c) f
               where f.c = e.id - 2) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over a coordinator-only function is not supported
-DETAIL:  The function produces its rows on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot evaluate a coordinator-only function on the segments
+DETAIL:  The function produces its rows on the coordinator only, but the plan evaluates it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the function.
 create function co_contentid_i() returns setof int as
   $$ select current_setting('gp_contentid')::int $$
   language sql execute on initplan;
@@ -5296,8 +5353,9 @@ select e.id, (select count(*) from co_contentid_i() f(c)
               join co_dim t on t.b = f.c + 2
               where t.a = e.id) as cnt
 from co_outer e where e.id <= 3 order by 1;
-ERROR:  correlated subquery over coordinator-only function "co_contentid_i" is not supported
-DETAIL:  The rows of function "co_contentid_i" exist on the coordinator only, but the subquery would be evaluated on the segments.
+ERROR:  cannot read coordinator-only function "co_contentid_i" on the segments
+DETAIL:  The rows of function "co_contentid_i" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the function.
 -- A catalog that every segment carries keeps being read in place, and a
 -- correlated subquery over a distributed table is not affected.
 select e.id, (select count(*) from pg_class c
@@ -5321,6 +5379,39 @@ from co_outer e where e.id <= 3 or e.id = 15 order by 1;
  15 |   0
 (4 rows)
 
+-- gp_dist_random() asks for each segment's own copy of what it reads, empty
+-- or not, so it is exempt from the check: a correlated SubPlan over
+-- gp_dist_random('<catalog>'), one over gp_dist_random('<view>') of the
+-- catalog, and a plain scan of such a view with no SubPlan at all.  All 0,
+-- as asked.
+select o.id, (select count(*) from gp_dist_random('gp_segment_configuration') s
+              where s.dbid = o.id) as cnt
+from co_outer o where o.id <= 3 order by 1;
+ id | cnt 
+----+-----
+  1 |   0
+  2 |   0
+  3 |   0
+(3 rows)
+
+create view co_seg_view as select dbid, content from gp_segment_configuration;
+select o.id, (select count(*) from gp_dist_random('co_seg_view') s
+              where s.dbid = o.id) as cnt
+from co_outer o where o.id <= 3 order by 1;
+ id | cnt 
+----+-----
+  1 |   0
+  2 |   0
+  3 |   0
+(3 rows)
+
+select count(*) from gp_dist_random('co_seg_view');
+ count 
+-------
+     0
+(1 row)
+
+drop view co_seg_view;
 drop function co_contentid();
 drop function co_contentid_i();
 drop external table co_ext;
