@@ -2685,7 +2685,11 @@ setup_formatted_log_time(void)
 
 	/* 'paste' microseconds into place... */
 	sprintf(msbuf, ".%06d", (int) (saved_timeval.tv_usec));
-	memcpy(formatted_log_time + 19, msbuf, 4);
+	/*
+	 * All 7 characters, as the format leaves room for; copying upstream's 4
+	 * left milliseconds and 4 blanks.
+	 */
+	memcpy(formatted_log_time + 19, msbuf, 7);
 }
 
 /*
