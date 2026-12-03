@@ -166,3 +166,20 @@ drop table multiagg_with_subquery;
 
 -- Unique node numGroups > 0 assertion
 SELECT DISTINCT avg(c1) FROM generate_series(1,2) c1;
+
+-- No MIN/MAX optimization in a LATERAL subquery that references the outer
+-- query.  Its LIMIT 1 initplan depended on the outer row, and the Motion
+-- inside it was never set up: "Unexpected Motion Node Id".
+create table minmax_lat_o (id int, x int) distributed by (id);
+create table minmax_lat_k (id int primary key, v int) distributed by (id);
+insert into minmax_lat_o select g, g % 50 + 1 from generate_series(1, 100) g;
+insert into minmax_lat_k select g, g from generate_series(1, 100) g;
+analyze minmax_lat_o;
+analyze minmax_lat_k;
+select count(c.m), sum(c.m)
+  from minmax_lat_o o left join lateral
+       (select max(k.id) m from minmax_lat_k k where k.id = o.x) c on true;
+select count(*), sum(c.m)
+  from minmax_lat_o o,
+       lateral (select min(k.id) m from minmax_lat_k k where k.id >= o.x) c;
+drop table minmax_lat_o, minmax_lat_k;
