@@ -1252,6 +1252,7 @@ plan_reads_coordinator_only(Plan *plan, PlannerInfo *root,
 	switch (nodeTag(plan))
 	{
 		case T_SeqScan:
+		case T_SampleScan:
 		case T_IndexScan:
 		case T_IndexOnlyScan:
 		case T_BitmapHeapScan:

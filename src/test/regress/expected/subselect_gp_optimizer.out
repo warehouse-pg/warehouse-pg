@@ -5037,6 +5037,14 @@ from co_outer e where e.id <= 3 or e.id = 15 order by 1;
 ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
 DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
 HINT:  This usually comes from a correlated subquery over the relation.
+-- The same through TABLESAMPLE: a Sample Scan is a relation scan too.
+-- Returned 0 for every row.
+select e.id, (select count(*) from gp_segment_configuration s tablesample system (100)
+              where s.dbid = e.id) as cnt
+from co_outer e where e.id <= 3 order by 1;
+ERROR:  cannot read coordinator-only relation "gp_segment_configuration" on the segments
+DETAIL:  The rows of relation "gp_segment_configuration" exist on the coordinator only, but the plan scans it in a slice that runs on the segments.
+HINT:  This usually comes from a correlated subquery over the relation.
 -- (a) the correlation parameter is an aggregate: force_entry pins nothing
 -- for it, so the SubPlan runs on the segments and reads their empty copy.
 -- Failed with "unexpected gang size" before.

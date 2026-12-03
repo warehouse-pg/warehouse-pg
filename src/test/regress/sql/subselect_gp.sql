@@ -1886,6 +1886,11 @@ from co_outer t where t.id <= 3 order by 1;
 select e.id, (select count(*) from gp_segment_configuration s
               where s.dbid = e.id) as cnt
 from co_outer e where e.id <= 3 or e.id = 15 order by 1;
+-- The same through TABLESAMPLE: a Sample Scan is a relation scan too.
+-- Returned 0 for every row.
+select e.id, (select count(*) from gp_segment_configuration s tablesample system (100)
+              where s.dbid = e.id) as cnt
+from co_outer e where e.id <= 3 order by 1;
 -- (a) the correlation parameter is an aggregate: force_entry pins nothing
 -- for it, so the SubPlan runs on the segments and reads their empty copy.
 -- Failed with "unexpected gang size" before.
