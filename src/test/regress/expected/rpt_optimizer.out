@@ -1263,6 +1263,33 @@ select j, (select 5) AS "Uncorrelated Field" from t;
  2 |                  5
 (1 row)
 
+-- REFRESH of a replicated materialized view: it failed with
+-- "could not build Motion path".  A new base row must reach every
+-- segment's copy.
+create table rpt_mv_base (a int, b int) distributed by (a);
+insert into rpt_mv_base select g, g * 10 from generate_series(1, 5) g;
+create materialized view rpt_mv as select a, b from rpt_mv_base distributed replicated;
+insert into rpt_mv_base values (100, 1000);
+refresh materialized view rpt_mv;
+select a, b from rpt_mv order by a;
+  a  |  b   
+-----+------
+   1 |   10
+   2 |   20
+   3 |   30
+   4 |   40
+   5 |   50
+ 100 | 1000
+(6 rows)
+
+select gp_execution_segment() as seg, count(*) from gp_dist_random('rpt_mv') group by 1 order by 1;
+ seg | count 
+-----+-------
+   0 |     6
+   1 |     6
+   2 |     6
+(3 rows)
+
 -- start_ignore
 drop schema rpt cascade;
 NOTICE:  drop cascades to 7 other objects
