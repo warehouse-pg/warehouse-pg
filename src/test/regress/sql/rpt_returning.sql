@@ -157,3 +157,19 @@ UPDATE joinview SET f1 = f1 + 1 WHERE f3 = 57 RETURNING *, other + 1;
 SELECT * FROM joinview;
 SELECT * FROM foo;
 SELECT * FROM voo;
+
+-- A SELECT over a data-modifying CTE on a replicated table, run through SPI.
+-- The QD counts the rows it fetched itself; dividing that count by the
+-- number of segments made SPI fail with "consistency check on SPI tuple
+-- count failed".
+CREATE TABLE rpt_wcte (a int, b bool) DISTRIBUTED REPLICATED;
+INSERT INTO rpt_wcte SELECT g, g % 2 = 0 FROM generate_series(1, 10) g;
+DO $$
+DECLARE n int;
+BEGIN
+  WITH c AS (DELETE FROM rpt_wcte WHERE a <= 7 RETURNING *)
+  SELECT count(*) INTO n FROM c WHERE b;
+  RAISE NOTICE 'deleted even rows: %', n;
+END $$;
+SELECT a FROM rpt_wcte ORDER BY a;
+DROP TABLE rpt_wcte;
