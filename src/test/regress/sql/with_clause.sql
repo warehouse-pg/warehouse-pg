@@ -487,3 +487,18 @@ SELECT EXISTS(
 );
 
 DROP TABLE merge_share_input_tests;
+
+-- An outer qual on the columns of a data-modifying CTE must not be
+-- pushed into the CTE.  Its targetlist is not its RETURNING list, so pushing
+-- it failed with "could not find replacement targetlist entry".
+CREATE TABLE wcte_qual (a int, b int, c bool) DISTRIBUTED BY (a);
+INSERT INTO wcte_qual VALUES (1, 2, true), (3, 4, false), (5, 6, true);
+WITH cte AS (DELETE FROM wcte_qual WHERE a <= 3 RETURNING *)
+SELECT count(*) FROM cte WHERE c;
+SELECT a FROM wcte_qual ORDER BY a;
+WITH cte AS (UPDATE wcte_qual SET c = false RETURNING a, c)
+SELECT a FROM cte WHERE NOT c;
+WITH cte AS (INSERT INTO wcte_qual VALUES (7, 8, true), (9, 10, false) RETURNING a, c)
+SELECT a FROM cte WHERE c;
+SELECT a, c FROM wcte_qual ORDER BY a;
+DROP TABLE wcte_qual;
