@@ -45,6 +45,7 @@
 #include "common/string.h"
 #include "miscadmin.h"
 #include "pgstat.h"
+#include "replication/message.h"
 #include "replication/slot.h"
 #include "replication/slot_xlog.h"
 #include "replication/snapbuild.h"
@@ -116,6 +117,8 @@ static void SaveSlotToPath(ReplicationSlot *slot, const char *path, int elevel);
 static void LogSlotState(ReplicationSlot *slot,
 						 const ReplicationSlotPersistentData *data,
 						 bool force_snapshot);
+static XLogRecPtr LogReplSlotMessage(uint8 op, const void *data1, Size len1,
+									 const void *data2, Size len2);
 
 /*
  * Checkpoint flushes must not emit WAL: a shutdown checkpoint requires its
@@ -682,9 +685,8 @@ ReplicationSlotDropPtr(ReplicationSlot *slot)
 
 		memset(&xlrec, 0, sizeof(xlrec));
 		xlrec.name = slot->data.name;
-		XLogBeginInsert();
-		XLogRegisterData((char *) &xlrec, sizeof(xlrec));
-		(void) XLogInsert(RM_REPLSLOT_ID, XLOG_REPLSLOT_DROP);
+		(void) LogReplSlotMessage(XLOG_REPLSLOT_DROP, &xlrec, sizeof(xlrec),
+								  NULL, 0);
 	}
 
 	/* Generate pathnames. */
@@ -1483,9 +1485,8 @@ LogReplicationSlotStates(bool force_snapshots)
 		SlotWalState->slots_logged = false;
 	}
 
-	XLogBeginInsert();
-	XLogRegisterData((char *) set, SizeOfReplSlotSet(set->nslots));
-	lsn = XLogInsert(RM_REPLSLOT_ID, XLOG_REPLSLOT_SET);
+	lsn = LogReplSlotMessage(XLOG_REPLSLOT_SET, set,
+							 SizeOfReplSlotSet(set->nslots), NULL, 0);
 	pfree(set);
 
 	return lsn;
@@ -1858,11 +1859,8 @@ LogSlotState(ReplicationSlot *slot, const ReplicationSlotPersistentData *data,
 		 SlotWalState->snap_logged_lsn[SlotIndex(slot)] != data->restart_lsn))
 		(void) SnapBuildReadSerialized(data->restart_lsn, &snap, &snaplen);
 
-	XLogBeginInsert();
-	XLogRegisterData((char *) &xlrec, sizeof(xlrec));
-	if (snap != NULL)
-		XLogRegisterData(snap, snaplen);
-	(void) XLogInsert(RM_REPLSLOT_ID, XLOG_REPLSLOT_UPSERT);
+	(void) LogReplSlotMessage(XLOG_REPLSLOT_UPSERT, &xlrec, sizeof(xlrec),
+							  snap, snaplen);
 	SlotWalState->slots_logged = true;
 
 	if (snap != NULL)
@@ -1870,6 +1868,27 @@ LogSlotState(ReplicationSlot *slot, const ReplicationSlotPersistentData *data,
 		SlotWalState->snap_logged_lsn[SlotIndex(slot)] = data->restart_lsn;
 		pfree(snap);
 	}
+}
+
+/*
+ * WHPG: slot state travels as a non-transactional logical message, which
+ * older binaries replay as a no-op.  The payload is the op code followed by
+ * the record body (and, for an upsert, the serialized snapshot).
+ */
+static XLogRecPtr
+LogReplSlotMessage(uint8 op, const void *data1, Size len1,
+				   const void *data2, Size len2)
+{
+	char	   *buf = palloc(1 + len1 + len2);
+	XLogRecPtr	lsn;
+
+	buf[0] = (char) op;
+	memcpy(buf + 1, data1, len1);
+	if (len2 > 0)
+		memcpy(buf + 1 + len1, data2, len2);
+	lsn = LogLogicalMessage(REPLSLOT_MSG_PREFIX, buf, 1 + len1 + len2, false);
+	pfree(buf);
+	return lsn;
 }
 
 /*
@@ -2115,14 +2134,12 @@ ReplicationSlotSetRedo(xl_replslot_set *xlrec)
  * primary's synchronous commits.  Report it and carry on.
  */
 void
-replslot_redo(XLogReaderState *record)
+ReplicationSlotMessageRedo(const char *payload, Size len)
 {
-	uint8		info = XLogRecGetInfo(record) & ~XLR_INFO_MASK;
+	uint8		info;
+	const char *body;
+	Size		bodylen;
 	MemoryContext oldcxt = CurrentMemoryContext;
-
-	if (info != XLOG_REPLSLOT_UPSERT && info != XLOG_REPLSLOT_DROP &&
-		info != XLOG_REPLSLOT_SET)
-		elog(PANIC, "replslot_redo: unknown op code %u", info);
 
 	/*
 	 * Crash recovery of a primary: the slot files on disk are already as
@@ -2131,19 +2148,38 @@ replslot_redo(XLogReaderState *record)
 	if (!StandbyMode)
 		return;
 
+	/* the prefix is not reserved, so tolerate anything that is not ours */
+	if (len < 1)
+		return;
+	info = (uint8) payload[0];
+	body = payload + 1;
+	bodylen = len - 1;
+
+	if ((info == XLOG_REPLSLOT_UPSERT && bodylen < sizeof(xl_replslot_upsert)) ||
+		(info == XLOG_REPLSLOT_DROP && bodylen != sizeof(xl_replslot_drop)) ||
+		(info == XLOG_REPLSLOT_SET &&
+		 (bodylen < offsetof(xl_replslot_set, names) ||
+		  bodylen < SizeOfReplSlotSet(((const xl_replslot_set *) body)->nslots))) ||
+		(info != XLOG_REPLSLOT_UPSERT && info != XLOG_REPLSLOT_DROP &&
+		 info != XLOG_REPLSLOT_SET))
+	{
+		ereport(WARNING,
+				(errmsg("ignoring malformed replication slot message")));
+		return;
+	}
+
 	PG_TRY();
 	{
 		switch (info)
 		{
 			case XLOG_REPLSLOT_UPSERT:
-				ReplicationSlotUpsertRedo((xl_replslot_upsert *) XLogRecGetData(record),
-										  XLogRecGetDataLen(record));
+				ReplicationSlotUpsertRedo((xl_replslot_upsert *) body, bodylen);
 				break;
 			case XLOG_REPLSLOT_DROP:
-				ReplicationSlotDropRedo((xl_replslot_drop *) XLogRecGetData(record));
+				ReplicationSlotDropRedo((xl_replslot_drop *) body);
 				break;
 			case XLOG_REPLSLOT_SET:
-				ReplicationSlotSetRedo((xl_replslot_set *) XLogRecGetData(record));
+				ReplicationSlotSetRedo((xl_replslot_set *) body);
 				break;
 		}
 	}

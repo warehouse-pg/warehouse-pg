@@ -1,6 +1,6 @@
 /*-------------------------------------------------------------------------
  * slot_xlog.h
- *	  WAL records that carry logical replication slot state to physical
+ *	  logical messages that carry replication slot state to physical
  *	  standbys (WHPG mirrors), so a promoted mirror still has the slot.
  *
  * src/include/replication/slot_xlog.h
@@ -13,6 +13,7 @@
 #include "access/xlogreader.h"
 #include "lib/stringinfo.h"
 
+/* first payload byte of a REPLSLOT_MSG_PREFIX logical message */
 #define XLOG_REPLSLOT_UPSERT	0x00
 #define XLOG_REPLSLOT_DROP		0x10
 #define XLOG_REPLSLOT_SET		0x20
@@ -49,8 +50,9 @@ typedef struct xl_replslot_set
 
 #define SizeOfReplSlotSet(n) (offsetof(xl_replslot_set, names) + (n) * sizeof(NameData))
 
-extern void replslot_redo(XLogReaderState *record);
-extern void replslot_desc(StringInfo buf, XLogReaderState *record);
-extern const char *replslot_identify(uint8 info);
+/* logical message prefix that marks slot state records */
+#define REPLSLOT_MSG_PREFIX "whpg.replslot"
+
+extern void ReplicationSlotMessageRedo(const char *payload, Size len);
 
 #endif							/* SLOT_XLOG_H */

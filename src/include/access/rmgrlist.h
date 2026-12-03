@@ -51,9 +51,3 @@ PG_RMGR(RM_LOGICALMSG_ID, "LogicalMessage", logicalmsg_redo, logicalmsg_desc, lo
 PG_RMGR(RM_BITMAP_ID, "Bitmap", bitmap_redo, bitmap_desc, bitmap_identify, NULL, NULL, NULL)
 PG_RMGR(RM_DISTRIBUTEDLOG_ID, "DistributedLog", DistributedLog_redo, DistributedLog_desc, DistributedLog_identify, NULL, NULL, NULL)
 PG_RMGR(RM_APPEND_ONLY_ID, "Appendonly", appendonly_redo, appendonly_desc, appendonly_identify, NULL, NULL, NULL)
-/*
- * WHPG: appended after the Greenplum rmgrs.  XLOG_PAGE_MAGIC is
- * deliberately not bumped, so GP7 and 7.6 binaries can swap with WHPG ones.
- * A merge that adds an upstream rmgr must renumber this one and bump it.
- */
-PG_RMGR(RM_REPLSLOT_ID, "ReplicationSlot", replslot_redo, replslot_desc, replslot_identify, NULL, NULL, NULL)

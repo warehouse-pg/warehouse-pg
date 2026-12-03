@@ -40,6 +40,7 @@
 #include "nodes/execnodes.h"
 
 #include "replication/message.h"
+#include "replication/slot_xlog.h"
 #include "replication/logical.h"
 
 #include "utils/memutils.h"
@@ -85,9 +86,15 @@ void
 logicalmsg_redo(XLogReaderState *record)
 {
 	uint8		info = XLogRecGetInfo(record) & ~XLR_INFO_MASK;
+	xl_logical_message *xlrec = (xl_logical_message *) XLogRecGetData(record);
 
 	if (info != XLOG_LOGICAL_MESSAGE)
 		elog(PANIC, "logicalmsg_redo: unknown op code %u", info);
 
-	/* This is only interesting for logical decoding, see decode.c. */
+	/* WHPG: a mirror also applies replication slot state, see slot.c */
+	if (!xlrec->transactional &&
+		xlrec->prefix_size == sizeof(REPLSLOT_MSG_PREFIX) &&
+		strcmp(xlrec->message, REPLSLOT_MSG_PREFIX) == 0)
+		ReplicationSlotMessageRedo(xlrec->message + xlrec->prefix_size,
+								   xlrec->message_size);
 }

@@ -102,11 +102,11 @@ is( $standby->safe_psql('postgres',
 my $wal_end = $primary->safe_psql('postgres', "select pg_current_wal_lsn()");
 command_like(
 	[
-		'pg_waldump', '-r', 'ReplicationSlot',
+		'pg_waldump', '-r', 'LogicalMessage',
 		'-p', $primary->data_dir . '/pg_wal',
 		'-s', $wal_start, '-e', $wal_end
 	],
-	qr/REPLSLOT_UPSERT.*\n.*REPLSLOT_DROP/s,
+	qr/prefix "whpg.replslot".*\n.*prefix "whpg.replslot"/s,
 	'pg_waldump decodes slot records');
 
 # Crash recovery of a primary leaves its slot files alone: replaying our own
@@ -162,11 +162,11 @@ $primary->wait_for_catchup($standby2);
 my $conn_end = $primary->safe_psql('postgres', "select pg_current_wal_lsn()");
 command_like(
 	[
-		'pg_waldump', '-r', 'ReplicationSlot',
+		'pg_waldump', '-r', 'LogicalMessage',
 		'-p', $primary->data_dir . '/pg_wal',
 		'-s', $conn_start, '-e', $conn_end
 	],
-	qr/REPLSLOT_UPSERT.*\n.*REPLSLOT_SET/s,
+	qr/prefix "whpg.replslot".*\n.*prefix "whpg.replslot"/s,
 	'walsender connect logs slot state and the slot set');
 $standby2->stop;
 
@@ -306,7 +306,7 @@ sub dump_wal
 
 my $dump_out = dump_wal($p3, $quiet_start, $quiet_end);
 like($dump_out, qr/rmgr: Standby/, 'waldump reads the quiet range');
-unlike($dump_out, qr/rmgr: ReplicationSlot/,
+unlike($dump_out, qr/prefix "whpg.replslot"/,
 	'no slot records without logical slots');
 # ...until a slot is created and dropped: one empty set clears the mirror
 $p3->safe_psql('postgres',
@@ -316,7 +316,7 @@ $p3->safe_psql('postgres', "checkpoint");
 $p3->wait_for_catchup($s3);
 my $after_end = $p3->safe_psql('postgres', "select pg_current_wal_lsn()");
 $dump_out = dump_wal($p3, $quiet_end, $after_end);
-like($dump_out, qr/REPLSLOT_SET/, 'slot set written once slots existed');
+like($dump_out, qr/prefix "whpg.replslot"/, 'slot set written once slots existed');
 
 # A running transaction at restart_lsn means decoding cannot become consistent
 # from scratch, so the promoted standby needs the primary's snapshot file.
@@ -346,6 +346,17 @@ $p4->wait_for_catchup($s4);
 my $want = $p4->safe_psql('postgres',
 	"select count(*) from pg_logical_slot_peek_changes('s', NULL, NULL) "
 	  . "where data like '%INSERT:%'");
+# slot state messages never reach output plugins; other messages still do
+$p4->safe_psql('postgres',
+	"select pg_logical_emit_message(false, 'mine', 'hello')");
+is($p4->safe_psql('postgres',
+	"select count(*) from pg_logical_slot_peek_changes('s', NULL, NULL) "
+	  . "where data like '%whpg.replslot%'"),
+	'0', 'slot state messages are not decoded');
+is($p4->safe_psql('postgres',
+	"select count(*) from pg_logical_slot_peek_changes('s', NULL, NULL) "
+	  . "where data like '%mine%'"),
+	'1', 'other logical messages are still decoded');
 $p4->stop('immediate');
 eval { $hold->quit };
 $s4->promote;
