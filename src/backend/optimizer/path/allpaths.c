@@ -3204,7 +3204,12 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 
 		config->honor_order_by = false;
 
-		if (!cte->cterecursive)
+		/*
+		 * WHPG: push no quals into a data-modifying CTE.  Its targetlist is
+		 * not its RETURNING list, so the quals cannot be translated, and
+		 * filtering the rows to modify would be wrong anyway.
+		 */
+		if (!cte->cterecursive && subquery->commandType == CMD_SELECT)
 		{
 			/*
 			 * Adjust the subquery so that 'root', i.e. this subquery, is the
