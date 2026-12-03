@@ -2689,6 +2689,16 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 			config->force_singleQE = true;
 
 		/*
+		 * No MIN/MAX optimization in a LATERAL subquery that references the
+		 * outer query, as for a correlated subplan (see subquery_planner()).
+		 * Its LIMIT 1 initplan would depend on the outer row and be
+		 * re-evaluated for each one, but the Motion inside it is never set
+		 * up: "Unexpected Motion Node Id".
+		 */
+		if (!bms_is_empty(required_outer))
+			config->gp_enable_minmax_optimization = false;
+
+		/*
 		 * Greenplum specific behavior:
 		 * config->may_rescan is used to guide if
 		 * we should add materialize path over motion
