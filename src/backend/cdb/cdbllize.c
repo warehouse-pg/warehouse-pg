@@ -637,8 +637,13 @@ cdbllize_adjust_top_path(PlannerInfo *root, Path *best_path,
 		{
 			CdbPathLocus broadcastLocus;
 
-			CdbPathLocus_MakeSegmentGeneral(&broadcastLocus,
-											targetPolicy->numsegments);
+			/*
+			 * WHPG: ask for Replicated, as CREATE TABLE AS does.  The final
+			 * locus is already Replicated for a replicated target, and
+			 * there is no Motion from Replicated to SegmentGeneral.
+			 */
+			CdbPathLocus_MakeReplicated(&broadcastLocus,
+										targetPolicy->numsegments);
 
 			best_path = cdbpath_create_motion_path(root,
 												   best_path,
