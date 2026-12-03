@@ -107,4 +107,47 @@ like(
 
 $node->stop();
 
+# In the text format, the %m of the log line prefix carries microseconds, like the
+# timestamps of the CSV format, not milliseconds followed by blanks.
+my $tnode = PostgreSQL::Test::Cluster->new('text_format');
+$tnode->init();
+$tnode->append_conf(
+	'postgresql.conf', qq(
+logging_collector = on
+gp_log_format = text
+log_rotation_age = 0
+lc_messages = 'C'
+));
+$tnode->start();
+
+$tnode->psql('postgres', 'SELECT 1/0');
+
+my $text_lfname;
+for (my $attempts = 0; $attempts < $max_attempts; $attempts++)
+{
+	eval {
+		$text_lfname = slurp_file($tnode->data_dir . '/current_logfiles');
+	};
+	last unless $@;
+	usleep(100_000);
+}
+die $@ if $@;
+$text_lfname =~ s/^stderr //;
+chomp $text_lfname;
+
+my $text_logfile;
+for (my $attempts = 0; $attempts < $max_attempts; $attempts++)
+{
+	$text_logfile = slurp_file($tnode->data_dir . '/' . $text_lfname);
+	last if $text_logfile =~ m/division by zero/;
+	usleep(100_000);
+}
+
+like(
+	$text_logfile,
+	qr/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6} \S+ .*ERROR:  division by zero/m,
+	'%m gives microseconds in the text format');
+
+$tnode->stop();
+
 done_testing();
