@@ -148,6 +148,10 @@ like(
 	qr/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6} \S+ .*ERROR:  division by zero/m,
 	'%m gives microseconds in the text format');
 
+# Each message is written once.
+my @text_errors = ($text_logfile =~ m/ERROR:  division by zero/g);
+is(scalar(@text_errors), 1, 'a message is written once in the text format');
+
 $tnode->stop();
 
 done_testing();

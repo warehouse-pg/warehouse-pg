@@ -4323,14 +4323,8 @@ send_message_to_server_log(ErrorData *edata)
 		else if (pgwin32_is_service() && (!redirection_done || am_syslogger) )
 			write_eventlog(edata->elevel, buf.data, buf.len);
 #endif
-			/* only use the chunking protocol if we know the syslogger should
-			 * be catching stderr output, and we are not ourselves the
-			 * syslogger. Otherwise, go directly to stderr.
-			 */
-			if (redirection_done && !am_syslogger)
-				write_pipe_chunks(buf.data, buf.len, LOG_DESTINATION_STDERR);
-			else
-				write_console(buf.data, buf.len);
+		else
+			write_console(buf.data, buf.len);
 	}
 
 	/* If in the syslogger process, try to write messages direct to file */
