@@ -4144,6 +4144,14 @@ AdjustReplicatedTableCounts(EState *estate)
 	if (Gp_role != GP_ROLE_DISPATCH)
 		return;
 
+	/*
+	 * Only the count the QEs report is multiplied, and only a DML statement
+	 * has one.  A SELECT over a data-modifying CTE counts the rows the QD
+	 * fetched itself; dividing them made SPI's tuple-count check fail.
+	 */
+	if (estate->es_plannedstmt->commandType == CMD_SELECT)
+		return;
+
 	/* check if result_relations contain replicated table*/
 	for (i = 0; i < estate->es_num_result_relations; i++)
 	{
