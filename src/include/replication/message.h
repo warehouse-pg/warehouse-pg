@@ -33,6 +33,9 @@ typedef struct xl_logical_message
 extern XLogRecPtr LogLogicalMessage(const char *prefix, const char *message,
 									size_t size, bool transactional);
 
+extern XLogRecPtr LogInternalLogicalMessage(const char *prefix,
+											const char *message, size_t size);
+
 /* RMGR API*/
 #define XLOG_LOGICAL_MESSAGE	0x00
 void		logicalmsg_redo(XLogReaderState *record);

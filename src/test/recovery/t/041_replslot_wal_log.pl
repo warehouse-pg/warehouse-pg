@@ -58,6 +58,32 @@ $primary->safe_psql('postgres',
 is(changes($primary, 'pg_logical_slot_get_changes'), 3, 'second consume');
 $primary->wait_for_catchup($standby);
 slot_synced('advance');
+# SQL-emitted look-alikes carry a real dbId and must not touch standby slots
+sub pad
+{
+	my $n = shift;
+	return "decode('" . unpack('H*', $n) . "' || repeat('00', "
+	  . (64 - length $n) . "), 'hex')";
+}
+sub forge
+{
+	my $body = shift;
+	$primary->safe_psql('postgres',
+		"select pg_logical_emit_message(false, 'whpg.replslot', $body)");
+}
+my $upsert_tail = " || decode('01000000' || repeat('00', 100), 'hex') || "
+  . pad('test_decoding');
+forge("'\\x10'::bytea || " . pad('s'));
+forge("'\\x20'::bytea || decode('00000000', 'hex')");
+forge("'\\x00'::bytea || " . pad('fake') . $upsert_tail);
+forge("'\\x00'::bytea || " . pad('../../x') . $upsert_tail);
+$primary->wait_for_catchup($standby);
+slot_synced('forged messages');
+is($standby->safe_psql('postgres',
+		"select string_agg(slot_name, ',' order by slot_name) from pg_replication_slots"),
+	's', 'forged slot messages do not change standby slots');
+ok(!-e $standby->data_dir . '/../x', 'forged name did not create a directory');
+
 
 # a standby that lost its copy gets it back from the next online checkpoint
 $standby->safe_psql('postgres', "select pg_drop_replication_slot('s')");

@@ -48,9 +48,9 @@
 /*
  * Write logical decoding message into XLog.
  */
-XLogRecPtr
-LogLogicalMessage(const char *prefix, const char *message, size_t size,
-				  bool transactional)
+static XLogRecPtr
+LogLogicalMessageDb(Oid dbid, const char *prefix, const char *message,
+					size_t size, bool transactional)
 {
 	xl_logical_message xlrec;
 
@@ -63,7 +63,7 @@ LogLogicalMessage(const char *prefix, const char *message, size_t size,
 		GetCurrentTransactionId();
 	}
 
-	xlrec.dbId = MyDatabaseId;
+	xlrec.dbId = dbid;
 	xlrec.transactional = transactional;
 	xlrec.prefix_size = strlen(prefix) + 1;
 	xlrec.message_size = size;
@@ -79,6 +79,24 @@ LogLogicalMessage(const char *prefix, const char *message, size_t size,
 	return XLogInsert(RM_LOGICALMSG_ID, XLOG_LOGICAL_MESSAGE);
 }
 
+XLogRecPtr
+LogLogicalMessage(const char *prefix, const char *message, size_t size,
+				  bool transactional)
+{
+	return LogLogicalMessageDb(MyDatabaseId, prefix, message, size,
+							   transactional);
+}
+
+/*
+ * WHPG: server-internal non-transactional message with dbId InvalidOid.
+ * SQL always has a valid database, so redo can trust such records.
+ */
+XLogRecPtr
+LogInternalLogicalMessage(const char *prefix, const char *message, size_t size)
+{
+	return LogLogicalMessageDb(InvalidOid, prefix, message, size, false);
+}
+
 /*
  * Redo is basically just noop for logical decoding messages.
  */
@@ -91,8 +109,8 @@ logicalmsg_redo(XLogReaderState *record)
 	if (info != XLOG_LOGICAL_MESSAGE)
 		elog(PANIC, "logicalmsg_redo: unknown op code %u", info);
 
-	/* WHPG: a mirror also applies replication slot state, see slot.c */
-	if (!xlrec->transactional &&
+	/* WHPG: a mirror applies internal slot state records, see slot.c */
+	if (!xlrec->transactional && xlrec->dbId == InvalidOid &&
 		xlrec->prefix_size == sizeof(REPLSLOT_MSG_PREFIX) &&
 		strcmp(xlrec->message, REPLSLOT_MSG_PREFIX) == 0)
 		ReplicationSlotMessageRedo(xlrec->message + xlrec->prefix_size,

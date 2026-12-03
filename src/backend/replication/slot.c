@@ -1871,8 +1871,8 @@ LogSlotState(ReplicationSlot *slot, const ReplicationSlotPersistentData *data,
 }
 
 /*
- * WHPG: slot state travels as a non-transactional logical message, which
- * older binaries replay as a no-op.  The payload is the op code followed by
+ * WHPG: slot state travels as an internal (dbId InvalidOid) logical message,
+ * which older binaries replay as a no-op.  The payload is the op code followed by
  * the record body (and, for an upsert, the serialized snapshot).
  */
 static XLogRecPtr
@@ -1886,7 +1886,7 @@ LogReplSlotMessage(uint8 op, const void *data1, Size len1,
 	memcpy(buf + 1, data1, len1);
 	if (len2 > 0)
 		memcpy(buf + 1 + len1, data2, len2);
-	lsn = LogLogicalMessage(REPLSLOT_MSG_PREFIX, buf, 1 + len1 + len2, false);
+	lsn = LogInternalLogicalMessage(REPLSLOT_MSG_PREFIX, buf, 1 + len1 + len2);
 	pfree(buf);
 	return lsn;
 }
@@ -2128,6 +2128,42 @@ ReplicationSlotSetRedo(xl_replslot_set *xlrec)
 	pfree(drop);
 }
 
+static bool
+ReplSlotNameValid(const NameData *name)
+{
+	return memchr(NameStr(*name), '\0', NAMEDATALEN) != NULL &&
+		ReplicationSlotValidateName(NameStr(*name), DEBUG1);
+}
+
+/* names are used in file paths, so check them before any use */
+static bool
+ReplSlotMessageNamesValid(uint8 info, const char *body)
+{
+	int			i;
+
+	switch (info)
+	{
+		case XLOG_REPLSLOT_UPSERT:
+			{
+				const xl_replslot_upsert *u = (const xl_replslot_upsert *) body;
+
+				return ReplSlotNameValid(&u->name) &&
+					memchr(NameStr(u->plugin), '\0', NAMEDATALEN) != NULL;
+			}
+		case XLOG_REPLSLOT_DROP:
+			return ReplSlotNameValid(&((const xl_replslot_drop *) body)->name);
+		case XLOG_REPLSLOT_SET:
+			{
+				const xl_replslot_set *set = (const xl_replslot_set *) body;
+
+				for (i = 0; i < set->nslots; i++)
+					if (!ReplSlotNameValid(&set->names[i]))
+						return false;
+			}
+	}
+	return true;
+}
+
 /*
  * Slot state on a standby is best effort: a failure to apply a record (full
  * disk, a stray directory) must not stop WAL replay, which would stall the
@@ -2165,6 +2201,13 @@ ReplicationSlotMessageRedo(const char *payload, Size len)
 	{
 		ereport(WARNING,
 				(errmsg("ignoring malformed replication slot message")));
+		return;
+	}
+
+	if (!ReplSlotMessageNamesValid(info, body))
+	{
+		ereport(WARNING,
+				(errmsg("ignoring replication slot message with invalid name")));
 		return;
 	}
 

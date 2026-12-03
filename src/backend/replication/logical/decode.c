@@ -40,7 +40,6 @@
 #include "replication/decode.h"
 #include "replication/logical.h"
 #include "replication/message.h"
-#include "replication/slot_xlog.h"
 #include "replication/reorderbuffer.h"
 #include "replication/origin.h"
 #include "replication/snapbuild.h"
@@ -548,12 +547,6 @@ DecodeLogicalMsgOp(LogicalDecodingContext *ctx, XLogRecordBuffer *buf)
 		return;
 
 	message = (xl_logical_message *) XLogRecGetData(r);
-
-	/* WHPG: slot state for mirrors, not for output plugins */
-	if (!message->transactional &&
-		message->prefix_size == sizeof(REPLSLOT_MSG_PREFIX) &&
-		strcmp(message->message, REPLSLOT_MSG_PREFIX) == 0)
-		return;
 
 	if (message->dbId != ctx->slot->data.database ||
 		FilterByOrigin(ctx, origin_id))
