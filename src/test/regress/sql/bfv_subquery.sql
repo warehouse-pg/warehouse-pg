@@ -435,4 +435,14 @@ create table bfv_subq_rescan_unnest (id int, a int[]) distributed by (id);
 insert into bfv_subq_rescan_unnest select i, array[i, i * 10] from generate_series(1, 30) i;
 select count(*) from bfv_subq_rescan_unnest t
 where (select array_agg(u) from unnest(t.a) u where u < 1000) = t.a;
+-- Aggregate -> Result -> ProjectSet -> Limit -> Sort -> ... -> Result(Filter:
+-- p <= o.v): the Result and ProjectSet nodes built for the SRF need the
+-- Params too. Each array doubles the first three ids with p <= o.v, so rows
+-- with the same v get the same array.
+select o.k, o.v,
+       (select array_agg(x order by x)
+        from (select generate_series(1, 2) * id x
+              from (select id from bfv_subq_rescan_t
+                    where p <= o.v group by id order by id limit 3) g) s)
+from bfv_subq_rescan_o o order by o.k;
 drop table bfv_subq_rescan_t, bfv_subq_rescan_o, bfv_subq_rescan_unnest;
