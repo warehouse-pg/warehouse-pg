@@ -393,6 +393,62 @@ cdbpathlocus_from_exprs(struct PlannerInfo *root,
 }								/* cdbpathlocus_from_exprs */
 
 /*
+ * cdbpathlocus_for_colocating_exprs
+ *
+ * Returns a locus under which rows that are equal on all of 'exprs' end up
+ * on the same segment, hashing each expression with its type's default
+ * distribution opfamily.
+ *
+ * WHPG: not every expression can be part of a hashed locus.  A type can be
+ * btree-comparable without a default hash opclass (money's hash opclass is
+ * not the default, tsvector has none), or have a hash opclass whose '='
+ * isn't mergejoinable (xid), which cdb_make_distkey_for_expr() can't
+ * represent.  Leave such expressions out: rows equal on all of 'exprs' are
+ * also equal on the rest, so they are still co-located.  If no expression
+ * is left, fall back to a single QE.
+ */
+CdbPathLocus
+cdbpathlocus_for_colocating_exprs(PlannerInfo *root,
+								  RelOptInfo *rel,
+								  List *exprs,
+								  int numsegments)
+{
+	CdbPathLocus locus;
+	List	   *hash_exprs = NIL;
+	List	   *hash_opfamilies = NIL;
+	List	   *hash_sortrefs = NIL;
+	ListCell   *lc;
+
+	foreach(lc, exprs)
+	{
+		Node	   *expr = (Node *) lfirst(lc);
+		Oid			typeoid = exprType(expr);
+		Oid			opfamily;
+		Oid			eqopoid;
+
+		opfamily = cdb_default_distribution_opfamily_for_type(typeoid);
+		if (!OidIsValid(opfamily))
+			continue;
+
+		eqopoid = cdb_eqop_in_hash_opfamily(opfamily, typeoid);
+		if (!op_mergejoinable(eqopoid, typeoid))
+			continue;
+
+		hash_exprs = lappend(hash_exprs, expr);
+		hash_opfamilies = lappend_oid(hash_opfamilies, opfamily);
+		hash_sortrefs = lappend_int(hash_sortrefs, 0);
+	}
+
+	if (hash_exprs)
+		locus = cdbpathlocus_from_exprs(root, rel, hash_exprs, hash_opfamilies,
+										hash_sortrefs, numsegments);
+	else
+		CdbPathLocus_MakeSingleQE(&locus, numsegments);
+
+	return locus;
+}								/* cdbpathlocus_for_colocating_exprs */
+
+/*
  * cdbpathlocus_from_subquery
  *
  * Returns a locus describing the distribution of a subquery.
