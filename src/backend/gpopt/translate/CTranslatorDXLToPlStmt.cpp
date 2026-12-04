@@ -4183,7 +4183,9 @@ CTranslatorDXLToPlStmt::TranslateDXLProjectSet(const CDXLNode *result_dxlnode)
 	// translate operator costs
 	TranslatePlanCosts(result_dxlnode, plan);
 
-	SetParamIds(plan);
+	// WHPG: no SetParamIds() here. The node has neither its targetlist nor
+	// its lefttree yet, so the sets would always come out empty;
+	// TranslateDXLResult() computes them once the ProjectSet chain is built.
 
 	return (Plan *) project_set;
 }
@@ -4485,7 +4487,6 @@ CTranslatorDXLToPlStmt::TranslateDXLResult(
 
 	plan->qual = quals_list;
 	result->resconstantqual = (Node *) one_time_quals_list;
-	SetParamIds(plan);
 
 	// Creating project set nodes plan tree
 	Plan *project_set_parent_plan = CreateProjectSetNodeTree(
@@ -4496,7 +4497,15 @@ CTranslatorDXLToPlStmt::TranslateDXLResult(
 	// created
 	if (nullptr == project_set_parent_plan)
 	{
+		// WHPG: attach the child before SetParamIds(). extParam/allParam
+		// must cover the Params of the whole subtree: a SubPlan rescan
+		// propagates its changed Params down only through nodes whose
+		// allParam holds them, so a Result that misses a Param of its child
+		// leaves everything below it unaware of the new outer row, and a
+		// Sort, Material or FunctionScan down there returns the rows it
+		// computed for an earlier one.
 		result->plan.lefttree = child_plan;
+		SetParamIds(plan);
 		child_contexts->Release();
 		return (Plan *) result;
 	}
@@ -4520,6 +4529,14 @@ CTranslatorDXLToPlStmt::TranslateDXLResult(
 
 	// Attaching the child plan
 	project_set_child_plan->lefttree = child_plan;
+
+	// WHPG: the chain is complete only now; give each of its nodes the
+	// Params of its own subtree, as above.
+	for (Plan *chain_plan = final_plan; chain_plan != child_plan;
+		 chain_plan = chain_plan->lefttree)
+	{
+		SetParamIds(chain_plan);
+	}
 
 	// cleanup
 	child_contexts->Release();
