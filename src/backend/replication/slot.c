@@ -1892,6 +1892,44 @@ LogReplSlotMessage(uint8 op, const void *data1, Size len1,
 }
 
 /*
+ * Redo owns the slot it works on (active_pid), so a backend on a hot standby
+ * cannot drop it, or reuse its array entry, in the meantime.
+ */
+static ReplicationSlot *redo_claimed_slot = NULL;
+
+/* caller holds ReplicationSlotControlLock; true if the slot was unused */
+static bool
+ReplSlotRedoClaim(ReplicationSlot *s)
+{
+	bool		claimed = false;
+
+	SpinLockAcquire(&s->mutex);
+	if (s->active_pid == 0)
+	{
+		s->active_pid = MyProcPid;
+		claimed = true;
+	}
+	SpinLockRelease(&s->mutex);
+	if (claimed)
+		redo_claimed_slot = s;
+	return claimed;
+}
+
+static void
+ReplSlotRedoRelease(void)
+{
+	ReplicationSlot *s = redo_claimed_slot;
+
+	if (s == NULL)
+		return;
+	redo_claimed_slot = NULL;
+	SpinLockAcquire(&s->mutex);
+	s->active_pid = 0;
+	SpinLockRelease(&s->mutex);
+	ConditionVariableBroadcast(&s->active_cv);
+}
+
+/*
  * Redo of XLOG_REPLSLOT_UPSERT on a standby: create the slot, or move it
  * to the primary's state, and persist it so it survives a mirror restart and
  * promotion.
@@ -1901,6 +1939,7 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec, Size datalen)
 {
 	ReplicationSlot *slot = NULL;
 	ReplicationSlot *existing = NULL;
+	bool		claimed = false;
 	bool		fresh = false;
 	char		path[MAXPGPATH];
 	int			i;
@@ -1916,7 +1955,10 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec, Size datalen)
 		ReplicationSlot *s = &ReplicationSlotCtl->replication_slots[i];
 
 		if (s->in_use && strcmp(NameStr(xlrec->name), NameStr(s->data.name)) == 0)
+		{
 			existing = s;
+			claimed = ReplSlotRedoClaim(s);
+		}
 		if (!s->in_use && slot == NULL)
 			slot = s;
 	}
@@ -1928,7 +1970,7 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec, Size datalen)
 		 * The primary is authoritative: take its state even if it is older
 		 * than ours (a rejoined former primary may hold a stale, newer copy).
 		 */
-		if (existing->active_pid != 0)
+		if (!claimed)
 		{
 			LWLockRelease(ReplicationSlotAllocationLock);
 			elog(DEBUG1, "not updating active replication slot \"%s\" on standby",
@@ -2006,7 +2048,8 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec, Size datalen)
 
 		LWLockAcquire(ReplicationSlotControlLock, LW_EXCLUSIVE);
 		slot->in_use = true;
-		slot->active_pid = 0;
+		slot->active_pid = MyProcPid;
+		redo_claimed_slot = slot;
 		LWLockRelease(ReplicationSlotControlLock);
 	}
 	else
@@ -2045,9 +2088,12 @@ ReplicationSlotUpsertRedo(xl_replslot_upsert *xlrec, Size datalen)
 			ereport(LOG,
 					(errmsg("dropping replication slot \"%s\" on standby: required WAL was removed",
 							NameStr(xlrec->name))));
+			redo_claimed_slot = NULL;
 			ReplicationSlotDropPtr(slot);
+			return;
 		}
 	}
+	ReplSlotRedoRelease();
 }
 
 static void
@@ -2063,14 +2109,18 @@ ReplicationSlotDropRedo(xl_replslot_drop *xlrec)
 
 		if (s->in_use && strcmp(NameStr(xlrec->name), NameStr(s->data.name)) == 0)
 		{
-			target = s;
+			if (ReplSlotRedoClaim(s))
+				target = s;
 			break;
 		}
 	}
 	LWLockRelease(ReplicationSlotControlLock);
 
-	if (target != NULL && target->active_pid == 0)
+	if (target != NULL)
+	{
+		redo_claimed_slot = NULL;
 		ReplicationSlotDropPtr(target);
+	}
 }
 
 /*
@@ -2240,6 +2290,7 @@ ReplicationSlotMessageRedo(const char *payload, Size len)
 		 */
 		LWLockReleaseAll();
 		AtEOXact_Files(false);
+		ReplSlotRedoRelease();
 
 		/* the failed record may have changed a slot before failing */
 		ReplicationSlotsComputeRequiredXmin(false);
