@@ -58,26 +58,70 @@ $primary->safe_psql('postgres',
 is(changes($primary, 'pg_logical_slot_get_changes'), 3, 'second consume');
 $primary->wait_for_catchup($standby);
 slot_synced('advance');
-# SQL-emitted look-alikes carry a real dbId and must not touch standby slots
-sub pad
+# SQL-emitted look-alikes carry a real dbId and must not touch standby slots.
+# The upserts are what LogSlotState() would write for a live slot (a
+# restart_lsn the standby has WAL for), so redo would act on them if it
+# took them.
+sub lsn_int
 {
-	my $n = shift;
-	return "decode('" . unpack('H*', $n) . "' || repeat('00', "
-	  . (64 - length $n) . "), 'hex')";
+	my ($hi, $lo) = split m{/}, shift;
+	return (hex($hi) << 32) | hex($lo);
 }
+
+# Emit op code + record body, and wait until the standby has replayed it.
+# Sent from another database: slot "s" belongs to "postgres" and would hand
+# these binary payloads to test_decoding, which fails the encoding assertion
+# of an assert-enabled build.
 sub forge
 {
-	my $body = shift;
-	$primary->safe_psql('postgres',
-		"select pg_logical_emit_message(false, 'whpg.replslot', $body)");
+	my ($op, $body) = @_;
+	my $lsn = $primary->safe_psql('template1',
+		"select pg_logical_emit_message(false, 'whpg.replslot', decode('"
+		  . unpack('H*', chr($op) . $body) . "', 'hex'))");
+	$primary->wait_for_catchup($standby, 'replay', $lsn);
 }
-my $upsert_tail = " || decode('01000000' || repeat('00', 100), 'hex') || "
-  . pad('test_decoding');
-forge("'\\x10'::bytea || " . pad('s'));
-forge("'\\x20'::bytea || decode('00000000', 'hex')");
-forge("'\\x00'::bytea || " . pad('fake') . $upsert_tail);
-forge("'\\x00'::bytea || " . pad('../../x') . $upsert_tail);
-$primary->wait_for_catchup($standby);
+
+# xl_replslot_upsert: name, database, persistency, xmin, catalog_xmin,
+# restart_lsn, invalidated_at, confirmed_flush, plugin
+sub upsert_body
+{
+	my ($name, $dboid, $catalog_xmin, $restart_lsn, $confirmed_flush) = @_;
+	return pack('a64 L l L L Q Q Q a64',
+		$name, $dboid, 0, 0, $catalog_xmin,
+		lsn_int($restart_lsn), 0, lsn_int($confirmed_flush),
+		'test_decoding');
+}
+
+my $slots_q =
+  "select string_agg(slot_name, ',' order by slot_name) from pg_replication_slots";
+my $dboid = $primary->safe_psql('postgres',
+	"select oid from pg_database where datname = 'postgres'");
+my ($restart, $flush, $cxmin) = split /\|/,
+  $primary->safe_psql('postgres',
+	"select restart_lsn, confirmed_flush_lsn, catalog_xmin "
+	  . "from pg_replication_slots where slot_name = 's'");
+my $now = $primary->safe_psql('postgres', "select pg_current_wal_lsn()");
+
+# a slot the primary does not have
+forge(0x00, upsert_body('fake', $dboid, $cxmin, $restart, $flush));
+is($standby->safe_psql('postgres', $slots_q),
+	's', 'forged upsert does not create a slot');
+
+# a slot name that leaves pg_replslot
+forge(0x00, upsert_body('../../x', $dboid, $cxmin, $restart, $flush));
+ok(!-e $standby->data_dir . '/../x',
+	'forged name does not create a directory');
+
+# the real slot moved forward, which would lose changes after a failover
+forge(0x00, upsert_body('s', $dboid, $cxmin, $now, $now));
+is( $standby->safe_psql('postgres', $slot_q),
+	$primary->safe_psql('postgres', $slot_q),
+	'forged upsert does not move the slot');
+
+# the real slot dropped
+forge(0x10, pack('a64', 's'));
+is($standby->safe_psql('postgres', $slots_q),
+	's', 'forged drop does not drop the slot');
 slot_synced('forged messages');
 is($standby->safe_psql('postgres',
 		"select string_agg(slot_name, ',' order by slot_name) from pg_replication_slots"),
