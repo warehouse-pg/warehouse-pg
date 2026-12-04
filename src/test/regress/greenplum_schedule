@@ -98,6 +98,7 @@ test: temp_tablespaces
 test: default_tablespace
 
 test: leastsquares opr_sanity_gp decode_expr bitmapscan bitmapscan_ao case_gp limit_gp notin percentile join_gp union_gp gpcopy_encoding gp_create_table gp_create_view window_views replication_slots create_table_like_gp gp_constraints matview_ao gpcopy_dispatch
+test: matview_gp
 # below test(s) inject faults so each of them need to be in a separate group
 test: gpcopy
 
@@ -304,6 +305,7 @@ test: uaocs_compaction/drop_column
 # the end of VACUUM FULL.
 test: uao_catalog_tables
 test: uaocs_catalog_tables
+test: ao_segfile
 test: uao_compaction/threshold
 test: uaocs_compaction/threshold
 test: uao_ddl/analyze_ao_table_every_dml_row uao_ddl/analyze_ao_table_every_dml_column

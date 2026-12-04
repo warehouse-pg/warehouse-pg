@@ -774,6 +774,17 @@ make_temptable_name_n(char *tempname, int n)
  * incremental maintenance.  It also doesn't seem reasonable or safe to allow
  * SELECT FOR UPDATE or SELECT FOR SHARE on rows being updated or deleted by
  * this command.
+ *
+ * In WHPG, the diff identifies an old row by its ctid and gp_segment_id.  A
+ * replicated materialized view has no such identity: each segment holds its
+ * own copy of a row, at a ctid of its own, and a replicated table does not
+ * expose system columns at all.  The temporary table with the new data takes
+ * the distribution of the materialized view, so it is replicated as well.
+ * For a replicated materialized view we therefore use neither system columns
+ * nor a diff table: the old rows without an identical new row are deleted,
+ * and the new rows without an identical old row are inserted, both found
+ * with the same join condition the diff uses.  Every segment does that on
+ * its own copy.
  */
 static void
 refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
@@ -792,9 +803,13 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	ListCell   *indexoidscan;
 	int16		relnatts;
 	Oid		   *opUsedForQual;
+	StringInfoData joinquals;
+	bool		replicated;
 
 	initStringInfo(&querybuf);
+	initStringInfo(&joinquals);
 	matviewRel = table_open(matviewOid, NoLock);
+	replicated = GpPolicyIsReplicated(matviewRel->rd_cdbpolicy);
 	matviewname = quote_qualified_identifier(get_namespace_name(RelationGetNamespace(matviewRel)),
 											 RelationGetRelationName(matviewRel));
 	tempRel = table_open(tempOid, NoLock);
@@ -823,17 +838,32 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	 * Note: here and below, we use "tablename.*::tablerowtype" as a hack to
 	 * keep ".*" from being expanded into multiple columns in a SELECT list.
 	 * Compare ruleutils.c's get_variable().
+	 *
+	 * In WHPG, two copies of a row are told apart by ctid and gp_segment_id.
+	 * A replicated table has no system columns to do that with, so there we
+	 * sort the rows with the same operator class "*=" belongs to and look
+	 * for a row that is identical to the one before it.
 	 */
 	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "SELECT newdata.*::%s FROM %s newdata "
-					 "WHERE newdata.* IS NOT NULL AND EXISTS "
-					 "(SELECT 1 FROM %s newdata2 WHERE newdata2.* IS NOT NULL "
-					 "AND newdata2.* OPERATOR(pg_catalog.*=) newdata.* "
-					 "AND newdata2.ctid OPERATOR(pg_catalog.<>) "
-					 "newdata.ctid AND newdata2.gp_segment_id "
-					 "OPERATOR(pg_catalog.=) newdata.gp_segment_id)",
-					 tempname, tempname, tempname);
+	if (replicated)
+		appendStringInfo(&querybuf,
+						 "SELECT s.r FROM "
+						 "(SELECT newdata.*::%s AS r, "
+						 "pg_catalog.lag(newdata.*::%s) OVER "
+						 "(ORDER BY newdata.* USING OPERATOR(pg_catalog.*<)) AS prev "
+						 "FROM %s newdata WHERE newdata.* IS NOT NULL) s "
+						 "WHERE s.r OPERATOR(pg_catalog.*=) s.prev",
+						 tempname, tempname, tempname);
+	else
+		appendStringInfo(&querybuf,
+						 "SELECT newdata.*::%s FROM %s newdata "
+						 "WHERE newdata.* IS NOT NULL AND EXISTS "
+						 "(SELECT 1 FROM %s newdata2 WHERE newdata2.* IS NOT NULL "
+						 "AND newdata2.* OPERATOR(pg_catalog.*=) newdata.* "
+						 "AND newdata2.ctid OPERATOR(pg_catalog.<>) "
+						 "newdata.ctid AND newdata2.gp_segment_id "
+						 "OPERATOR(pg_catalog.=) newdata.gp_segment_id)",
+						 tempname, tempname, tempname);
 	if (SPI_execute(querybuf.data, false, 1) != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 	if (SPI_processed > 0)
@@ -865,37 +895,32 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	 * creates a similar table with the same distribution for performance
 	 * considerations.
 	 */
-	SetUserIdAndSecContext(relowner,
-						   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "CREATE TEMP TABLE %s (LIKE %s)",
-					 diffname, tempname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-	SetUserIdAndSecContext(relowner,
-						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "ALTER TABLE %s ADD COLUMN tid pg_catalog.tid",
-					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	if (!replicated)
+	{
+		SetUserIdAndSecContext(relowner,
+							   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "CREATE TEMP TABLE %s (LIKE %s)",
+						 diffname, tempname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+		SetUserIdAndSecContext(relowner,
+							   save_sec_context | SECURITY_RESTRICTED_OPERATION);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "ALTER TABLE %s ADD COLUMN tid pg_catalog.tid",
+						 diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "ALTER TABLE %s ADD COLUMN sid pg_catalog.int4",
-					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-
-	/* Start building the query for populating the diff table. */
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "INSERT INTO %s "
-					 "SELECT newdata.*, mv.ctid AS tid, mv.gp_segment_id as sid "
-					 "FROM %s mv FULL JOIN %s newdata ON (",
-					 diffname, matviewname, tempname);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "ALTER TABLE %s ADD COLUMN sid pg_catalog.int4",
+						 diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	}
 
 	/*
 	 * Get the list of index OIDs for the table from the relcache, and look up
@@ -987,14 +1012,14 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 				 * Actually add the qual, ANDed with any others.
 				 */
 				if (foundUniqueIndex)
-					appendStringInfoString(&querybuf, " AND ");
+					appendStringInfoString(&joinquals, " AND ");
 
 				leftop = quote_qualified_identifier("newdata",
 													NameStr(newattr->attname));
 				rightop = quote_qualified_identifier("mv",
 													 NameStr(attr->attname));
 
-				generate_operator_clause(&querybuf,
+				generate_operator_clause(&joinquals,
 										 leftop, attrtype,
 										 op,
 										 rightop, attrtype);
@@ -1018,56 +1043,104 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	 */
 	Assert(foundUniqueIndex);
 
-	appendStringInfoString(&querybuf,
-						   " AND newdata.* OPERATOR(pg_catalog.*=) mv.*) "
-						   "WHERE newdata.* IS NULL OR mv.* IS NULL "
-						   "ORDER BY tid");
-
-	/* Populate the temporary "diff" table. */
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-
 	/*
-	 * We have no further use for data from the "full-data" temp table, but we
-	 * must keep it around because its type is referenced from the diff table.
+	 * The join condition between an old and a new row: equal on the columns
+	 * of the unique indexes, and identical as a whole.
 	 */
+	appendStringInfoString(&joinquals,
+						   " AND newdata.* OPERATOR(pg_catalog.*=) mv.*");
 
-	/* Analyze the diff table. */
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf, "ANALYZE %s", diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-
-	OpenMatViewIncrementalMaintenance();
-
-	/* Deletes must come before inserts; do them first. */
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "DELETE FROM %s mv WHERE ctid OPERATOR(pg_catalog.=) ANY "
-					 "(SELECT diff.tid FROM %s diff "
-					 "WHERE diff.tid IS NOT NULL "
-					 "AND diff.tid OPERATOR(pg_catalog.=) mv.ctid AND diff.sid "
-					 "OPERATOR(pg_catalog.=) mv.gp_segment_id)",
-					 matviewname, diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_DELETE)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-
-	/* Inserts go last. */
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf, "INSERT INTO %s SELECT", matviewname);
-	for (int i = 0; i < newHeapDesc->natts; ++i)
+	if (replicated)
 	{
-		Form_pg_attribute attr = TupleDescAttr(newHeapDesc, i);
-		if (i == newHeapDesc->natts - 1)
-			appendStringInfo(&querybuf, " %s", NameStr(attr->attname));
-		else
-			appendStringInfo(&querybuf, " %s,", NameStr(attr->attname));
+		OpenMatViewIncrementalMaintenance();
+
+		/* Deletes must come before inserts; do them first. */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "DELETE FROM %s mv WHERE NOT EXISTS "
+						 "(SELECT 1 FROM %s newdata WHERE %s)",
+						 matviewname, tempname, joinquals.data);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_DELETE)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+		/*
+		 * Inserts go last.  The old rows that are left all have an identical
+		 * new row, so the new rows without a match are the ones to add.
+		 */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf, "INSERT INTO %s SELECT", matviewname);
+		for (int i = 0; i < newHeapDesc->natts; ++i)
+		{
+			Form_pg_attribute attr = TupleDescAttr(newHeapDesc, i);
+
+			appendStringInfo(&querybuf, "%s newdata.%s",
+							 i > 0 ? "," : "",
+							 quote_identifier(NameStr(attr->attname)));
+		}
+		appendStringInfo(&querybuf,
+						 " FROM %s newdata WHERE NOT EXISTS "
+						 "(SELECT 1 FROM %s mv WHERE %s)",
+						 tempname, matviewname, joinquals.data);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 	}
-	appendStringInfo(&querybuf,
-					 " FROM %s diff WHERE tid IS NULL",
-					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	else
+	{
+		/* Populate the temporary "diff" table. */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "INSERT INTO %s "
+						 "SELECT newdata.*, mv.ctid AS tid, mv.gp_segment_id as sid "
+						 "FROM %s mv FULL JOIN %s newdata ON (%s) "
+						 "WHERE newdata.* IS NULL OR mv.* IS NULL "
+						 "ORDER BY tid",
+						 diffname, matviewname, tempname, joinquals.data);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+		/*
+		 * We have no further use for data from the "full-data" temp table,
+		 * but we must keep it around because its type is referenced from the
+		 * diff table.
+		 */
+
+		/* Analyze the diff table. */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf, "ANALYZE %s", diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+		OpenMatViewIncrementalMaintenance();
+
+		/* Deletes must come before inserts; do them first. */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "DELETE FROM %s mv WHERE ctid OPERATOR(pg_catalog.=) ANY "
+						 "(SELECT diff.tid FROM %s diff "
+						 "WHERE diff.tid IS NOT NULL "
+						 "AND diff.tid OPERATOR(pg_catalog.=) mv.ctid AND diff.sid "
+						 "OPERATOR(pg_catalog.=) mv.gp_segment_id)",
+						 matviewname, diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_DELETE)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+		/* Inserts go last. */
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf, "INSERT INTO %s SELECT", matviewname);
+		for (int i = 0; i < newHeapDesc->natts; ++i)
+		{
+			Form_pg_attribute attr = TupleDescAttr(newHeapDesc, i);
+			if (i == newHeapDesc->natts - 1)
+				appendStringInfo(&querybuf, " %s", NameStr(attr->attname));
+			else
+				appendStringInfo(&querybuf, " %s,", NameStr(attr->attname));
+		}
+		appendStringInfo(&querybuf,
+						 " FROM %s diff WHERE tid IS NULL",
+						 diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	}
 
 	/* We're done maintaining the materialized view. */
 	CloseMatViewIncrementalMaintenance();
@@ -1076,7 +1149,10 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 
 	/* Clean up temp tables. */
 	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf, "DROP TABLE %s, %s", diffname, tempname);
+	if (replicated)
+		appendStringInfo(&querybuf, "DROP TABLE %s", tempname);
+	else
+		appendStringInfo(&querybuf, "DROP TABLE %s, %s", diffname, tempname);
 	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
