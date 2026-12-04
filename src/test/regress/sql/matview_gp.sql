@@ -38,3 +38,15 @@ INSERT INTO base VALUES (3, 30);
 REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
 SELECT a, b FROM mv_repc ORDER BY a, b;
 DROP MATERIALIZED VIEW mv_repc;
+
+-- REFRESH CONCURRENTLY with a column name that needs quoting: the statement
+-- that inserts the new rows must quote it
+CREATE TABLE base_q (a int, "odd Col" int) DISTRIBUTED BY (a);
+INSERT INTO base_q VALUES (1, 10);
+CREATE MATERIALIZED VIEW mv_q AS SELECT a, "odd Col" FROM base_q DISTRIBUTED BY (a);
+CREATE UNIQUE INDEX mv_q_a_idx ON mv_q (a);
+INSERT INTO base_q VALUES (2, 20);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_q;
+SELECT a, "odd Col" FROM mv_q ORDER BY a;
+DROP MATERIALIZED VIEW mv_q;
+DROP TABLE base_q;

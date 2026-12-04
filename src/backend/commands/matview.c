@@ -1130,10 +1130,10 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 		for (int i = 0; i < newHeapDesc->natts; ++i)
 		{
 			Form_pg_attribute attr = TupleDescAttr(newHeapDesc, i);
-			if (i == newHeapDesc->natts - 1)
-				appendStringInfo(&querybuf, " %s", NameStr(attr->attname));
-			else
-				appendStringInfo(&querybuf, " %s,", NameStr(attr->attname));
+
+			appendStringInfo(&querybuf, "%s %s",
+							 i > 0 ? "," : "",
+							 quote_identifier(NameStr(attr->attname)));
 		}
 		appendStringInfo(&querybuf,
 						 " FROM %s diff WHERE tid IS NULL",
