@@ -396,3 +396,43 @@ from (values (0),(3)) v(x) order by 1;
 select v.x, (select cnt from (select 1 z from generate_series(1,0) limit 1) t,
              (select count(*) cnt from generate_series(1,4) g where g < v.x) y) as cnt
 from (values (0),(3)) v(x) order by 1;
+
+--
+-- WHPG: a correlated SubPlan must recompute everything below a Result node
+-- when the outer row changes.
+--
+-- ORCA computed a Result's extParam/allParam before attaching its child, so
+-- the sets missed the Params used below it. A SubPlan rescan propagates the
+-- changed Params down only through nodes whose allParam holds them, so the
+-- nodes under such a Result were never told about the new outer row: a Sort
+-- or a FunctionScan there kept returning the rows of the first outer row.
+--
+create table bfv_subq_rescan_t (id int, p int) distributed by (id);
+create table bfv_subq_rescan_o (k int, v int) distributed by (k);
+insert into bfv_subq_rescan_t select g, g % 12 from generate_series(1, 120) g;
+insert into bfv_subq_rescan_t values (200, null), (201, 3), (null, 2);
+insert into bfv_subq_rescan_o select g, g % 8 from generate_series(1, 16) g;
+insert into bfv_subq_rescan_o values (17, null), (18, 0);
+analyze bfv_subq_rescan_t;
+analyze bfv_subq_rescan_o;
+-- Aggregate -> Result -> Limit -> Sort -> Result(Filter: p <= o.v): the
+-- subquery's rows for every v in 0..7 include v itself, so only the row
+-- with v NULL (empty subquery) qualifies.
+select o.k from bfv_subq_rescan_o o
+where o.v <> all (select id % 8 from bfv_subq_rescan_t where p <= o.v
+                  order by id limit 10)
+order by 1;
+-- Result -> Limit -> ... -> Sort -> HashAggregate -> Result(Filter: p <= o.v):
+-- the rows with v in 1..7 qualify.
+select count(*) from bfv_subq_rescan_o o
+where o.v in (select id % 8
+              from (select id, max(p) mp from bfv_subq_rescan_t
+                    where p <= o.v group by id order by id limit 50) g
+              where mp > id % 5);
+-- Aggregate -> Result(Filter) -> FunctionScan(unnest(t.a)): each row's
+-- filtered array must be its own.
+create table bfv_subq_rescan_unnest (id int, a int[]) distributed by (id);
+insert into bfv_subq_rescan_unnest select i, array[i, i * 10] from generate_series(1, 30) i;
+select count(*) from bfv_subq_rescan_unnest t
+where (select array_agg(u) from unnest(t.a) u where u < 1000) = t.a;
+drop table bfv_subq_rescan_t, bfv_subq_rescan_o, bfv_subq_rescan_unnest;
