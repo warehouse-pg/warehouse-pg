@@ -6010,28 +6010,10 @@ create_scatter_path(PlannerInfo *root, List *scatterClause, Path *path)
 		CdbPathLocus_MakeStrewn(&locus, getgpsegmentCount());
 	}
 	else
-	{
-		List	   *opfamilies;
-		List	   *sortrefs;
-		ListCell   *lc;
-
-		opfamilies = NIL;
-		sortrefs = NIL;
-		foreach(lc, scatterClause)
-		{
-			Node	   *expr = lfirst(lc);
-			Oid			opfamily;
-
-			opfamily = cdb_default_distribution_opfamily_for_type(exprType(expr));
-			opfamilies = lappend_oid(opfamilies, opfamily);
-			sortrefs = lappend_int(sortrefs, 0);
-		}
-
-		locus = cdbpathlocus_from_exprs(root,
-										path->parent,
-										scatterClause,
-										opfamilies, sortrefs, getgpsegmentCount());
-	}
+		locus = cdbpathlocus_for_colocating_exprs(root,
+												  path->parent,
+												  scatterClause,
+												  getgpsegmentCount());
 
 	/*
 	 * Repartition the subquery plan based on our distribution

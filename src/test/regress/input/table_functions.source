@@ -408,6 +408,12 @@ DROP FUNCTION nameres(anyelement);
 explain SELECT * FROM multiset_5( TABLE( SELECT * FROM example SCATTER BY a+1) );
 SELECT * FROM multiset_5( TABLE( SELECT * FROM example SCATTER BY a+1) ) order by a,b;
 
+-- SCATTER BY an expression with no default hash opclass (money): it is left
+-- out of the hash key, and with nothing left the rows go to a single segment
+explain (costs off) SELECT * FROM multiset_5( TABLE( SELECT * FROM example SCATTER BY a::money) );
+SELECT * FROM multiset_5( TABLE( SELECT * FROM example SCATTER BY a::money) ) order by a,b;
+explain (costs off) SELECT * FROM multiset_5( TABLE( SELECT * FROM example SCATTER BY a::money, b) );
+
 
 -- Use of a select list table value expression subquery
 -- begin equivalent
