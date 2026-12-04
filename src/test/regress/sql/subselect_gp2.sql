@@ -116,3 +116,59 @@ DROP TABLE subselect2_outer;
 DROP TABLE subselect2_inner;
 DROP TYPE subselect2_en;
 DROP TYPE subselect2_co;
+
+--
+-- Unique-ify the inner side of a semi join on a column that can't be part
+-- of a hashed locus: money is btree-comparable but its hash opclass is not
+-- the default, tsvector has no hash opclass, xid's '=' is not
+-- mergejoinable.  Such columns must be left out of the redistribution key
+-- (and the inner side not unique-ified when nothing is left), instead of
+-- failing an assertion or erroring out in the planner.
+--
+CREATE TABLE subselect2_money_f (id int, k money, v int, t tsvector, x xid) DISTRIBUTED BY (id);
+CREATE TABLE subselect2_money_d (k money, v int, t tsvector, x xid) DISTRIBUTED RANDOMLY;
+INSERT INTO subselect2_money_f
+  SELECT i, ((i % 200) / 4.0)::numeric::money, i % 5,
+         to_tsvector('w' || (i % 10)), (i % 10)::text::xid
+  FROM generate_series(1, 2000) i;
+INSERT INTO subselect2_money_d
+  SELECT (g / 2.0)::numeric::money, g % 5,
+         to_tsvector('w' || (g % 3)), (g % 3)::text::xid
+  FROM generate_series(0, 20) g;
+CREATE INDEX subselect2_money_f_k ON subselect2_money_f (k);
+CREATE INDEX subselect2_money_f_vk ON subselect2_money_f (v, k);
+ANALYZE subselect2_money_f;
+ANALYZE subselect2_money_d;
+
+SELECT count(*) FROM subselect2_money_f WHERE k IN (SELECT k FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_f WHERE (v, k) IN (SELECT v, k FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_f WHERE t IN (SELECT t FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_f WHERE x IN (SELECT x FROM subselect2_money_d);
+
+-- Make the planner pick the unique-ified inner path.
+set optimizer = off;
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+set enable_nestloop = on;
+-- nothing left to hash on: no unique-ified inner path
+explain (costs off)
+SELECT count(*) FROM subselect2_money_f WHERE k IN (SELECT k FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_f WHERE k IN (SELECT k FROM subselect2_money_d);
+-- hash on v only
+explain (costs off)
+SELECT count(*) FROM subselect2_money_f WHERE (v, k) IN (SELECT v, k FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_f WHERE (v, k) IN (SELECT v, k FROM subselect2_money_d);
+reset enable_hashjoin;
+reset enable_mergejoin;
+reset enable_nestloop;
+
+-- A replicated outer table.  The JOIN_DEDUP_SEMI paths relabel its path
+-- SingleQE, so a unique-ified inner gathered to a single segment would put
+-- the whole join on the coordinator, which has no rows of the table.
+CREATE TABLE subselect2_money_r (id int, k money) DISTRIBUTED REPLICATED;
+INSERT INTO subselect2_money_r SELECT id, k FROM subselect2_money_f;
+ANALYZE subselect2_money_r;
+explain (costs off)
+SELECT count(*) FROM subselect2_money_r WHERE k IN (SELECT k FROM subselect2_money_d);
+SELECT count(*) FROM subselect2_money_r WHERE k IN (SELECT k FROM subselect2_money_d);
+reset optimizer;
