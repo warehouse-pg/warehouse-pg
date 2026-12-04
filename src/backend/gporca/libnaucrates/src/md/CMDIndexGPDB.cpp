@@ -37,12 +37,14 @@ CMDIndexGPDB::CMDIndexGPDB(
 	IMDId *mdid_item_type, ULongPtrArray *index_key_cols_array,
 	ULongPtrArray *included_cols_array, ULongPtrArray *returnable_cols_array,
 	IMdIdArray *mdid_opfamilies_array, IMdIdArray *child_index_oids,
-	ULongPtrArray *sort_direction, ULongPtrArray *nulls_direction)
+	ULongPtrArray *sort_direction, ULongPtrArray *nulls_direction,
+	ULONG pages_per_range)
 
 	: m_mp(mp),
 	  m_mdid(mdid),
 	  m_mdname(mdname),
 	  m_clustered(is_clustered),
+	  m_pages_per_range(pages_per_range),
 	  m_partitioned(is_partitioned),
 	  m_amcanorder(amcanorder),
 	  m_index_type(index_type),
@@ -151,6 +153,20 @@ BOOL
 CMDIndexGPDB::IsClustered() const
 {
 	return m_clustered;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CMDIndexGPDB::PagesPerRange
+//
+//	@doc:
+//		Table pages per BRIN block range, 0 if not a BRIN index
+//
+//---------------------------------------------------------------------------
+ULONG
+CMDIndexGPDB::PagesPerRange() const
+{
+	return m_pages_per_range;
 }
 
 //---------------------------------------------------------------------------
@@ -386,6 +402,14 @@ CMDIndexGPDB::Serialize(CXMLSerializer *xml_serializer) const
 
 	xml_serializer->AddAttribute(
 		CDXLTokens::GetDXLTokenStr(EdxltokenIndexAmCanOrder), m_amcanorder);
+
+	// only a BRIN index has a block range size
+	if (0 < m_pages_per_range)
+	{
+		xml_serializer->AddAttribute(
+			CDXLTokens::GetDXLTokenStr(EdxltokenIndexPagesPerRange),
+			m_pages_per_range);
+	}
 
 	xml_serializer->AddAttribute(CDXLTokens::GetDXLTokenStr(EdxltokenIndexType),
 								 GetDXLStr(m_index_type));

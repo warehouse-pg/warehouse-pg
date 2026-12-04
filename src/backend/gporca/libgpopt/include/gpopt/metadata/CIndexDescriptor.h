@@ -55,6 +55,9 @@ private:
 	// index type
 	IMDIndex::EmdindexType m_index_type;
 
+	// table pages per BRIN block range, 0 if not a BRIN index
+	ULONG m_pages_per_range;
+
 public:
 	CIndexDescriptor(const CIndexDescriptor &) = delete;
 
@@ -62,7 +65,8 @@ public:
 	CIndexDescriptor(CMemoryPool *mp, IMDId *pmdidIndex, const CName &name,
 					 CColumnDescriptorArray *pdrgcoldescKeyCols,
 					 CColumnDescriptorArray *pdrgcoldescIncludedCols,
-					 BOOL is_clustered, IMDIndex::EmdindexType emdindt);
+					 BOOL is_clustered, IMDIndex::EmdindexType emdindt,
+					 ULONG pages_per_range = 0);
 
 	// dtor
 	~CIndexDescriptor() override;
@@ -112,6 +116,13 @@ public:
 	IndexType() const
 	{
 		return m_index_type;
+	}
+
+	// table pages per BRIN block range, 0 if not a BRIN index
+	ULONG
+	PagesPerRange() const
+	{
+		return m_pages_per_range;
 	}
 
 	BOOL SupportsIndexOnlyScan(CTableDescriptor *ptabdesc) const;

@@ -207,6 +207,15 @@ bool GetAttrStatsSlot(AttStatsSlot *sslot, HeapTuple statstuple, int reqkind,
 // free attribute stats slot
 void FreeAttrStatsSlot(AttStatsSlot *sslot);
 
+// absolute correlation between the physical row order and the values of a
+// column; 0 when the statistic is not available
+double GetColCorrelation(Relation rel, AttrNumber attnum);
+
+// number of table pages one block range of a BRIN index covers, as set on
+// the index; 0 when it is not set and the default of the table's storage
+// applies
+BlockNumber BrinPagesPerRange(Relation index_rel);
+
 // attribute statistics
 HeapTuple GetAttStats(Oid relid, AttrNumber attnum);
 

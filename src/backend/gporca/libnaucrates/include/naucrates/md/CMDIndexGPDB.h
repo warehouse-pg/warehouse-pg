@@ -49,6 +49,9 @@ private:
 	// is the index clustered
 	BOOL m_clustered;
 
+	// table pages per BRIN block range, 0 if not a BRIN index
+	ULONG m_pages_per_range;
+
 	// is the index partitioned
 	BOOL m_partitioned;
 
@@ -97,7 +100,7 @@ public:
 				 ULongPtrArray *returnable_cols_array,
 				 IMdIdArray *mdid_opfamilies_array,
 				 IMdIdArray *child_index_oids, ULongPtrArray *sort_direction,
-				 ULongPtrArray *nulls_direction);
+				 ULongPtrArray *nulls_direction, ULONG pages_per_range = 0);
 
 	// dtor
 	~CMDIndexGPDB() override;
@@ -110,6 +113,9 @@ public:
 
 	// is the index clustered
 	BOOL IsClustered() const override;
+
+	// table pages per BRIN block range
+	ULONG PagesPerRange() const override;
 
 	// is the index partitioned
 	BOOL IsPartitioned() const override;
