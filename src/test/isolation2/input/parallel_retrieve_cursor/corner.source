@@ -488,6 +488,26 @@ INSERT INTO t5 SELECT GENERATE_SERIES(1, 10);
 -1U: DECLARE c28 PARALLEL RETRIEVE CURSOR FOR SELECT generate_series(1,10);
 -1Uq:
 
+-- Test29: A coordinator-only relation runs on entry db too (PTT-2066).  The
+-- coordinator-only scan check must count the entry-db reader gang that
+-- adjust_top_path_for_parallel_retrieve_cursor() gives this cursor as the
+-- coordinator, or the DECLARE is refused although there is no subquery.
+1: BEGIN;
+1: DECLARE c29 PARALLEL RETRIEVE CURSOR FOR SELECT dbid FROM gp_segment_configuration WHERE content = -1 AND role = 'p';
+1: @post_run 'parse_endpoint_info 29 1 2 3 4': SELECT endpointname,auth_token,hostname,port,state FROM gp_get_endpoints() WHERE cursorname='c29';
+1: SELECT * FROM gp_wait_parallel_retrieve_cursor('c29', 0);
+
+*U: @pre_run 'set_endpoint_variable @ENDPOINT29': SELECT state FROM gp_get_segment_endpoints() WHERE endpointname='@ENDPOINT29';
+*R: @pre_run 'set_endpoint_variable @ENDPOINT29': RETRIEVE ALL FROM ENDPOINT "@ENDPOINT29";
+
+-- test check and wait after finished retrieving
+1: SELECT * FROM gp_wait_parallel_retrieve_cursor('c29', -1);
+-- check no endpoint info
+1: SELECT state FROM gp_get_endpoints() WHERE cursorname='c29';
+1: ROLLBACK;
+-- cleanup retrieve connections
+*Rq:
+
 -- Final: clean up
 DROP TABLE t1;
 DROP TABLE t11;
