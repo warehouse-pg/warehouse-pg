@@ -5979,6 +5979,7 @@ AtStart_GUC(void)
 		elog(WARNING, "GUC nest level = %d at transaction start",
 			 GUCNestLevel);
 	GUCNestLevel = 1;
+	whpg_qe_started_in_xact = false;
 }
 
 /*
@@ -6040,6 +6041,7 @@ AtEOXact_GUC(bool isCommit, int nestLevel)
 			   stack->nest_level >= nestLevel)
 		{
 			GucStack   *prev = stack->prev;
+			GucStackState state = stack->state;
 			bool		restorePrior = false;
 			bool		restoreMasked = false;
 			bool		changed;
@@ -6269,15 +6271,44 @@ AtEOXact_GUC(bool isCommit, int nestLevel)
 			/*
 			 * If a guc's value changed on QD,
 			 * record it and restore QE before next query start
+			 *
+			 * WHPG: also inside a transaction block (an explicit one, or the
+			 * implicit block of a multi-statement Query), where the QEs can
+			 * keep a value that the QD drops here in two ways:
+			 *
+			 * - A SET is dispatched to the writer and the idle readers, and a
+			 *   reader runs it in a transaction of its own, which commits.  So
+			 *   when the SET is rolled back here (GUC_SET, or GUC_SET_LOCAL
+			 *   if a SET LOCAL followed it), the readers keep its value.
+			 *
+			 * - A QE started while a temporary value was in effect has it as
+			 *   its session value (see makeOptions()): the value of a SET
+			 *   LOCAL, or one that a function's SET option (GUC_SAVE) covers
+			 *   with a SET LOCAL in a subtransaction.  Only such QEs keep a
+			 *   SET LOCAL: a reader drops it at the end of its own
+			 *   transaction, the writer at the end of ours.  So this is only
+			 *   needed when a QE has been started in this transaction.
+			 *
+			 * PostgresMain() restores the QEs once the block has ended.
 			 */
 			if (Gp_role == GP_ROLE_DISPATCH
-					&& !IsTransactionBlock()
 					&& changed
-					&& ((isCommit) || (!isCommit && gp_guc_need_restore))
+					&& ((!IsTransactionBlock()
+						 && ((isCommit) || (!isCommit && gp_guc_need_restore)))
+						|| (IsTransactionBlock()
+							&& ((!isCommit
+								 && (state == GUC_SET || state == GUC_SET_LOCAL))
+								|| whpg_qe_started_in_xact)))
 					&& (gconf->flags & GUC_GPDB_NEED_SYNC))
 			{
 				MemoryContext oldcontext = MemoryContextSwitchTo(TopMemoryContext);
-				gp_guc_restore_list = lappend(gp_guc_restore_list, gconf);
+
+				/*
+				 * WHPG: once per GUC.  The restore sends the QD's value at that
+				 * time, and a block or a statement can pop the same GUC many
+				 * times, e.g. a function with a SET option called once per row.
+				 */
+				gp_guc_restore_list = list_append_unique_ptr(gp_guc_restore_list, gconf);
 				MemoryContextSwitchTo(oldcontext);
 			}
 		}						/* end of stack-popping loop */

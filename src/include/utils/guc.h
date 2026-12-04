@@ -254,6 +254,7 @@ extern List    *gp_guc_list_for_no_plan;
 /* Changed GUC which need to be pass to QE from QD */
 extern List *gp_guc_restore_list;
 extern bool gp_guc_need_restore;
+extern bool whpg_qe_started_in_xact;
 
 /* GUC vars that are actually declared in guc.c, rather than elsewhere */
 extern bool log_duration;
