@@ -1,0 +1,152 @@
+-- REFRESH MATERIALIZED VIEW CONCURRENTLY on a distributed cluster.
+CREATE SCHEMA matview_gp;
+SET search_path = matview_gp, public;
+CREATE TABLE base (a int, b int) DISTRIBUTED BY (a);
+INSERT INTO base SELECT g, g * 10 FROM generate_series(1, 6) g;
+-- REFRESH CONCURRENTLY of a replicated matview.  A replicated table has no
+-- ctid or gp_segment_id to identify a row with, so the refresh finds the
+-- rows to delete and to insert by the unique index columns and the row
+-- contents.  Every kind of change must reach every segment's copy: a
+-- deleted row, a changed row, new rows, and rows with a NULL in the index
+-- column, which never match and are replaced each time.
+CREATE MATERIALIZED VIEW mv_repc AS SELECT a, b FROM base WHERE a > 2 OR a IS NULL DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX mv_repc_a_idx ON mv_repc (a);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
+SELECT a, b FROM mv_repc ORDER BY a, b;
+ a | b  
+---+----
+ 3 | 30
+ 4 | 40
+ 5 | 50
+ 6 | 60
+(4 rows)
+
+DELETE FROM base WHERE a = 3;
+UPDATE base SET b = 400 WHERE a = 4;
+INSERT INTO base VALUES (100, 1000), (NULL, 1), (NULL, 1);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
+SELECT a, b FROM mv_repc ORDER BY a, b;
+  a  |  b   
+-----+------
+   4 |  400
+   5 |   50
+   6 |   60
+ 100 | 1000
+     |    1
+     |    1
+(6 rows)
+
+SELECT gp_execution_segment() AS seg, count(*), sum(b) FROM gp_dist_random('mv_repc') GROUP BY 1 ORDER BY 1;
+ seg | count | sum  
+-----+-------+------
+   0 |     6 | 1512
+   1 |     6 | 1512
+   2 |     6 | 1512
+(3 rows)
+
+-- nothing changed: the same rows remain
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
+SELECT a, b FROM mv_repc ORDER BY a, b;
+  a  |  b   
+-----+------
+   4 |  400
+   5 |   50
+   6 |   60
+ 100 | 1000
+     |    1
+     |    1
+(6 rows)
+
+SELECT gp_execution_segment() AS seg, count(*), sum(b) FROM gp_dist_random('mv_repc') GROUP BY 1 ORDER BY 1;
+ seg | count | sum  
+-----+-------+------
+   0 |     6 | 1512
+   1 |     6 | 1512
+   2 |     6 | 1512
+(3 rows)
+
+-- two identical rows without a NULL are refused, as for any other matview,
+-- and the matview keeps its contents
+INSERT INTO base VALUES (100, 1000);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
+ERROR:  new data for materialized view "mv_repc" contains duplicate rows without any null columns
+DETAIL:  Row: (100,1000)
+SELECT a, b FROM mv_repc ORDER BY a, b;
+  a  |  b   
+-----+------
+   4 |  400
+   5 |   50
+   6 |   60
+ 100 | 1000
+     |    1
+     |    1
+(6 rows)
+
+-- back to the starting rows
+DELETE FROM base WHERE a IS NULL OR a = 100;
+UPDATE base SET b = 40 WHERE a = 4;
+INSERT INTO base VALUES (3, 30);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repc;
+SELECT a, b FROM mv_repc ORDER BY a, b;
+ a | b  
+---+----
+ 3 | 30
+ 4 | 40
+ 5 | 50
+ 6 | 60
+(4 rows)
+
+DROP MATERIALIZED VIEW mv_repc;
+-- the same for an append-optimized replicated matview with a column name
+-- that needs quoting and two unique indexes, whose columns are all compared
+CREATE MATERIALIZED VIEW mv_repq WITH (appendonly=true) AS
+  SELECT a, b AS "odd Col", a + b AS c FROM base WHERE a > 2 DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX mv_repq_a_idx ON mv_repq (a);
+CREATE UNIQUE INDEX mv_repq_c_idx ON mv_repq ("odd Col", c);
+DELETE FROM base WHERE a = 3;
+UPDATE base SET b = 400 WHERE a = 4;
+INSERT INTO base VALUES (100, 1000);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_repq;
+SELECT a, "odd Col", c FROM mv_repq ORDER BY a;
+  a  | odd Col |  c   
+-----+---------+------
+   4 |     400 |  404
+   5 |      50 |   55
+   6 |      60 |   66
+ 100 |    1000 | 1100
+(4 rows)
+
+SELECT gp_execution_segment() AS seg, count(*), sum(c) FROM gp_dist_random('mv_repq') GROUP BY 1 ORDER BY 1;
+ seg | count | sum  
+-----+-------+------
+   0 |     4 | 1625
+   1 |     4 | 1625
+   2 |     4 | 1625
+(3 rows)
+
+DROP MATERIALIZED VIEW mv_repq;
+DELETE FROM base WHERE a = 100;
+UPDATE base SET b = 40 WHERE a = 4;
+INSERT INTO base VALUES (3, 30);
+-- REFRESH CONCURRENTLY of a replicated matview analyzes the table with the
+-- new rows.  The segments must know that table is replicated, so that only
+-- one of them sends a sample: with a sample from each, the refresh failed
+-- once the matview had more rows than the sample size.
+CREATE TABLE base_big (a int, b int) DISTRIBUTED BY (a);
+INSERT INTO base_big SELECT g, g FROM generate_series(1, 400) g;
+CREATE MATERIALIZED VIEW mv_big AS SELECT a, b FROM base_big DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX mv_big_a_idx ON mv_big (a);
+INSERT INTO base_big VALUES (401, 401);
+SET default_statistics_target = 1;
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_big;
+RESET default_statistics_target;
+SELECT gp_execution_segment() AS seg, count(*), sum(b) FROM gp_dist_random('mv_big') GROUP BY 1 ORDER BY 1;
+ seg | count |  sum  
+-----+-------+-------
+   0 |   401 | 80601
+   1 |   401 | 80601
+   2 |   401 | 80601
+(3 rows)
+
+DROP MATERIALIZED VIEW mv_big;
+DROP TABLE base_big;
