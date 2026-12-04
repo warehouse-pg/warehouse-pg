@@ -78,6 +78,11 @@ static void transientrel_destroy(DestReceiver *self);
 static uint64 refresh_matview_datafill(DestReceiver *dest, Query *query,
 									   const char *queryString, RefreshClause *refreshClause);
 static char *make_temptable_name_n(char *tempname, int n);
+static void refresh_replicated_by_match_merge(Relation matviewRel,
+											  Relation tempRel,
+											  const char *matviewname,
+											  const char *tempname,
+											  const char *indexquals);
 static void refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 								   int save_sec_context);
 static void refresh_by_heap_swap(Oid matviewOid, Oid OIDNewHeap, char relpersistence);
@@ -592,12 +597,16 @@ transientrel_init(QueryDesc *queryDesc)
 	 * Create the transient table that will receive the regenerated data. Lock
 	 * it against access by any other process until commit (by which time it
 	 * will be gone).
+	 *
+	 * WHPG: give it the matview's distribution policy, as the coordinator
+	 * does.  REFRESH CONCURRENTLY analyzes the table, and a segment that
+	 * does not know the table is replicated sends a full sample of its own.
 	 */
 	OIDNewHeap = make_new_heap(matviewOid, tableSpace, matviewRel->rd_rel->relam,
 							   NULL,
 							   (Datum)0, /* newoptions */
 							   relpersistence,
-							   ExclusiveLock, createAoBlockDirectory, false);
+							   ExclusiveLock, createAoBlockDirectory, true);
 	LockRelationOid(OIDNewHeap, AccessExclusiveLock);
 
 	queryDesc->dest = CreateTransientRelDestReceiver(OIDNewHeap, matviewOid, concurrent,
@@ -774,6 +783,12 @@ make_temptable_name_n(char *tempname, int n)
  * incremental maintenance.  It also doesn't seem reasonable or safe to allow
  * SELECT FOR UPDATE or SELECT FOR SHARE on rows being updated or deleted by
  * this command.
+ *
+ * WHPG: the diff identifies an old row by its ctid and gp_segment_id.  A
+ * replicated materialized view has no such identity: each segment holds its
+ * own copy of a row, at a ctid of its own, and a replicated table does not
+ * expose system columns at all.  It gets a duplicate check of its own here,
+ * and its changes are applied by refresh_replicated_by_match_merge().
  */
 static void
 refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
@@ -792,9 +807,12 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	ListCell   *indexoidscan;
 	int16		relnatts;
 	Oid		   *opUsedForQual;
+	bool		replicated;
+	int			qualsoff;
 
 	initStringInfo(&querybuf);
 	matviewRel = table_open(matviewOid, NoLock);
+	replicated = GpPolicyIsReplicated(matviewRel->rd_cdbpolicy);
 	matviewname = quote_qualified_identifier(get_namespace_name(RelationGetNamespace(matviewRel)),
 											 RelationGetRelationName(matviewRel));
 	tempRel = table_open(tempOid, NoLock);
@@ -834,6 +852,25 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 					 "newdata.ctid AND newdata2.gp_segment_id "
 					 "OPERATOR(pg_catalog.=) newdata.gp_segment_id)",
 					 tempname, tempname, tempname);
+
+	/*
+	 * WHPG: the query above tells two copies of a row apart by ctid and
+	 * gp_segment_id.  A replicated table has no system columns to do that
+	 * with, so there we sort the rows with the operator class "*=" belongs
+	 * to and look for a row that is identical to the one before it.
+	 */
+	if (replicated)
+	{
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "SELECT s.r FROM "
+						 "(SELECT newdata.*::%s AS r, "
+						 "pg_catalog.lag(newdata.*::%s) OVER "
+						 "(ORDER BY newdata.* USING OPERATOR(pg_catalog.*<)) AS prev "
+						 "FROM %s newdata WHERE newdata.* IS NOT NULL) s "
+						 "WHERE s.r OPERATOR(pg_catalog.*=) s.prev",
+						 tempname, tempname, tempname);
+	}
 	if (SPI_execute(querybuf.data, false, 1) != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 	if (SPI_processed > 0)
@@ -865,29 +902,33 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	 * creates a similar table with the same distribution for performance
 	 * considerations.
 	 */
-	SetUserIdAndSecContext(relowner,
-						   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "CREATE TEMP TABLE %s (LIKE %s)",
-					 diffname, tempname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
-	SetUserIdAndSecContext(relowner,
-						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "ALTER TABLE %s ADD COLUMN tid pg_catalog.tid",
-					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	/* WHPG: a replicated materialized view is refreshed without one. */
+	if (!replicated)
+	{
+		SetUserIdAndSecContext(relowner,
+							   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "CREATE TEMP TABLE %s (LIKE %s)",
+						 diffname, tempname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+		SetUserIdAndSecContext(relowner,
+							   save_sec_context | SECURITY_RESTRICTED_OPERATION);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "ALTER TABLE %s ADD COLUMN tid pg_catalog.tid",
+						 diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
-	resetStringInfo(&querybuf);
-	appendStringInfo(&querybuf,
-					 "ALTER TABLE %s ADD COLUMN sid pg_catalog.int4",
-					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
-		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+		resetStringInfo(&querybuf);
+		appendStringInfo(&querybuf,
+						 "ALTER TABLE %s ADD COLUMN sid pg_catalog.int4",
+						 diffname);
+		if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+	}
 
 	/* Start building the query for populating the diff table. */
 	resetStringInfo(&querybuf);
@@ -896,6 +937,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 					 "SELECT newdata.*, mv.ctid AS tid, mv.gp_segment_id as sid "
 					 "FROM %s mv FULL JOIN %s newdata ON (",
 					 diffname, matviewname, tempname);
+	qualsoff = querybuf.len;
 
 	/*
 	 * Get the list of index OIDs for the table from the relcache, and look up
@@ -1018,6 +1060,22 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	 */
 	Assert(foundUniqueIndex);
 
+	/*
+	 * WHPG: a replicated materialized view takes the quals collected above
+	 * and is done.
+	 */
+	if (replicated)
+	{
+		refresh_replicated_by_match_merge(matviewRel, tempRel,
+										  matviewname, tempname,
+										  pstrdup(querybuf.data + qualsoff));
+
+		/* Close SPI context. */
+		if (SPI_finish() != SPI_OK_FINISH)
+			elog(ERROR, "SPI_finish failed");
+		return;
+	}
+
 	appendStringInfoString(&querybuf,
 						   " AND newdata.* OPERATOR(pg_catalog.*=) mv.*) "
 						   "WHERE newdata.* IS NULL OR mv.* IS NULL "
@@ -1083,6 +1141,83 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	/* Close SPI context. */
 	if (SPI_finish() != SPI_OK_FINISH)
 		elog(ERROR, "SPI_finish failed");
+}
+
+/*
+ * refresh_replicated_by_match_merge
+ *
+ * WHPG: the part of refresh_by_match_merge() that applies the changes, for a
+ * replicated materialized view.  The temporary table with the new data takes
+ * the distribution of the materialized view, so it is replicated as well,
+ * and every segment works on its own copy of both.  There are no system
+ * columns to identify an old row with, so no diff table is built: the old
+ * rows without an identical new row are deleted, and the new rows without an
+ * identical old row are inserted, both found with the join condition the
+ * diff uses.
+ *
+ * "indexquals" compares the columns of the unique indexes of a "newdata" and
+ * an "mv" row.  The caller has connected to SPI and holds both relations
+ * open; they are closed here, and the temporary table is dropped.
+ */
+static void
+refresh_replicated_by_match_merge(Relation matviewRel, Relation tempRel,
+								  const char *matviewname,
+								  const char *tempname,
+								  const char *indexquals)
+{
+	TupleDesc	newHeapDesc = RelationGetDescr(tempRel);
+	StringInfoData querybuf;
+	StringInfoData joinquals;
+
+	initStringInfo(&querybuf);
+	initStringInfo(&joinquals);
+
+	/* Equal on the columns of the unique indexes, and identical as a whole. */
+	appendStringInfo(&joinquals,
+					 "%s AND newdata.* OPERATOR(pg_catalog.*=) mv.*",
+					 indexquals);
+
+	OpenMatViewIncrementalMaintenance();
+
+	/* Deletes must come before inserts; do them first. */
+	appendStringInfo(&querybuf,
+					 "DELETE FROM %s mv WHERE NOT EXISTS "
+					 "(SELECT 1 FROM %s newdata WHERE %s)",
+					 matviewname, tempname, joinquals.data);
+	if (SPI_exec(querybuf.data, 0) != SPI_OK_DELETE)
+		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+	/*
+	 * Inserts go last.  The old rows that are left all have an identical new
+	 * row, so the new rows without a match are the ones to add.
+	 */
+	resetStringInfo(&querybuf);
+	appendStringInfo(&querybuf, "INSERT INTO %s SELECT", matviewname);
+	for (int i = 0; i < newHeapDesc->natts; ++i)
+	{
+		Form_pg_attribute attr = TupleDescAttr(newHeapDesc, i);
+
+		appendStringInfo(&querybuf, "%s newdata.%s",
+						 i > 0 ? "," : "",
+						 quote_identifier(NameStr(attr->attname)));
+	}
+	appendStringInfo(&querybuf,
+					 " FROM %s newdata WHERE NOT EXISTS "
+					 "(SELECT 1 FROM %s mv WHERE %s)",
+					 tempname, matviewname, joinquals.data);
+	if (SPI_exec(querybuf.data, 0) != SPI_OK_INSERT)
+		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
+
+	/* We're done maintaining the materialized view. */
+	CloseMatViewIncrementalMaintenance();
+	table_close(tempRel, NoLock);
+	table_close(matviewRel, NoLock);
+
+	/* Clean up the temp table. */
+	resetStringInfo(&querybuf);
+	appendStringInfo(&querybuf, "DROP TABLE %s", tempname);
+	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 }
 
 /*
