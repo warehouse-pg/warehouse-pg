@@ -389,8 +389,91 @@ SELECT to_regclass('ctas_ea_plain');
  
 (1 row)
 
+-- The CTAS state of the EXPLAIN runs stays out of the cached plan, so a
+-- plain EXECUTE still returns all the rows.
+EXECUTE ctas_ea_q;
+ a | b  
+---+----
+ 1 | r1
+ 5 | r5
+ 6 | r6
+ 2 | r2
+ 3 | r3
+ 4 | r4
+(6 rows)
+
+-- DISTRIBUTED BY is honored as in CREATE TABLE AS EXECUTE.
+-- start_ignore
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_dist AS EXECUTE ctas_ea_q DISTRIBUTED BY (b);
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Redistribute Motion 3:3  (slice1; segments: 3) (actual rows=4 loops=1)
+   Hash Key: b
+   ->  Seq Scan on ctas_ea_src (actual rows=3 loops=1)
+ Optimizer: Postgres-based planner
+(4 rows)
+
+-- end_ignore
+SELECT policytype, distkey FROM gp_distribution_policy
+WHERE localoid = 'ctas_ea_dist'::regclass;
+ policytype | distkey 
+------------+---------
+ p          | 2
+(1 row)
+
+SELECT count(*) FROM ctas_ea_dist;
+ count 
+-------
+     6
+(1 row)
+
+-- A prepared statement that is not a single SELECT is rejected, with or
+-- without ANALYZE, and nothing is run or created.  The rule turns the
+-- INSERT into two statements.
+CREATE TABLE ctas_ea_ruled(a int) DISTRIBUTED BY (a);
+CREATE TABLE ctas_ea_log(a int) DISTRIBUTED BY (a);
+CREATE RULE ctas_ea_rule AS ON INSERT TO ctas_ea_ruled
+  DO ALSO INSERT INTO ctas_ea_log VALUES (new.a);
+PREPARE ctas_ea_ins AS INSERT INTO ctas_ea_src VALUES (7, 'r7') RETURNING *;
+PREPARE ctas_ea_rins AS INSERT INTO ctas_ea_ruled VALUES (1);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_ins;
+ERROR:  prepared statement is not a SELECT
+EXPLAIN (COSTS OFF) CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_ins;
+ERROR:  prepared statement is not a SELECT
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_rins;
+ERROR:  prepared statement is not a SELECT
+SELECT count(*) FROM ctas_ea_src;
+ count 
+-------
+     6
+(1 row)
+
+SELECT count(*) FROM ctas_ea_ruled;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM ctas_ea_log;
+ count 
+-------
+     0
+(1 row)
+
+SELECT to_regclass('ctas_ea_bad');
+ to_regclass 
+-------------
+ 
+(1 row)
+
 DEALLOCATE ctas_ea_q;
-DROP TABLE ctas_ea_src, ctas_ea_t, ctas_ea_nodata;
+DEALLOCATE ctas_ea_ins;
+DEALLOCATE ctas_ea_rins;
+DROP TABLE ctas_ea_src, ctas_ea_t, ctas_ea_nodata, ctas_ea_dist,
+  ctas_ea_ruled, ctas_ea_log;
 -- CREATE TABLE IF NOT EXISTS ... AS takes the same DISTRIBUTED clauses as
 -- plain CTAS, and an existing name is skipped without touching its policy.
 CREATE TABLE IF NOT EXISTS ctas_ine_hash AS SELECT 1 AS a, 2 AS b DISTRIBUTED BY (b);
