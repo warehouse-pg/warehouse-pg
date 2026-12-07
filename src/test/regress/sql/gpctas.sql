@@ -237,8 +237,40 @@ SELECT * FROM ctas_ea_t ORDER BY a;
 SELECT count(*) FROM ctas_ea_nodata;
 -- Plain EXPLAIN does not create the table.
 SELECT to_regclass('ctas_ea_plain');
+-- The CTAS state of the EXPLAIN runs stays out of the cached plan, so a
+-- plain EXECUTE still returns all the rows.
+EXECUTE ctas_ea_q;
+-- DISTRIBUTED BY is honored as in CREATE TABLE AS EXECUTE.
+-- start_ignore
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_dist AS EXECUTE ctas_ea_q DISTRIBUTED BY (b);
+-- end_ignore
+SELECT policytype, distkey FROM gp_distribution_policy
+WHERE localoid = 'ctas_ea_dist'::regclass;
+SELECT count(*) FROM ctas_ea_dist;
+-- A prepared statement that is not a single SELECT is rejected, with or
+-- without ANALYZE, and nothing is run or created.  The rule turns the
+-- INSERT into two statements.
+CREATE TABLE ctas_ea_ruled(a int) DISTRIBUTED BY (a);
+CREATE TABLE ctas_ea_log(a int) DISTRIBUTED BY (a);
+CREATE RULE ctas_ea_rule AS ON INSERT TO ctas_ea_ruled
+  DO ALSO INSERT INTO ctas_ea_log VALUES (new.a);
+PREPARE ctas_ea_ins AS INSERT INTO ctas_ea_src VALUES (7, 'r7') RETURNING *;
+PREPARE ctas_ea_rins AS INSERT INTO ctas_ea_ruled VALUES (1);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_ins;
+EXPLAIN (COSTS OFF) CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_ins;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+  CREATE TABLE ctas_ea_bad AS EXECUTE ctas_ea_rins;
+SELECT count(*) FROM ctas_ea_src;
+SELECT count(*) FROM ctas_ea_ruled;
+SELECT count(*) FROM ctas_ea_log;
+SELECT to_regclass('ctas_ea_bad');
 DEALLOCATE ctas_ea_q;
-DROP TABLE ctas_ea_src, ctas_ea_t, ctas_ea_nodata;
+DEALLOCATE ctas_ea_ins;
+DEALLOCATE ctas_ea_rins;
+DROP TABLE ctas_ea_src, ctas_ea_t, ctas_ea_nodata, ctas_ea_dist,
+  ctas_ea_ruled, ctas_ea_log;
 
 -- CREATE TABLE IF NOT EXISTS ... AS takes the same DISTRIBUTED clauses as
 -- plain CTAS, and an existing name is skipped without touching its policy.
