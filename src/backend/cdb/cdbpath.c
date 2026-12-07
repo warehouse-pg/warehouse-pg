@@ -2478,6 +2478,21 @@ create_motion_path_for_insert(PlannerInfo *root, GpPolicy *policy,
 			}
 
 		}
+
+		/*
+		 * WHPG: the rows may have been broadcast already.  CREATE TABLE AS
+		 * tells the planner the final locus, and it adds the Broadcast
+		 * Motion above a partitioned path by itself.  Another one on top of
+		 * that would be a Motion directly on a Motion.
+		 *
+		 * No INSERT is known to get here with a Replicated path, but
+		 * returning it would be right there too: every segment has all the
+		 * rows already.
+		 */
+		if (CdbPathLocus_IsReplicated(subpath->locus) &&
+			subpath->locus.numsegments == policy->numsegments)
+			return subpath;
+
 		subpath = cdbpath_create_broadcast_motion_path(root, subpath, policy->numsegments);
 	}
 	else
