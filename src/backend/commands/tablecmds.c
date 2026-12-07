@@ -529,7 +529,6 @@ static void ATExternalPartitionCheck(AlterTableType subtype, Relation rel, bool 
 
 static char *alterTableCmdString(AlterTableType subtype);
 
-static void change_dropped_col_datatypes(Relation rel);
 
 static void CheckDropRelStorage(RangeVar *rel, ObjectType removeType);
 
@@ -15199,62 +15198,6 @@ reloptions_list(Oid relid)
 }
 
 /*
- * Update the pg_attribute entries of dropped columns in given relation,
- * as if they were of type int4.
- *
- * This is used by ALTER TABLE SET DISTRIBUTED BY, which swaps the
- * relation file with a newly constructed temp table. The temp table is
- * constructed with int4 columns standing in for the dropped columns,
- * and this function is used to update the original table's definition
- * to match that.
- */
-static void
-change_dropped_col_datatypes(Relation rel)
-{
-	Relation	catalogRelation;
-	SysScanDesc scan;
-	ScanKeyData key;
-	HeapTuple	tuple;
-
-	/*
-	 * Loop through all dropped columns.
-	 */
-	catalogRelation = heap_open(AttributeRelationId, RowExclusiveLock);
-	ScanKeyInit(&key,
-				Anum_pg_attribute_attrelid,
-				BTEqualStrategyNumber, F_OIDEQ,
-				ObjectIdGetDatum(RelationGetRelid(rel)));
-	scan = systable_beginscan(catalogRelation, AttributeRelidNumIndexId,
-							  true, NULL, 1, &key);
-	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
-	{
-		Form_pg_attribute att = (Form_pg_attribute) GETSTRUCT(tuple);
-		HeapTuple copyTuple;
-
-		if (att->attisdropped)
-		{
-			Assert(att->attnum > 0 && att->attnum <= RelationGetNumberOfAttributes(rel));
-
-			copyTuple = heap_copytuple(tuple);
-			att = (Form_pg_attribute) GETSTRUCT(copyTuple);
-
-			att->attlen = sizeof(int32);
-			att->attndims = 0;
-			att->atttypmod = -1;
-			att->attbyval = true;
-			att->attstorage = 'p';
-			att->attalign = 'i';
-
-			simple_heap_update(catalogRelation, &tuple->t_self, copyTuple);
-			CatalogUpdateIndexes(catalogRelation, copyTuple);
-		}
-	}
-	systable_endscan(scan);
-
-	heap_close(catalogRelation, RowExclusiveLock);
-}
-
-/*
  * Build:
  *
  * CREATE TABLE pg_temp_<NNNN> AS SELECT * FROM rel
@@ -15459,8 +15402,9 @@ make_temp_table_name(Relation rel, BackendId id)
 }
 
 /*
- * If the table has dropped columns, we must create the table and
- * drop the columns before we can dispatch the select statement.
+ * If the table has dropped columns, we must create the table, with a
+ * stand-in column for each of them, before we can dispatch the select
+ * statement.
  * Return true if we do it, false if we do not. If we return false,
  * there are no dropped columns and we can do a SELECT INTO later.
  * If we need to do it, but fail, issue an error. (See make_type.)
@@ -15557,17 +15501,34 @@ prebuild_temp_table(Relation rel, RangeVar *tmpname, DistributedBy *distro, List
 			if (att->attisdropped)
 			{
 				/*
-				 * Use dummy int4 columns to stand in for dropped columns.
-				 * We cannot easily reconstruct the original layout, because
-				 * we don't know what the original datatype was, and it might
-				 * not even exist anymore. This means that the temp table is
-				 * not binary-compatible with the old table. We will fix that
-				 * by updating the catalogs of the original table, to match
-				 * the temp table we build here, before swapping the relation
-				 * files.
+				 * Use a dummy int4 column to stand in for a dropped column.
+				 * Its original datatype is not known any more, and might
+				 * not even exist.
+				 *
+				 * The files written for the temp table become the files of
+				 * 'rel', whose pg_attribute entries stay as they are: values
+				 * of its row type that were formed before the column was
+				 * dropped are deformed with the length and alignment
+				 * recorded there, so those must not change.  The stand-in
+				 * only ever holds NULLs.  A heap tuple stores nothing for a
+				 * NULL attribute, and a column-oriented append-optimized
+				 * table writes blocks without any datum for a column that is
+				 * all NULL, so for those the files are valid for 'rel'
+				 * whatever the stand-in's layout is.  A row-oriented
+				 * append-optimized table stores memtuples, whose layout
+				 * depends on the length and alignment of every attribute,
+				 * NULL or not; there the stand-in takes the dropped column's
+				 * physical layout.
 				 */
 				tname = makeTypeNameFromOid(INT4OID, -1);
 				cd->colname = pstrdup(NameStr(att->attname));
+				if (RelationIsAoRows(rel))
+				{
+					cd->droppedStandin = true;
+					cd->droppedAttlen = att->attlen;
+					cd->droppedAttbyval = att->attbyval;
+					cd->droppedAttalign = att->attalign;
+				}
 			}
 			else
 			{
@@ -15979,12 +15940,6 @@ ATExecExpandTableCTAS(AlterTableCmd *rootCmd, Relation rel, AlterTableCmd *cmd)
 					  rel->rd_rel->relowner, true, AccessExclusiveLock);
 	CommandCounterIncrement(); /* see the effects of the command */
 
-	/*
-	 * Update pg_attribute for dropped columns. The temp table we built
-	 * uses int4 to stand in for any dropped columns, so we need to update
-	 * the original table's definition to match the new contents.
-	 */
-	change_dropped_col_datatypes(rel);
 
 	/*
 	 * Step (f) - swap relfilenodes and MORE !!!
@@ -16578,12 +16533,6 @@ ATExecSetDistributedBy(Relation rel, Node *node, AlterTableCmd *cmd)
 					  rel->rd_rel->relowner, true, AccessExclusiveLock);
 	CommandCounterIncrement(); /* see the effects of the command */
 
-	/*
-	 * Update pg_attribute for dropped columns. The temp table we built
-	 * uses int4 to stand in for any dropped columns, so we need to update
-	 * the original table's definition to match the new contents.
-	 */
-	change_dropped_col_datatypes(rel);
 
 	/*
 	 * Step (f) - swap relfilenodes and MORE !!!

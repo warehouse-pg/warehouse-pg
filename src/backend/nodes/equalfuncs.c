@@ -2483,6 +2483,11 @@ _equalColumnDef(const ColumnDef *a, const ColumnDef *b)
 	COMPARE_NODE_FIELD(fdwoptions);
 	COMPARE_LOCATION_FIELD(location);
 
+	COMPARE_SCALAR_FIELD(droppedStandin);
+	COMPARE_SCALAR_FIELD(droppedAttlen);
+	COMPARE_SCALAR_FIELD(droppedAttbyval);
+	COMPARE_SCALAR_FIELD(droppedAttalign);
+
 	return true;
 }
 
