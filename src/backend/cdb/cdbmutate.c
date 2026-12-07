@@ -310,21 +310,17 @@ ctid_is_key_value(Node *node, bool one_value)
 }
 
 /*
- * May an equality with input collation inputcollid count as fixing a key of
- * collation colcoll?  Under a nondeterministic collation (for example
- * case-insensitive) equal values can be stored as different strings.
- *
- * A partition key passes its own collation as colcoll: partition bounds are
- * compared under it, so values equal under it fall into one partition.  A
- * distribution key passes InvalidOid, so that only a deterministic collation
- * counts: cdbhash() hashes every value with the default collation, not the
- * column's, so values equal under a nondeterministic collation, even the
- * column's own, can hash to different segments.
+ * May an equality with input collation inputcollid count as fixing a
+ * distribution key?  Only under a deterministic collation: cdbhash() hashes
+ * every value with the default collation, not the column's, so values equal
+ * under a nondeterministic collation (for example case-insensitive), even the
+ * column's own, can be stored as different strings and hash to different
+ * segments.
  */
 static bool
-ctid_collation_ok(Oid inputcollid, Oid colcoll)
+ctid_collation_ok(Oid inputcollid)
 {
-	return !OidIsValid(inputcollid) || inputcollid == colcoll ||
+	return !OidIsValid(inputcollid) ||
 		get_collation_isdeterministic(inputcollid);
 }
 
@@ -335,8 +331,7 @@ ctid_collation_ok(Oid inputcollid, Oid colcoll)
  *   an OR whose every arm is one of these for the same column
  */
 static bool
-ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfamily,
-					  Oid colcoll)
+ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfamily)
 {
 	if (is_opclause(clause))
 	{
@@ -345,7 +340,7 @@ ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfam
 
 		if (list_length(op->args) != 2 ||
 			get_op_opfamily_strategy(op->opno, opfamily) != HTEqualStrategyNumber ||
-			!ctid_collation_ok(op->inputcollid, colcoll))
+			!ctid_collation_ok(op->inputcollid))
 			return false;
 		if (ctid_is_rel_column(linitial(op->args), rel, attno))
 			other = lsecond(op->args);
@@ -363,7 +358,7 @@ ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfam
 		return saop->useOr &&
 			list_length(saop->args) == 2 &&
 			get_op_opfamily_strategy(saop->opno, opfamily) == HTEqualStrategyNumber &&
-			ctid_collation_ok(saop->inputcollid, colcoll) &&
+			ctid_collation_ok(saop->inputcollid) &&
 			ctid_is_rel_column(linitial(saop->args), rel, attno) &&
 			ctid_is_key_value(lsecond(saop->args), false);
 	}
@@ -374,8 +369,7 @@ ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfam
 
 		foreach(lc, ((BoolExpr *) clause)->args)
 		{
-			if (!ctid_clause_fixes_key((Node *) lfirst(lc), rel, attno, opfamily,
-									   colcoll))
+			if (!ctid_clause_fixes_key((Node *) lfirst(lc), rel, attno, opfamily))
 				return false;
 		}
 		return true;
@@ -388,9 +382,8 @@ ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfam
  * Does the range table entry stand for a table together with its partitions
  * or inheritance children?  Each member has its own ctids, so one segment can
  * hold several rows with the same ctid, and a distribution key value does not
- * name one row.  (In the parse tree inh is set for every table not named with
- * ONLY; the planner clears it for tables without children.  A partitioned
- * table's partitions are its children in pg_inherits.)
+ * name one row.  (A partitioned table's partitions are its children in
+ * pg_inherits.)
  */
 static bool
 ctid_rte_has_members(RangeTblEntry *rte)
@@ -450,8 +443,7 @@ ctid_rel_located_by_key(PlannerInfo *root, RelOptInfo *rel)
 		{
 			RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
 
-			/* InvalidOid: a deterministic collation only, see ctid_collation_ok() */
-			if (ctid_clause_fixes_key((Node *) rinfo->clause, rel, attno, opfamily, InvalidOid))
+			if (ctid_clause_fixes_key((Node *) rinfo->clause, rel, attno, opfamily))
 			{
 				found = true;
 				break;
