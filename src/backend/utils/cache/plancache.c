@@ -779,13 +779,13 @@ RevalidateCachedQuery(CachedPlanSource *plansource, IntoClause *intoClause)
 	 * GPDB: mark the prepared SELECT as the source of a CTAS, and apply the
 	 * DISTRIBUTED clause, on the returned transient tree only.  The cached
 	 * query_list must stay unmarked for a plain EXECUTE.
+	 *
+	 * Only a single SELECT can be the source of a CTAS; ExecuteQuery()
+	 * rejects anything else, including a rule-expanded multi-query list.
 	 */
-	if (intoClause)
+	if (intoClause && list_length(tlist) == 1)
 	{
-		Query	   *query;
-
-		Assert(list_length(tlist) == 1);
-		query = (Query *) linitial(tlist);
+		Query	   *query = (Query *) linitial(tlist);
 
 		if (query->commandType == CMD_SELECT)
 		{

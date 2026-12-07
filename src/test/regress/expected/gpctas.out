@@ -384,6 +384,16 @@ PREPARE ctas_ex_ins AS INSERT INTO ctas_ex_hash VALUES (100, 'x') RETURNING a, b
 CREATE TABLE ctas_ex_bad AS EXECUTE ctas_ex_ins;
 ERROR:  prepared statement is not a SELECT
 DEALLOCATE ctas_ex_ins;
+-- Same, when a DO ALSO rule expands the prepared statement into two queries.
+CREATE TABLE ctas_ex_rlog(a int) DISTRIBUTED BY (a);
+CREATE RULE ctas_ex_rr AS ON INSERT TO ctas_ex_hash DO ALSO
+  INSERT INTO ctas_ex_rlog VALUES (new.a);
+PREPARE ctas_ex_ins2 AS INSERT INTO ctas_ex_hash VALUES (101, 'y') RETURNING a, b;
+CREATE TABLE ctas_ex_bad2 AS EXECUTE ctas_ex_ins2;
+ERROR:  prepared statement is not a SELECT
+DEALLOCATE ctas_ex_ins2;
+DROP RULE ctas_ex_rr ON ctas_ex_hash;
+DROP TABLE ctas_ex_rlog;
 DEALLOCATE ctas_ex_q;
 DROP TABLE ctas_ex_hash, ctas_ex_rand, ctas_ex_repl, ctas_ex_nodata, ctas_ex_cols,
   ctas_ex_hash_off, ctas_ex_rand_off, ctas_ex_repl_off;
