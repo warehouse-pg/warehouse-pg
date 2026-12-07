@@ -164,7 +164,9 @@ IsCorrelatedOpExpr(OpExpr *opexp, Expr **innerExpr)
  *	returns true if correlated equality condition
  *	*innerExpr - points to the inner expr i.e. bar(innervar) in the condition
  *	*eqOp and *sortOp - equality and < operators, to implement the condition as a mergejoin.
- *  The *eqOp and *sortOp should be determined according to innervar's type.
+ *  The *eqOp and *sortOp are looked up in the operator's family by innervar's
+ *  type, or, when the family has no members for that type, by the type the
+ *  operator is declared on.  Returns false when neither finds both.
  */
 static bool
 IsCorrelatedEqualityOpExpr(OpExpr *opexp, Expr **innerExpr, Oid *eqOp, Oid *sortOp, bool *hashable)
@@ -207,14 +209,30 @@ IsCorrelatedEqualityOpExpr(OpExpr *opexp, Expr **innerExpr, Oid *eqOp, Oid *sort
 	 * Look up the correct equility/sort operators from the chosen opfamily.
 	 */
 	*eqOp = get_opfamily_member(opfamily, innerExprType, innerExprType, BTEqualStrategyNumber);
-	if (!OidIsValid(*eqOp))	/* should not happen */
-		elog(ERROR, "could not find member %d(%u,%u) of opfamily %u",
-			 BTEqualStrategyNumber, innerExprType, innerExprType, opfamily);
-
 	*sortOp = get_opfamily_member(opfamily, innerExprType, innerExprType, BTLessStrategyNumber);
-	if (!OidIsValid(*sortOp))	/* should not happen */
-		elog(ERROR, "could not find member %d(%u,%u) of opfamily %u",
-			 BTLessStrategyNumber, innerExprType, innerExprType, opfamily);
+
+	/*
+	 * WHPG: the families of enum, array and range types register their
+	 * members on the polymorphic type (anyenum = anyenum), and the family of
+	 * composite types on record, never on the concrete type of the column.
+	 * Look them up with the operator's declared operand type then.
+	 */
+	if (!OidIsValid(*eqOp) || !OidIsValid(*sortOp))
+	{
+		Oid			lefttype;
+		Oid			righttype;
+
+		op_input_types(opexp->opno, &lefttype, &righttype);
+		if (lefttype == righttype)
+		{
+			*eqOp = get_opfamily_member(opfamily, lefttype, lefttype, BTEqualStrategyNumber);
+			*sortOp = get_opfamily_member(opfamily, lefttype, lefttype, BTLessStrategyNumber);
+		}
+	}
+
+	/* Without both operators, leave the subquery as a subplan */
+	if (!OidIsValid(*eqOp) || !OidIsValid(*sortOp))
+		return false;
 
 	*hashable = op_hashjoinable(*eqOp, innerExprType);
 

@@ -78,6 +78,41 @@ INSERT INTO subselect2_bar VALUES (1,1);
 
 SELECT *, (SELECT x FROM subselect2_baz EXCEPT SELECT c FROM subselect2_bar WHERE d = a) FROM subselect2_foo;
 
-
-
-
+-- A correlated scalar subquery whose correlation is an
+-- equality on an enum, array, range or composite column is converted to a
+-- join, like one on an int column.  The operators of those types' families
+-- are registered on the polymorphic type (anyenum = anyenum) or on record,
+-- not on the column's type.
+CREATE TYPE subselect2_en AS ENUM ('alpha', 'bravo', 'charlie', 'delta');
+CREATE TYPE subselect2_co AS (x int, y int);
+CREATE TABLE subselect2_outer (id int, nn int, ke subselect2_en, ka int[], kr int4range, kc subselect2_co) DISTRIBUTED BY (id);
+INSERT INTO subselect2_outer
+  SELECT i, i, (ARRAY['alpha', 'bravo', 'charlie', 'delta'])[1 + i % 4]::subselect2_en,
+         ARRAY[i % 4], int4range(i % 4, i % 4 + 1), ROW(i % 4, 0)::subselect2_co
+  FROM generate_series(1, 100) i;
+CREATE TABLE subselect2_inner (h int, ke subselect2_en, ka int[], kr int4range, kc subselect2_co) DISTRIBUTED BY (h);
+INSERT INTO subselect2_inner
+  SELECT i, (ARRAY['alpha', 'bravo', 'charlie', 'delta'])[1 + i % 4]::subselect2_en,
+         ARRAY[i % 4], int4range(i % 4, i % 4 + 1), ROW(i % 4, 0)::subselect2_co
+  FROM generate_series(1, 20) i;
+ANALYZE subselect2_outer;
+ANALYZE subselect2_inner;
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ke = t.ke);
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ka = t.ka);
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kr = t.kr);
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kc = t.kc);
+-- the planner's plans have a join and no SubPlan
+SET optimizer = off;
+EXPLAIN (costs off) SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ke = t.ke);
+EXPLAIN (costs off) SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kc = t.kc);
+RESET optimizer;
+DROP TABLE subselect2_outer;
+DROP TABLE subselect2_inner;
+DROP TYPE subselect2_en;
+DROP TYPE subselect2_co;
