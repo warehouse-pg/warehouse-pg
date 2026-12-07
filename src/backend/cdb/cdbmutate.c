@@ -563,13 +563,15 @@ cdbmutate_warn_ctid_without_segid(struct PlannerInfo *root, struct RelOptInfo *r
  * without this hand-off the two optimizers disagree and the GPORCA one
  * silently changes rows the statement never named.
  *
- * It returns true when an UPDATE or DELETE reads any relation's ctid,
- * anywhere except the top-level target list and RETURNING list (those are
- * not row lookups, and the planner check ignores them too).  Whether the
- * ctid is paired with that relation's gp_segment_id, or with its
- * distribution key fixed to values, is deliberately NOT decided here: the planner decides it, after constant folding, qualifier
- * canonicalization, subquery pull-up, unused-output removal and join
- * removal, none of which can be predicted from the parse tree.  Earlier
+ * It returns true when an UPDATE or DELETE, the statement itself or one in
+ * its WITH clause, reads any relation's ctid, anywhere except the target list
+ * and RETURNING list of that UPDATE or DELETE (those are not row lookups, and
+ * the planner check ignores them too).  Whether the ctid is paired with that
+ * relation's gp_segment_id, or with its distribution key fixed to values, is
+ * deliberately NOT decided here: the planner decides it, after constant
+ * folding, qualifier canonicalization, subquery pull-up, unused-output
+ * removal and join removal, none of which can be predicted from the parse
+ * tree.  Earlier
  * versions of this function tried, and each rule leaked a different family
  * of statements that the planner rejects and GPORCA ran.
  *
@@ -626,7 +628,28 @@ cdbmutate_dml_reads_ctid(Query *query)
 
 	if (query->commandType != CMD_UPDATE &&
 		query->commandType != CMD_DELETE)
+	{
+		ListCell   *lc;
+
+		/*
+		 * An UPDATE or DELETE can also sit in a WITH clause of a statement
+		 * that writes nothing itself (the only place Greenplum allows one,
+		 * and a data-modifying WITH must be at the top level).  Check each
+		 * such statement as if it stood alone, so that a ctid it reads is
+		 * left to the planner whatever GPORCA learns to plan around it.
+		 */
+		if (!query->hasModifyingCTE)
+			return false;
+		foreach(lc, query->cteList)
+		{
+			CommonTableExpr *cte = lfirst_node(CommonTableExpr, lc);
+
+			if (IsA(cte->ctequery, Query) &&
+				cdbmutate_dml_reads_ctid((Query *) cte->ctequery))
+				return true;
+		}
 		return false;
+	}
 
 	cxt.query_depth = 1;
 

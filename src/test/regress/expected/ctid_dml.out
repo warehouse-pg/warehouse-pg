@@ -411,10 +411,9 @@ ERROR:  DELETE uses system-defined column "tt.ctid" without the necessary compan
 HINT:  To uniquely identify a row within a distributed table, use the "gp_segment_id" column together with the "ctid" column.
 DROP TABLE tt;
 -- An UPDATE or DELETE by ctid in a data-modifying CTE under a top-level
--- SELECT.  The planner rejects it.  GPORCA does not plan RETURNING and hands
--- the statement over too; the check that leaves ctid statements to the
--- planner looks only at a top-level UPDATE or DELETE, so these cases are what
--- would show it if GPORCA planned such statements.
+-- SELECT.  The planner rejects it.  GPORCA leaves it to the planner as well:
+-- the check looks at an UPDATE or DELETE in the WITH clause too (and GPORCA
+-- does not plan RETURNING either).
 WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM dc;
 ERROR:  DELETE uses system-defined column "t.ctid" without the necessary companion column "t.gp_segment_id" (cdbmutate.c:550)
 HINT:  To uniquely identify a row within a distributed table, use the "gp_segment_id" column together with the "ctid" column.

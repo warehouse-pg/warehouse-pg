@@ -229,10 +229,9 @@ CREATE TEMP TABLE tt AS SELECT * FROM t DISTRIBUTED BY (id);
 DELETE FROM tt WHERE ctid = '(0,1)';
 DROP TABLE tt;
 -- An UPDATE or DELETE by ctid in a data-modifying CTE under a top-level
--- SELECT.  The planner rejects it.  GPORCA does not plan RETURNING and hands
--- the statement over too; the check that leaves ctid statements to the
--- planner looks only at a top-level UPDATE or DELETE, so these cases are what
--- would show it if GPORCA planned such statements.
+-- SELECT.  The planner rejects it.  GPORCA leaves it to the planner as well:
+-- the check looks at an UPDATE or DELETE in the WITH clause too (and GPORCA
+-- does not plan RETURNING either).
 WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM dc;
 WITH uc AS (UPDATE t SET note = 'y' WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM uc;
 -- A condition that does not pin the row: ctid IS NOT NULL in an OR, and
