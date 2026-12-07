@@ -1195,10 +1195,32 @@ DistributedLog_redo(XLogReaderState *record)
 		 * segment on its own (DistributedLog_Truncate).  In particular the
 		 * horizon's own page, which DistributedLog_InitOldestXmin chose
 		 * among the pages present at startup, always stays readable.
+		 *
+		 * The horizon must not lag the oldest xid still present anywhere on
+		 * this segment, though (oldestXid, which this mirror has from the
+		 * checkpoints it replays).  No row holds an xid older than that, so
+		 * no reader can need its mapping; DistributedLog_InitOldestXmin
+		 * starts from it for the same reason.  Without this floor a mirror
+		 * that serves no queries would never move its horizon and would keep
+		 * every segment the primary removes, until its horizon fell so far
+		 * behind that the page comparisons wrapped around.  Readers re-read
+		 * the horizon under this lock before they read a page, and only ever
+		 * advance it, so raising it here is safe.
 		 */
 		if (TransactionIdIsValid(oldestXmin))
 		{
-			int			horizonPage = TransactionIdToPage(oldestXmin);
+			int			horizonPage;
+			TransactionId floorXid = ShmemVariableCache->oldestXid;
+
+			if (TransactionIdIsNormal(floorXid) &&
+				TransactionIdPrecedes(oldestXmin, floorXid))
+			{
+				oldestXmin = floorXid;
+				pg_atomic_write_u32((pg_atomic_uint32 *)&DistributedLogShared->oldestXmin,
+									oldestXmin);
+			}
+
+			horizonPage = TransactionIdToPage(oldestXmin);
 
 			if (DistributedLog_PagePrecedes(horizonPage, page))
 				cutoffPage = horizonPage;
