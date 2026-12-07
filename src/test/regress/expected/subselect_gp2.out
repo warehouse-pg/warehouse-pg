@@ -111,3 +111,104 @@ SELECT *, (SELECT x FROM subselect2_baz EXCEPT SELECT c FROM subselect2_bar WHER
  1 | 2 |  
 (2 rows)
 
+-- A correlated scalar subquery whose correlation is an
+-- equality on an enum, array, range or composite column is converted to a
+-- join, like one on an int column.  The operators of those types' families
+-- are registered on the polymorphic type (anyenum = anyenum) or on record,
+-- not on the column's type.
+CREATE TYPE subselect2_en AS ENUM ('alpha', 'bravo', 'charlie', 'delta');
+CREATE TYPE subselect2_co AS (x int, y int);
+CREATE TABLE subselect2_outer (id int, nn int, ke subselect2_en, ka int[], kr int4range, kc subselect2_co) DISTRIBUTED BY (id);
+INSERT INTO subselect2_outer
+  SELECT i, i, (ARRAY['alpha', 'bravo', 'charlie', 'delta'])[1 + i % 4]::subselect2_en,
+         ARRAY[i % 4], int4range(i % 4, i % 4 + 1), ROW(i % 4, 0)::subselect2_co
+  FROM generate_series(1, 100) i;
+CREATE TABLE subselect2_inner (h int, ke subselect2_en, ka int[], kr int4range, kc subselect2_co) DISTRIBUTED BY (h);
+INSERT INTO subselect2_inner
+  SELECT i, (ARRAY['alpha', 'bravo', 'charlie', 'delta'])[1 + i % 4]::subselect2_en,
+         ARRAY[i % 4], int4range(i % 4, i % 4 + 1), ROW(i % 4, 0)::subselect2_co
+  FROM generate_series(1, 20) i;
+ANALYZE subselect2_outer;
+ANALYZE subselect2_inner;
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ke = t.ke);
+ count 
+-------
+    95
+(1 row)
+
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ka = t.ka);
+ count 
+-------
+    95
+(1 row)
+
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kr = t.kr);
+ count 
+-------
+    95
+(1 row)
+
+SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kc = t.kc);
+ count 
+-------
+    95
+(1 row)
+
+-- the planner's plans have a join and no SubPlan
+SET optimizer = off;
+EXPLAIN (costs off) SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.ke = t.ke);
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Left Join
+                     Hash Cond: (t.ke = d.ke)
+                     Filter: (t.nn > COALESCE((count(*)), '0'::bigint))
+                     ->  Seq Scan on subselect2_outer t
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                 ->  HashAggregate
+                                       Group Key: d.ke
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: d.ke
+                                             ->  Seq Scan on subselect2_inner d
+ Optimizer: Postgres-based planner
+(15 rows)
+
+EXPLAIN (costs off) SELECT count(*) FROM subselect2_outer t
+  WHERE t.nn > (SELECT count(*) FROM subselect2_inner d WHERE d.kc = t.kc);
+                                      QUERY PLAN                                      
+--------------------------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Merge Left Join
+               Merge Cond: (t.kc = d.kc)
+               Filter: (t.nn > COALESCE((count(*)), '0'::bigint))
+               ->  Sort
+                     Sort Key: t.kc
+                     ->  Seq Scan on subselect2_outer t
+               ->  Materialize
+                     ->  Broadcast Motion 1:3  (slice2; segments: 1)
+                           ->  Finalize GroupAggregate
+                                 Group Key: d.kc
+                                 ->  Gather Motion 3:1  (slice3; segments: 3)
+                                       Merge Key: d.kc
+                                       ->  Partial GroupAggregate
+                                             Group Key: d.kc
+                                             ->  Sort
+                                                   Sort Key: d.kc
+                                                   ->  Seq Scan on subselect2_inner d
+ Optimizer: Postgres-based planner
+(20 rows)
+
+RESET optimizer;
+DROP TABLE subselect2_outer;
+DROP TABLE subselect2_inner;
+DROP TYPE subselect2_en;
+DROP TYPE subselect2_co;
