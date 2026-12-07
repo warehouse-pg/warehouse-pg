@@ -3517,6 +3517,11 @@ _copyColumnDef(const ColumnDef *from)
 	COPY_NODE_FIELD(encoding);
 	COPY_LOCATION_FIELD(location);
 
+	COPY_SCALAR_FIELD(droppedStandin);
+	COPY_SCALAR_FIELD(droppedAttlen);
+	COPY_SCALAR_FIELD(droppedAttbyval);
+	COPY_SCALAR_FIELD(droppedAttalign);
+
 	return newnode;
 }
 

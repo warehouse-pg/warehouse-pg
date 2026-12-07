@@ -1084,6 +1084,17 @@ BuildDescForRelation(List *schema)
 		if (entry->storage)
 			att->attstorage = entry->storage;
 
+		/*
+		 * WHPG: a stand-in for a dropped column takes that column's physical
+		 * layout, see prebuild_temp_table().
+		 */
+		if (entry->droppedStandin)
+		{
+			att->attlen = (int16) entry->droppedAttlen;
+			att->attbyval = entry->droppedAttbyval;
+			att->attalign = entry->droppedAttalign;
+		}
+
 		/* Fill in additional stuff not handled by TupleDescInitEntry */
 		att->attnotnull = entry->is_not_null;
 		has_not_null |= entry->is_not_null;
