@@ -633,7 +633,9 @@ cdbllize_adjust_top_path(PlannerInfo *root, Path *best_path,
 		if (targetPolicy->ptype == POLICYTYPE_ENTRY)
 			elog(ERROR, "materialized view with entry distribution policy not supported");
 
-		if (GpPolicyIsReplicated(targetPolicy))
+		if (GpPolicyIsReplicated(targetPolicy) &&
+			!contain_volatile_functions((Node *) query->targetList) &&
+			!contain_volatile_functions((Node *) query->havingQual))
 		{
 			CdbPathLocus broadcastLocus;
 
@@ -641,6 +643,12 @@ cdbllize_adjust_top_path(PlannerInfo *root, Path *best_path,
 			 * WHPG: ask for Replicated, as CREATE TABLE AS does.  The final
 			 * locus is already Replicated for a replicated target, and
 			 * there is no Motion from Replicated to SegmentGeneral.
+			 *
+			 * With a volatile function in the target list or HAVING we go
+			 * to create_motion_path_for_insert() below instead, again as
+			 * CREATE TABLE AS does: a General or SegmentGeneral path would
+			 * otherwise run on every segment without a Motion, and each
+			 * segment would compute rows of its own.
 			 */
 			CdbPathLocus_MakeReplicated(&broadcastLocus,
 										targetPolicy->numsegments);

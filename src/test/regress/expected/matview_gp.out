@@ -192,3 +192,82 @@ SELECT count(*) = :nsegs * count(DISTINCT (b, r)) AS same_on_all_segments FROM g
 
 DROP TABLE ctas_vol_dist;
 DROP MATERIALIZED VIEW mv_vol_dist;
+-- REFRESH of a replicated matview whose query has a volatile function and
+-- could run on every segment (a replicated table, or no table at all).
+-- The query must run once and its result be broadcast, as for CREATE:
+-- otherwise every segment's copy gets rows of its own.
+CREATE TABLE base_rep (a int) DISTRIBUTED REPLICATED;
+INSERT INTO base_rep SELECT generate_series(1, 10);
+CREATE SEQUENCE mv_vol_s;
+CREATE MATERIALIZED VIEW mv_vol_tl AS SELECT a, random() AS r FROM base_rep DISTRIBUTED REPLICATED;
+CREATE MATERIALIZED VIEW mv_vol_gen AS SELECT g AS a, random() AS r FROM generate_series(1, 10) g DISTRIBUTED REPLICATED;
+CREATE MATERIALIZED VIEW mv_vol_seq AS SELECT a, nextval('mv_vol_s') AS r FROM base_rep DISTRIBUTED REPLICATED;
+CREATE MATERIALIZED VIEW mv_vol_sort AS SELECT a, a AS r FROM base_rep ORDER BY random() LIMIT 3 DISTRIBUTED REPLICATED;
+CREATE MATERIALIZED VIEW mv_vol_having AS SELECT a, count(*) AS r FROM base_rep GROUP BY a HAVING random() < 0.5 DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX ON mv_vol_tl (a);
+CREATE UNIQUE INDEX ON mv_vol_gen (a);
+CREATE UNIQUE INDEX ON mv_vol_seq (a);
+CREATE UNIQUE INDEX ON mv_vol_sort (a);
+CREATE UNIQUE INDEX ON mv_vol_having (a);
+CREATE VIEW mv_vol_check AS
+SELECT 'tl' AS mv, count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM gp_dist_random('mv_vol_tl')
+UNION ALL
+SELECT 'gen', count(*) = :nsegs * count(DISTINCT (a, r)) FROM gp_dist_random('mv_vol_gen')
+UNION ALL
+SELECT 'seq', count(*) = :nsegs * count(DISTINCT (a, r)) FROM gp_dist_random('mv_vol_seq')
+UNION ALL
+SELECT 'sort', count(*) = :nsegs * count(DISTINCT (a, r)) FROM gp_dist_random('mv_vol_sort')
+UNION ALL
+SELECT 'having', count(*) = :nsegs * count(DISTINCT (a, r)) FROM gp_dist_random('mv_vol_having');
+REFRESH MATERIALIZED VIEW mv_vol_tl;
+REFRESH MATERIALIZED VIEW mv_vol_gen;
+REFRESH MATERIALIZED VIEW mv_vol_seq;
+REFRESH MATERIALIZED VIEW mv_vol_sort;
+REFRESH MATERIALIZED VIEW mv_vol_having;
+SELECT * FROM mv_vol_check ORDER BY mv;
+   mv   | same_on_all_segments 
+--------+----------------------
+ gen    | t
+ having | t
+ seq    | t
+ sort   | t
+ tl     | t
+(5 rows)
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_tl;
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_gen;
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_seq;
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_sort;
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_having;
+SELECT * FROM mv_vol_check ORDER BY mv;
+   mv   | same_on_all_segments 
+--------+----------------------
+ gen    | t
+ having | t
+ seq    | t
+ sort   | t
+ tl     | t
+(5 rows)
+
+DROP VIEW mv_vol_check;
+DROP MATERIALIZED VIEW mv_vol_tl, mv_vol_gen, mv_vol_seq, mv_vol_sort, mv_vol_having;
+DROP SEQUENCE mv_vol_s;
+DROP TABLE base_rep;
+-- the same with a distributed table, where the rows are broadcast anyway
+CREATE MATERIALIZED VIEW mv_vol_dist AS SELECT a, random() AS r FROM base DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX ON mv_vol_dist (a);
+REFRESH MATERIALIZED VIEW mv_vol_dist;
+SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM gp_dist_random('mv_vol_dist');
+ same_on_all_segments 
+----------------------
+ t
+(1 row)
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_dist;
+SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM gp_dist_random('mv_vol_dist');
+ same_on_all_segments 
+----------------------
+ t
+(1 row)
+
+DROP MATERIALIZED VIEW mv_vol_dist;
