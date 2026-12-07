@@ -574,6 +574,21 @@ DETAIL:  Falling back to Postgres-based planner because GPORCA does not support 
 ERROR:  DELETE uses system-defined column "tt.ctid" without the necessary companion column "tt.gp_segment_id" (cdbmutate.c:550)
 HINT:  To uniquely identify a row within a distributed table, use the "gp_segment_id" column together with the "ctid" column.
 DROP TABLE tt;
+-- An UPDATE or DELETE by ctid in a data-modifying CTE under a top-level
+-- SELECT.  The planner rejects it.  GPORCA does not plan RETURNING and hands
+-- the statement over too; the check that leaves ctid statements to the
+-- planner looks only at a top-level UPDATE or DELETE, so these cases are what
+-- would show it if GPORCA planned such statements.
+WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM dc;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RETURNING clause
+ERROR:  DELETE uses system-defined column "t.ctid" without the necessary companion column "t.gp_segment_id" (cdbmutate.c:550)
+HINT:  To uniquely identify a row within a distributed table, use the "gp_segment_id" column together with the "ctid" column.
+WITH uc AS (UPDATE t SET note = 'y' WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM uc;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RETURNING clause
+ERROR:  UPDATE uses system-defined column "t.ctid" without the necessary companion column "t.gp_segment_id" (cdbmutate.c:550)
+HINT:  To uniquely identify a row within a distributed table, use the "gp_segment_id" column together with the "ctid" column.
 -- A condition that does not pin the row: ctid IS NOT NULL in an OR, and
 -- another table's ctid matched through a third table.
 DELETE FROM t WHERE ctid IS NOT NULL OR ctid = '(0,1)';
@@ -1514,6 +1529,23 @@ SELECT count(*) AS left_rows, sum(CASE WHEN id = 8 THEN 1 ELSE 0 END) AS id_8 FR
  left_rows | id_8 
 -----------+------
         19 |    0
+(1 row)
+
+ROLLBACK;
+-- The same data-modifying CTE with gp_segment_id: allowed, one row.
+BEGIN;
+WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' AND gp_segment_id = 0 RETURNING id) SELECT count(*) AS deleted FROM dc;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RETURNING clause
+ deleted 
+---------
+       1
+(1 row)
+
+SELECT count(*) AS left_rows FROM t;
+ left_rows 
+-----------
+        19
 (1 row)
 
 ROLLBACK;

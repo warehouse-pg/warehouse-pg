@@ -228,6 +228,13 @@ DO $$ BEGIN EXECUTE format('DELETE FROM ctid_dml.t WHERE ctid = %L', '(0,1)'); E
 CREATE TEMP TABLE tt AS SELECT * FROM t DISTRIBUTED BY (id);
 DELETE FROM tt WHERE ctid = '(0,1)';
 DROP TABLE tt;
+-- An UPDATE or DELETE by ctid in a data-modifying CTE under a top-level
+-- SELECT.  The planner rejects it.  GPORCA does not plan RETURNING and hands
+-- the statement over too; the check that leaves ctid statements to the
+-- planner looks only at a top-level UPDATE or DELETE, so these cases are what
+-- would show it if GPORCA planned such statements.
+WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM dc;
+WITH uc AS (UPDATE t SET note = 'y' WHERE ctid = '(0,1)' RETURNING id) SELECT count(*) FROM uc;
 -- A condition that does not pin the row: ctid IS NOT NULL in an OR, and
 -- another table's ctid matched through a third table.
 DELETE FROM t WHERE ctid IS NOT NULL OR ctid = '(0,1)';
@@ -619,6 +626,11 @@ BEGIN;
 DELETE FROM t WHERE gp_segment_id = (SELECT gp_segment_id FROM t WHERE id = 8)
                 AND ctid = (SELECT ctid FROM t WHERE id = 8);
 SELECT count(*) AS left_rows, sum(CASE WHEN id = 8 THEN 1 ELSE 0 END) AS id_8 FROM t;
+ROLLBACK;
+-- The same data-modifying CTE with gp_segment_id: allowed, one row.
+BEGIN;
+WITH dc AS (DELETE FROM t WHERE ctid = '(0,1)' AND gp_segment_id = 0 RETURNING id) SELECT count(*) AS deleted FROM dc;
+SELECT count(*) AS left_rows FROM t;
 ROLLBACK;
 -- CUR: WHERE CURRENT OF does not read ctid.
 BEGIN;
