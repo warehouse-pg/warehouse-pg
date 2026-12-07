@@ -35,8 +35,10 @@
 1: select count(*) from hs_dlog_nr;
 1: insert into hs_dlog_nr values (31), (32), (34);
 
--- the mirror keeps no segment file older than the one oldestXid is in
-!\retcode port=$(psql -d postgres -Atc "select port from gp_segment_configuration where content = 0 and role = 'p'"); oldest=$(PGOPTIONS='-c gp_role=utility' psql -p $port -d postgres -Atc 'select min(datfrozenxid::text::bigint) from pg_database'); floorseg=$(printf '%04X' $(( oldest / 131072 ))); mdir=$(psql -d postgres -Atc "select datadir from gp_segment_configuration where content = 0 and role = 'm'"); first=$(ls "$mdir/pg_distributedlog" | sort | head -1); echo "first=$first floor=$floorseg"; test -n "$first" && [ "$(printf '%s\n%s\n' "$first" "$floorseg" | sort | head -1)" = "$floorseg" ];
+-- oldestXid has moved into the segment file before the current one (were it
+-- still behind, the check below would pass without the floor as well), and
+-- that file is the oldest one the mirror keeps
+!\retcode port=$(psql -d postgres -Atc "select port from gp_segment_configuration where content = 0 and role = 'p'"); oldest=$(PGOPTIONS='-c gp_role=utility' psql -p $port -d postgres -Atc 'select min(datfrozenxid::text::bigint) from pg_database'); cur=$(PGOPTIONS='-c gp_role=utility' psql -p $port -d postgres -Atc 'select txid_current() % 4294967296'); floorseg=$(printf '%04X' $(( oldest / 131072 ))); prevseg=$(printf '%04X' $(( cur / 131072 - 1 ))); mdir=$(psql -d postgres -Atc "select datadir from gp_segment_configuration where content = 0 and role = 'm'"); first=$(ls "$mdir/pg_distributedlog" | sort | head -1); echo "first=$first floor=$floorseg prev=$prevseg"; [ "$floorseg" = "$prevseg" ] && [ "$first" = "$floorseg" ];
 
 -- a standby reader still answers correctly
 -1S: select count(*) from hs_dlog_nr;

@@ -1205,7 +1205,9 @@ DistributedLog_redo(XLogReaderState *record)
 		 * every segment the primary removes, until its horizon fell so far
 		 * behind that the page comparisons wrapped around.  Readers re-read
 		 * the horizon under this lock before they read a page, and only ever
-		 * advance it, so raising it here is safe.
+		 * advance it, so raising it here is safe.  The raised horizon's page
+		 * stays readable too: nothing at or above the old horizon's page has
+		 * been removed, and the cut below never passes the horizon's page.
 		 */
 		if (TransactionIdIsValid(oldestXmin))
 		{
