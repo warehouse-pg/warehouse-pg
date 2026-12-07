@@ -7,8 +7,9 @@
 -- unless an equality on its whole distribution key confines it to one
 -- segment; otherwise the statement runs as written.  GPORCA
 -- leaves every UPDATE or DELETE that reads a ctid to the planner, so both
--- optimizers give the same answer.  With optimizer_trace_fallback on, the
--- GPORCA output shows each hand-off.
+-- optimizers give the same answer wherever the ctid is visible in the
+-- statement.  With optimizer_trace_fallback on, the GPORCA output shows each
+-- hand-off.
 --
 -- The case names (U1, P1, K1, ...) are the same as in the review of this
 -- change, so a reader can match each statement to its expected behaviour.
@@ -248,7 +249,7 @@ HINT:  To uniquely identify a row within a distributed table, use the "gp_segmen
 -- A non-strict operator, which constant folding can turn into true.
 CREATE FUNCTION ctid_dml_any(int, bigint) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT true';
 CREATE OPERATOR >>> (LEFTARG = int, RIGHTARG = bigint, FUNCTION = ctid_dml_any);
--- Skip-level, not proven, left to the planner, which cannot plan skip-level
+-- Skip-level, left to the planner, which cannot plan skip-level
 -- correlations: no gp_segment_id at all (Y11); a segment condition in an OR
 -- that is always true; in the output list of a sibling sub-select; in a
 -- scalar sub-select inside CASE or a non-strict operator, which constant
@@ -493,7 +494,7 @@ RESET plan_cache_mode;
 -- column, where fixing the parent's key does not fix the segment.  An OR
 -- whose gp_segment_id condition is absorbed only after an inner OR is
 -- simplified.  An OR arm that is always true through a constant larger than
--- GPORCA's constant folding (fold_constants()) handles.
+-- 100 kB, which fold_constants() leaves unfolded.
 CREATE FUNCTION ctid_dml_true(int, bigint) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT true';
 CREATE OPERATOR >>> (LEFTARG = int, RIGHTARG = bigint, FUNCTION = ctid_dml_true);
 DELETE FROM t WHERE ctid = '(0,1)' AND gp_segment_id >>> 0::bigint;
@@ -671,9 +672,8 @@ SELECT count(*) AS left_rows, sum(CASE WHEN id = 7 THEN 1 ELSE 0 END) AS id_7 FR
 
 ROLLBACK;
 BEGIN;
--- A parameter in an OR arm, generic plan: GPORCA does not count the
--- gp_segment_id condition (the parameter can make the OR true) and hands the
--- statement over; the planner runs it.
+-- A parameter in an OR arm, generic plan: the OR keeps its condition on
+-- gp_segment_id, so the planner runs it.
 SET LOCAL plan_cache_mode = force_generic_plan;
 PREPARE del_or(bool) AS DELETE FROM t WHERE ctid = '(0,1)' AND (gp_segment_id = 0 OR $1);
 EXECUTE del_or(false);
@@ -686,9 +686,8 @@ SELECT count(*) AS left_rows, sum(CASE WHEN id = 2 THEN 1 ELSE 0 END) AS id_2 FR
 
 ROLLBACK;
 BEGIN;
--- A sub-select under a non-strict operator: GPORCA does not count its
--- gp_segment_id condition (such an operator can be true when the sub-select
--- returns nothing) and hands the statement over; the planner runs it.
+-- A sub-select under a non-strict operator with a condition on
+-- gp_segment_id inside: the planner runs it.
 CREATE FUNCTION ctid_dml_more(int, bigint) RETURNS bool LANGUAGE plpgsql IMMUTABLE AS 'BEGIN RETURN $2 > $1; END';
 CREATE OPERATOR >>> (LEFTARG = int, RIGHTARG = bigint, FUNCTION = ctid_dml_more);
 DELETE FROM t WHERE ctid = '(0,1)' AND 0 >>> (SELECT count(*) FROM s WHERE s.sid = t.gp_segment_id);
@@ -824,10 +823,11 @@ SELECT count(*) AS left_rows FROM t;
 
 ROLLBACK;
 -- A ctid referenced two subquery levels down.  The Postgres planner cannot
--- plan such a skip-level correlation at all; GPORCA plans it when the
--- statement itself proves the row's segment, with a condition on
--- gp_segment_id in an AND around the ctid (Y12, its UPDATE form, the
--- condition one level up, IS NOT NULL).
+-- plan such a skip-level correlation at all, and GPORCA leaves it every
+-- UPDATE or DELETE that reads a ctid, so these fail under both optimizers,
+-- even with a condition on gp_segment_id in an AND around the ctid (Y12, its
+-- UPDATE form, the condition one level up, IS NOT NULL).  Referencing the
+-- ctid one level down is the way to write them.
 BEGIN;
 DELETE FROM t WHERE id IN (SELECT id FROM d WHERE EXISTS (SELECT 1 FROM s WHERE s.tid = t.ctid AND s.sid = t.gp_segment_id));
 ERROR:  correlated subquery with skip-level correlations is not supported
@@ -929,12 +929,10 @@ ROLLBACK;
 -- row per listed partition), tableoid fixed, a distribution key that
 -- includes the partition key, both levels of two, hash partitions, two
 -- levels with a different sub-key per partition when every key is fixed.
--- GPORCA plans the single-level range and list cases.  The planner's own
--- check counts only gp_segment_id and the distribution key of a table
--- without members, so with optimizer=off they are rejected, as before this
--- change.  GPORCA leaves inheritance parents, multi-level and hash
--- partitioned tables and explicit collations to the planner, so those are
--- rejected under both optimizers.
+-- The planner's check counts only gp_segment_id and the distribution key of
+-- a table without members, so these are rejected under both optimizers;
+-- naming the leaf partition, or adding gp_segment_id, is the way to write
+-- them.
 BEGIN;
 DELETE FROM pt WHERE ctid = '(0,1)' AND id = 5 AND k = 1;
 NOTICE:  SELECT uses system-defined column "pt.ctid" without the necessary companion column "pt.gp_segment_id"
@@ -1016,9 +1014,9 @@ HINT:  To uniquely identify a row within a distributed table, use the "gp_segmen
 SELECT count(*) AS hz FROM hz;
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 ROLLBACK;
--- A key condition inside a sub-select kept as a SubPlan fixes the segment:
--- GPORCA plans it; the planner's check does not see the key inside the
--- SubPlan and rejects it, as before this change.
+-- A key condition inside a sub-select kept as a SubPlan: the planner's check
+-- does not see the key inside the SubPlan and rejects it, under both
+-- optimizers.
 BEGIN;
 DELETE FROM t WHERE 0 < (SELECT count(*) FROM s WHERE s.tid = t.ctid AND t.id = 7);
 ERROR:  DELETE uses system-defined column "t.ctid" without the necessary companion column "t.gp_segment_id" (cdbmutate.c:550)
@@ -1027,8 +1025,8 @@ SELECT count(*) AS left_rows, sum(CASE WHEN id = 7 THEN 1 ELSE 0 END) AS id_7 FR
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 ROLLBACK;
 -- An OR whose arms share the gp_segment_id condition: the planner reduces it
--- to that condition, and GPORCA plans it.  Also when an inner OR has to be
--- simplified first.
+-- to that condition and runs it.  Also when an inner OR has to be simplified
+-- first.
 BEGIN;
 DELETE FROM t WHERE ctid = '(0,1)' AND ((gp_segment_id = 0 AND v = 1) OR gp_segment_id = 0);
 SELECT count(*) AS left_rows FROM t;
@@ -1057,8 +1055,8 @@ SELECT count(*) AS left_rows FROM t;
 (1 row)
 
 ROLLBACK;
--- A ctid reached through a select list is not proven, so GPORCA leaves the
--- statement to the planner, which plans this one.
+-- A ctid reached through a select list: GPORCA leaves the statement to the
+-- planner, which plans this one.
 BEGIN;
 DELETE FROM t WHERE id IN (SELECT (SELECT max(sid) FROM s WHERE s.tid = t.ctid AND s.sid = t.gp_segment_id) FROM d);
 SELECT count(*) AS left_rows FROM t;
