@@ -26,6 +26,7 @@
 #include "cdb/cdbvars.h"
 #include "commands/variable.h"
 #include "miscadmin.h"
+#include "postmaster/bgworker.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/syscache.h"
@@ -486,6 +487,14 @@ show_log_timezone(void)
 bool
 check_transaction_read_only(bool *newval, void **extra, GucSource source)
 {
+	/* WHPG: a utility-mode background worker stays read-only */
+	if (*newval == false && AmUtilityModeBackgroundWorker())
+	{
+		GUC_check_errcode(ERRCODE_FEATURE_NOT_SUPPORTED);
+		GUC_check_errmsg("cannot set transaction read-write mode in a utility-mode background worker");
+		return false;
+	}
+
 	if (*newval == false && XactReadOnly && IsTransactionState() && !InitializingParallelWorker)
 	{
 		/* Can't go to r/w mode inside a r/o transaction */

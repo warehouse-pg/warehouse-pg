@@ -68,14 +68,12 @@
 /* add additional bgworker classes here */
 
 /*
- * WHPG: the worker runs in utility mode on whichever node of the cluster
- * starts it, the coordinator included.  It works on the state of that node
- * alone: it never dispatches and never writes a distributed table.  Such a
- * worker may connect to a database on a segment, where a worker without the
- * flag is refused, and on a postmaster started in utility mode, where
- * ordinary connections are refused.  InitProcess() reads the flag, so it
- * must be set at registration time.
+ * WHPG: the worker runs in utility mode on any node, the coordinator included.
+ * It sees local state only (no distributed snapshot), never dispatches and is
+ * read-only. InitProcess() reads the flag, so set it at registration time.
  *
+ * Such a worker may connect to a database on a segment or on a utility-mode
+ * postmaster. An older server ignores the flag, so check Gp_role in the worker.
  * Kept away from the low-order bits, which upstream extends.
  */
 #define BGWORKER_WHPG_UTILITY_MODE				0x1000

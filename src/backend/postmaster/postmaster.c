@@ -6278,6 +6278,18 @@ check_segment_connection(BackgroundWorker *worker, bool database_bound)
 }
 
 /*
+ * WHPG: a utility-mode worker is read-only.  Writes would stay on this node
+ * whatever the distribution of the table, so the worker cannot make them.
+ */
+static void
+make_utility_worker_read_only(void)
+{
+	if (AmUtilityModeBackgroundWorker())
+		SetConfigOption("default_transaction_read_only", "on",
+						PGC_INTERNAL, PGC_S_OVERRIDE);
+}
+
+/*
  * Connect background worker to a database.
  */
 void
@@ -6294,6 +6306,8 @@ BackgroundWorkerInitializeConnection(const char *dbname, const char *username, u
 	check_segment_connection(worker, dbname != NULL);
 
 	InitPostgres(dbname, InvalidOid, username, InvalidOid, NULL, (flags & BGWORKER_BYPASS_ALLOWCONN) != 0);
+
+	make_utility_worker_read_only();
 
 	/* it had better not gotten out of "init" mode yet */
 	if (!IsInitProcessingMode())
@@ -6319,6 +6333,8 @@ BackgroundWorkerInitializeConnectionByOid(Oid dboid, Oid useroid, uint32 flags)
 	check_segment_connection(worker, OidIsValid(dboid));
 
 	InitPostgres(NULL, dboid, NULL, useroid, NULL, (flags & BGWORKER_BYPASS_ALLOWCONN) != 0);
+
+	make_utility_worker_read_only();
 
 	/* it had better not gotten out of "init" mode yet */
 	if (!IsInitProcessingMode())
