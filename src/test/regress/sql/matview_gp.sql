@@ -83,3 +83,18 @@ SELECT gp_execution_segment() AS seg, count(*), sum(b) FROM gp_dist_random('mv_b
 DROP MATERIALIZED VIEW mv_big;
 DROP TABLE base_big;
 
+-- CREATE of a replicated table or matview whose query has a volatile
+-- function and reads a distributed table: the planner broadcasts the rows by
+-- itself, and one Broadcast Motion is enough.  CREATE asked for a second one
+-- on top and failed with "cannot create a Motion directly on top of another
+-- Motion".  With the same rows on all segments, there are as many distinct
+-- rows as rows in one copy.
+SELECT count(*) AS nsegs FROM gp_segment_configuration WHERE content >= 0 AND role = 'p' \gset
+CREATE MATERIALIZED VIEW mv_vol_dist AS SELECT a, random() AS r FROM base DISTRIBUTED REPLICATED;
+CREATE UNIQUE INDEX ON mv_vol_dist (a);
+SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM gp_dist_random('mv_vol_dist');
+CREATE TABLE ctas_vol_dist AS SELECT b, count(*) AS c, random() AS r FROM base GROUP BY b DISTRIBUTED REPLICATED;
+SELECT count(*) = :nsegs * count(DISTINCT (b, r)) AS same_on_all_segments FROM gp_dist_random('ctas_vol_dist');
+DROP TABLE ctas_vol_dist;
+DROP MATERIALIZED VIEW mv_vol_dist;
+
