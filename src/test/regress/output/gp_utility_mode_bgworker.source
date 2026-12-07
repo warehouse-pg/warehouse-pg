@@ -1,0 +1,36 @@
+--
+-- Background workers registered with BGWORKER_WHPG_UTILITY_MODE.
+--
+-- regress_utility_worker_probe(flagged) starts a dynamic worker that connects
+-- to the regression database and reports its gp_role and what happens when it
+-- reads, writes or tries to go read-write.  A worker refused a connection
+-- reports nothing.
+--
+CREATE FUNCTION regress_utility_worker_probe(bool)
+   RETURNS text
+   AS '@libdir@/regress@DLSUFFIX@'
+   LANGUAGE C STRICT;
+
+-- A flagged worker on the coordinator runs in utility mode and is read-only.
+SELECT regress_utility_worker_probe(true) ~ '^gp_role=utility; read: ok; write: cannot execute CREATE SCHEMA in a read-only transaction; read-write: cannot set transaction read-write mode in a utility-mode background worker; default off: ok; write again: cannot execute CREATE SCHEMA in a read-only transaction; $' AS coordinator_flagged;
+ coordinator_flagged 
+---------------------
+ t
+(1 row)
+
+-- The same from the writer QE of every segment.
+SELECT DISTINCT regress_utility_worker_probe(true) ~ '^gp_role=utility; read: ok; write: cannot execute CREATE SCHEMA in a read-only transaction; read-write: cannot set transaction read-write mode in a utility-mode background worker; default off: ok; write again: cannot execute CREATE SCHEMA in a read-only transaction; $' AS segments_flagged
+FROM gp_dist_random('gp_id');
+ segments_flagged 
+------------------
+ t
+(1 row)
+
+-- Without the flag a worker is refused on a segment.
+SELECT DISTINCT regress_utility_worker_probe(false) = 'no report' AS segments_unflagged
+FROM gp_dist_random('gp_id');
+ segments_unflagged 
+--------------------
+ t
+(1 row)
+
