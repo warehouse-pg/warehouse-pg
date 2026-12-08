@@ -1,0 +1,67 @@
+-- The external-table privilege check applies in utility mode as it does in a
+-- normal session: a role that is not a superuser cannot give an external
+-- table a "file" location, and needs the matching CREATEEXTTABLE attribute
+-- for http and gpfdist locations.  gp_role is a setting the client chooses,
+-- so it must not decide whether the check runs.
+--
+-- A utility connection as an arbitrary role needs a pg_hba.conf entry, so
+-- the utility sessions below connect as the test superuser and SET ROLE to
+-- the unprivileged role; the check looks at the current role.
+
+CREATE ROLE exttab_um_role CREATEEXTTABLE(protocol='http', type='readable');
+CREATE ROLE
+CREATE ROLE exttab_um_norole;
+CREATE ROLE
+GRANT USAGE ON FOREIGN SERVER gp_exttable_server TO exttab_um_role;
+GRANT
+
+-- an http external table owned by the role that may create one
+1: SET ROLE exttab_um_role;
+SET
+1: CREATE EXTERNAL WEB TABLE exttab_um_t (a text) LOCATION ('http://host.invalid/f') FORMAT 'text';
+CREATE EXTERNAL TABLE
+1: RESET ROLE;
+RESET
+1q: ... <quitting>
+
+-- its location cannot be changed to a file URI, and stays as it was
+-1U: SET ROLE exttab_um_role;
+SET
+-1U: ALTER FOREIGN TABLE exttab_um_t OPTIONS (SET location_uris 'file:///tmp/exttab_um_target');
+ERROR:  must be superuser to create an external table with a file protocol
+-1U: SELECT opt FROM pg_foreign_table f JOIN pg_class c ON c.oid = f.ftrelid, unnest(f.ftoptions) opt WHERE c.relname = 'exttab_um_t' AND opt LIKE 'location_uris=%';
+ opt                                 
+-------------------------------------
+ location_uris=http://host.invalid/f 
+(1 row)
+
+-- a file location is refused for a new table, through CREATE EXTERNAL TABLE
+-- and through CREATE FOREIGN TABLE
+-1U: CREATE EXTERNAL TABLE exttab_um_file (a text) LOCATION ('file:///tmp/exttab_um_target') FORMAT 'text';
+ERROR:  must be superuser to create an external table with a file protocol
+-1U: CREATE FOREIGN TABLE exttab_um_ffile (a text) SERVER gp_exttable_server OPTIONS (location_uris 'file:///tmp/exttab_um_target', format 'text');
+ERROR:  must be superuser to create an external table with a file protocol
+
+-- an http location is refused for a role without the attribute
+-1U: SET ROLE exttab_um_norole;
+SET
+-1U: CREATE EXTERNAL WEB TABLE exttab_um_http2 (a text) LOCATION ('http://host.invalid/f') FORMAT 'text';
+ERROR:  permission denied: no privilege to create an http external table
+-1U: RESET ROLE;
+RESET
+
+-- a superuser may still use a file location
+-1U: CREATE EXTERNAL TABLE exttab_um_su (a text) LOCATION ('file:///tmp/exttab_um_target') FORMAT 'text';
+CREATE EXTERNAL TABLE
+-1U: DROP EXTERNAL TABLE exttab_um_su;
+DROP FOREIGN TABLE
+-1Uq: ... <quitting>
+
+DROP EXTERNAL TABLE exttab_um_t;
+DROP FOREIGN TABLE
+REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM exttab_um_role;
+REVOKE
+DROP ROLE exttab_um_role;
+DROP ROLE
+DROP ROLE exttab_um_norole;
+DROP ROLE
