@@ -10,8 +10,8 @@ returns text as $$
     if command in ('stop', 'restart'):
         cmd = cmd + '-w -m immediate %s' % command
     elif command == 'start':
-        opts = '-p %d -i ' % (port)
-        cmd = cmd + '-o "%s" start' % opts
+        opts = '-p %d -i -c gp_role=execute ' % (port)
+        cmd = cmd + '-W -o "%s" start' % opts
     elif command == 'reload':
         cmd = cmd + 'reload'
     else:
@@ -117,11 +117,17 @@ $$;
 -- This is when the old WAL segments created by the switch operation will be removed.
 checkpoint;
 
--- start_ignore
-\! gprecoverseg -av
--- end_ignore
--- check the view, we expect to see error, since the WAL files required
--- by mirror are removed on the corresponding primary
+-- Incremental recovery must fail with a clear error, instead of starting a
+-- mirror that can never catch up and reporting it as recovered.
+select wal_status from gp_dist_random('pg_replication_slots')
+ where gp_execution_segment() = 0 and slot_name = 'internal_wal_replication_slot';
+\! gprecoverseg -a 2>&1 | grep -o 'can no longer be used (wal_status is lost); recover dbid [0-9]* with gprecoverseg --differential or gprecoverseg -F' | sed 's/dbid [0-9]*/dbid N/' | sort -u
+select count(*) from gp_segment_configuration where content = 0 and role = 'm' and status = 'd';
+
+-- start the mirror by hand: we expect the primary to see an error, since the
+-- WAL files required by the mirror are removed on it
+select pg_ctl((select datadir from gp_segment_configuration c where c.role='m' and c.content=0), 'start',
+              (select port from gp_segment_configuration c where c.role='m' and c.content=0)) is not null as started;
 select wait_for_replication_error('walread', 0, 500);
 select sync_error from gp_stat_replication where gp_segment_id = 0;
 
@@ -152,6 +158,38 @@ select count(*) = 2 as mirror_up from gp_segment_configuration
 -- make sure leave the test only after mirror is in sync to avoid
 -- affecting other tests. Thumb rule: leave cluster in same state as
 -- test started.
+select wait_for_mirror_sync(0::smallint);
+select role, preferred_role, content, mode, status from gp_segment_configuration;
+
+-- The same without a fault, which is how a cluster gets there:
+-- max_slot_wal_keep_size is exceeded while the mirror is down.
+-- wal_keep_size is 64MB here, one segment.
+-- start_ignore
+\! gpconfig -c max_slot_wal_keep_size -v 64MB --skipvalidation
+\! gpstop -u
+-- end_ignore
+select pg_ctl((select datadir from gp_segment_configuration c where c.role='m' and c.content=0), 'stop', NULL);
+select wait_for_mirror_down(0::smallint, 30);
+do $$
+    begin
+        create table t_dummy_switch2(i int) distributed by (i);
+        for i in 1 .. 3 loop
+            perform pg_switch_wal() from gp_dist_random('gp_id') where gp_segment_id=0;
+            insert into t_dummy_switch2 select generate_series(1,10);
+        end loop;
+        drop table t_dummy_switch2;
+    end
+$$;
+checkpoint;
+select wal_status from gp_dist_random('pg_replication_slots')
+ where gp_execution_segment() = 0 and slot_name = 'internal_wal_replication_slot';
+\! gprecoverseg -a 2>&1 | grep -o 'can no longer be used (wal_status is lost); recover dbid [0-9]* with gprecoverseg --differential or gprecoverseg -F' | sed 's/dbid [0-9]*/dbid N/' | sort -u
+select count(*) from gp_segment_configuration where content = 0 and role = 'm' and status = 'd';
+-- start_ignore
+\! gpconfig -r max_slot_wal_keep_size --skipvalidation
+\! gpstop -u
+\! gprecoverseg -aF
+-- end_ignore
 select wait_for_mirror_sync(0::smallint);
 select role, preferred_role, content, mode, status from gp_segment_configuration;
 -- start_ignore

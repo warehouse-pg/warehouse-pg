@@ -72,10 +72,35 @@ class IncrementalRecovery(Command):
         self.logger = logger
         self.error_type = RecoveryErrorType.DEFAULT_ERROR
 
+    def fail_before_rewind(self, reason):
+        """
+            gprecoverseg shows the last line of the progress file while the recovery runs, and reports the last
+            error in it when the recovery fails. Leave the reason there for it.
+        """
+        try:
+            with open(self.recovery_info.progress_file, 'w') as f:
+                f.write("gpsegrecovery: error: " + reason + "\n")
+        except OSError:
+            pass
+        raise Exception(reason)
+
     @set_recovery_cmd_results
     def run(self):
         self.logger.info("Running pg_rewind with progress output temporarily in %s" % self.recovery_info.progress_file)
         self.error_type = RecoveryErrorType.REWIND_ERROR
+        """
+            The mirror streams from the primary's replication slot. Once the WAL the slot reserved is gone, the
+            mirror can never catch up: it would start, be reported as recovered, and stay down. Differential and
+            full recovery make a new slot.
+        """
+        replication_slot = PgReplicationSlot(self.recovery_info.source_hostname, self.recovery_info.source_port,
+                                             'internal_wal_replication_slot')
+        if replication_slot.wal_is_lost():
+            self.fail_before_rewind(
+                "replication slot internal_wal_replication_slot on primary {}:{} can no longer be used "
+                "(wal_status is lost); recover dbid {} with gprecoverseg --differential or gprecoverseg -F".format(
+                    self.recovery_info.source_hostname, self.recovery_info.source_port,
+                    self.recovery_info.target_segment_dbid))
         cmd = PgRewind('rewind dbid: {}'.format(self.recovery_info.target_segment_dbid),
                        self.recovery_info.target_datadir, self.recovery_info.source_hostname,
                        self.recovery_info.source_port, self.recovery_info.progress_file)
