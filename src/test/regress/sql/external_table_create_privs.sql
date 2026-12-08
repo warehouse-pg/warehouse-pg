@@ -773,3 +773,40 @@ DROP EXTERNAL TABLE extsec_web1;
 RESET SESSION AUTHORIZATION;
 REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM extsec_u1;
 DROP ROLE extsec_u1;
+--
+-- Every user, superusers included, must use one protocol for all URIs: the
+-- executor assigns URIs to segments by the rules of the first URI's protocol.
+--
+CREATE ROLE extsec_u2 CREATEEXTTABLE(protocol='http', type='readable')
+                      CREATEEXTTABLE(protocol='gpfdist', type='readable');
+GRANT USAGE ON FOREIGN SERVER gp_exttable_server TO extsec_u2;
+SET SESSION AUTHORIZATION extsec_u2;
+-- authorized for both protocols, but they may not be mixed
+CREATE FOREIGN TABLE extsec_ft3 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'http://host.invalid:8000/f|gpfdist://host.invalid:8000/g'); -- fail
+RESET SESSION AUTHORIZATION;
+REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM extsec_u2;
+DROP ROLE extsec_u2;
+-- superuser
+CREATE FOREIGN TABLE extsec_ft4 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'http://host.invalid:8000/f|gpfdist://host.invalid:8000/g'); -- fail
+CREATE FOREIGN TABLE extsec_ft5 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'file://host.invalid/tmp/f|http://host.invalid:8000/g'); -- fail
+CREATE FOREIGN TABLE extsec_ft6 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'file://host.invalid/tmp/f|file://host.invalid/tmp/g');
+ALTER FOREIGN TABLE extsec_ft6 OPTIONS (SET location_uris 'file://host.invalid/tmp/f|http://host.invalid:8000/g'); -- fail
+DROP FOREIGN TABLE extsec_ft6;
+-- custom protocols with different names are different protocols, on both paths
+CREATE FUNCTION extsec_reader() RETURNS integer LANGUAGE sql STABLE AS 'SELECT 0';
+CREATE TRUSTED PROTOCOL extsec_p1 (readfunc = 'extsec_reader');
+CREATE TRUSTED PROTOCOL extsec_p2 (readfunc = 'extsec_reader');
+CREATE FOREIGN TABLE extsec_ft7 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'extsec_p1://host.invalid/a|extsec_p2://host.invalid/b'); -- fail
+CREATE EXTERNAL TABLE extsec_ext7 (a text)
+  LOCATION ('extsec_p1://host.invalid/a', 'extsec_p2://host.invalid/b') FORMAT 'text'; -- fail
+CREATE FOREIGN TABLE extsec_ft8 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'extsec_p1://host.invalid/a|extsec_p1://host.invalid/b');
+DROP FOREIGN TABLE extsec_ft8;
+DROP PROTOCOL extsec_p1;
+DROP PROTOCOL extsec_p2;
+DROP FUNCTION extsec_reader();

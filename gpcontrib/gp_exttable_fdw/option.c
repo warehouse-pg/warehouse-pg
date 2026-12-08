@@ -50,6 +50,7 @@ static const GpExttableFdwMustOption gp_exttable_fdw_must_options[] = {
 static bool is_must_option(const char *keyword, Oid context);
 static void is_valid_locationuris(List *location_list, bool is_writable);
 static void is_valid_locationuri(Uri *uri, bool is_writable);
+static void is_valid_locationuris_protocol(List *location_list);
 static void is_valid_rejectlimit(const char *reject_limit_type, const int32 reject_limit);
 
 /*
@@ -198,6 +199,20 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		if (location_list != NIL)
 			is_valid_locationuris(location_list, is_writable);
 	}
+
+	/*
+	 * All URIs must use the same protocol, for every user.  The CREATE
+	 * EXTERNAL TABLE grammar enforces this in transformLocationUris(), but
+	 * CREATE / ALTER FOREIGN TABLE ... OPTIONS reach only this validator, and
+	 * the executor assigns URIs to segments by the rules of the first URI's
+	 * protocol.  This runs after the privilege check, so that a non-superuser
+	 * still gets the privilege error for a URI it may not use.  Segments get
+	 * the statement from the coordinator, which runs this check; checking on a
+	 * segment too could report the segment's error instead of the
+	 * coordinator's privilege error.
+	 */
+	if (Gp_role != GP_ROLE_EXECUTE)
+		is_valid_locationuris_protocol(location_list);
 
 	if (rejectlimit_found)
 	{
@@ -353,6 +368,50 @@ is_valid_locationuri(Uri *uri, bool is_writable)
 			                   uri->protocol, is_writable)));
 
 	 	ReleaseSysCache(tuple);
+	}
+}
+
+/*
+ * Check that all URIs in the list use the same protocol.  Custom protocols
+ * with different names are different protocols: each URI is read by its own
+ * protocol, and only one protocol's URL validator would see the list.
+ */
+static void
+is_valid_locationuris_protocol(List *location_list)
+{
+	ListCell	*cell;
+	UriProtocol	first_protocol = URI_FILE;	/* keep compiler quiet */
+	char		*first_custom = NULL;
+	bool		is_first = true;
+
+	foreach(cell, location_list)
+	{
+		Value	*v = lfirst(cell);
+		char	*uri_str = pstrdup(v->val.str);
+		Uri	*uri = ParseExternalTableUri(uri_str);
+
+		if (is_first)
+		{
+			first_protocol = uri->protocol;
+			if (uri->protocol == URI_CUSTOM)
+				first_custom = pstrdup(uri->customprotocol);
+		}
+		else if (uri->protocol != first_protocol)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("URI protocols must be the same for all data sources"),
+					 errhint("Available protocols are 'http', 'file', 'gpfdist' and 'gpfdists'.")));
+		else if (uri->protocol == URI_CUSTOM &&
+				 strcmp(uri->customprotocol, first_custom) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("URI protocols must be the same for all data sources"),
+					 errdetail("The URIs use the custom protocols \"%s\" and \"%s\".",
+							   first_custom, uri->customprotocol)));
+		is_first = false;
+
+		FreeExternalTableUri(uri);
+		pfree(uri_str);
 	}
 }
 
