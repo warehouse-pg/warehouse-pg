@@ -670,10 +670,14 @@ get_rel_infos(ClusterInfo *cluster, DbInfo *dbinfo)
 			 * but the blkdirrel is created when required so it might not
 			 * exist.
 			 *
-			 * We don't dump the block directory, even if it exists, if the
-			 * table doesn't have any indexes. This isn't just an optimization:
-			 * restoring it wouldn't work, because without indexes, restore
-			 * won't create a block directory in the new cluster.
+			 * The block directory is read whenever the table has one.  The
+			 * new cluster has a directory for a table with an index or with
+			 * the blockdirectory option, and it must then describe every row
+			 * already in the table: an index build fills in only a directory
+			 * it finds empty, and a write makes it non-empty.  Where the new
+			 * cluster has none (the old one outlived a dropped index),
+			 * restore_aosegment_table() has nowhere to put the rows read
+			 * here and leaves them aside.
 			 */
 			aores = executeQueryOrDie(conn,
 					 "SELECT cs.relname AS segrel, "
@@ -683,8 +687,7 @@ get_rel_infos(ClusterInfo *cluster, DbInfo *dbinfo)
 					 "       JOIN pg_class cs on (cs.oid = a.segrelid) "
 					 "       JOIN pg_class cv on (cv.oid = a.visimaprelid) "
 					 "       LEFT JOIN pg_class cb on (cb.oid = a.blkdirrelid "
-					 "                                 AND a.blkdirrelid <> 0 "
-					 "                                 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.relid)) "
+					 "                                 AND a.blkdirrelid <> 0) "
 					 "WHERE  a.relid = %u::pg_catalog.oid ",
 					 curr->reloid);
 

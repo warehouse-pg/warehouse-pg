@@ -72,6 +72,10 @@ perf_test=0
 # composite values are checked after the upgrade.
 attribute_versions=0
 
+# Set when the old cluster has the tables of test_gpdb_pre_blkdir.sql, whose
+# block directories are checked after the upgrade.
+block_directories=0
+
 # Not all platforms have a realpath binary in PATH, most notably macOS doesn't,
 # so provide an alternative implementation. Returns an absolute path in the
 # variable reference passed as the first parameter.  Code inspired by:
@@ -285,6 +289,32 @@ collect_attribute_versions()
 	fi
 }
 
+# The old cluster can run test_gpdb_pre_blkdir.sql if its version has the
+# blockdirectory storage option.
+has_blockdirectory_option()
+{
+	${OLD_BINDIR}/psql -X -q -v ON_ERROR_STOP=1 -c "CREATE TEMP TABLE blockdirectory_probe (a int) WITH (appendonly=true, blockdirectory=true) DISTRIBUTED BY (a)" postgres >/dev/null 2>&1
+}
+
+# Writes the output of test_gpdb_blkdir.sql, run against the cluster of the
+# environment, to the file given.
+record_block_directories()
+{
+	${NEW_BINDIR}/psql -X -q -At -v ON_ERROR_STOP=1 -f "${base_dir}/test_gpdb_blkdir.sql" postgres > "$1"
+}
+
+# Compares what was recorded after the upgrade for the tables of
+# test_gpdb_pre_blkdir.sql with the state before it.
+check_block_directories()
+{
+	if ! diff -u "$temp_root/blkdir1.out" "$temp_root/blkdir2.out"; then
+		echo "Error: block directories before and after the upgrade differ"
+		exit 1
+	fi
+
+	echo "Block directories preserved: $(grep -c 'block directory' "$temp_root/blkdir2.out")"
+}
+
 # Compares what collect_attribute_versions() gathered with the state before
 # the upgrade and with the expected output.
 check_attribute_versions()
@@ -346,6 +376,22 @@ diff_and_exit() {
 		collect_attribute_versions "${pgopts}"
 	fi
 
+	if (( $block_directories )) ; then
+		if ! record_block_directories "$temp_root/blkdir2.out" ; then
+			echo "ERROR: unable to read the block directories of the upgraded cluster"
+			${NEW_BINDIR}/gpstop -a ${args}
+			exit 1
+		fi
+
+		# Writes to the upgraded cluster, so it goes after the dump and the
+		# recording above.
+		if ! ${NEW_BINDIR}/psql -X -q -v ON_ERROR_STOP=1 -f "${base_dir}/test_gpdb_post_blkdir.sql" postgres ; then
+			echo "Error: rows from before the upgrade are missing from an index created after it"
+			${NEW_BINDIR}/gpstop -a ${args}
+			exit 1
+		fi
+	fi
+
 	${NEW_BINDIR}/gpstop -a ${args}
 	COORDINATOR_DATA_DIRECTORY=""; unset COORDINATOR_DATA_DIRECTORY
 	PGPORT=""; unset PGPORT
@@ -366,6 +412,10 @@ diff_and_exit() {
 	# Final sanity checks.
 	if (( $attribute_versions )) ; then
 		check_attribute_versions
+	fi
+
+	if (( $block_directories )) ; then
+		check_block_directories
 	fi
 
 	if (( ! $smoketest )); then
@@ -489,6 +539,21 @@ main() {
 		fi
 	fi
 	
+	# Create append-optimized tables whose block directories have to survive
+	# the upgrade, with and without an index. Reading a block directory on
+	# every segment needs more than the coordinator a smoke test upgrades.
+	if (( !$perf_test && !$smoketest )) ; then
+		if has_blockdirectory_option; then
+			block_directories=1
+			if ! ${OLD_BINDIR}/psql -X -q -f test_gpdb_pre_blkdir.sql -v ON_ERROR_STOP=1 postgres; then
+				echo "ERROR: unable to create the block directory test tables"
+				exit 1
+			fi
+		else
+			echo "Skipping the block directory checks: the old cluster lacks the blockdirectory storage option"
+		fi
+	fi
+
 	# Ensure that the catalog is sane before attempting an upgrade. While there is
 	# (limited) catalog checking inside pg_upgrade, it won't catch all issues, and
 	# upgrading a faulty catalog won't work.
@@ -508,6 +573,13 @@ main() {
 			exit 1
 		fi
 		echo done
+	fi
+
+	if (( $block_directories )) ; then
+		if ! record_block_directories "$temp_root/blkdir1.out" ; then
+			echo "ERROR: unable to read the block directories of the old cluster"
+			exit 1
+		fi
 	fi
 	
 	${OLD_BINDIR}/gpstop -a
