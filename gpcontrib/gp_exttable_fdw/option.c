@@ -185,7 +185,7 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("must specify one of location_uris and command option")));
 
-	if (!is_superuser && Gp_role == GP_ROLE_DISPATCH)
+	if (!is_superuser && Gp_role != GP_ROLE_EXECUTE)
 	{
 		/*----------
 		 * check permissions to create this external table.
@@ -194,6 +194,12 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		 * - Allow http, gpfdist or gpfdists tables if pg_auth has the right
 		 *	 permissions for this role and for this type of table
 		 * - Nothing to check without URIs (FOREIGN SERVER, USER MAPPING).
+		 *
+		 * A utility-mode session reaches here too: gp_role is a GUC the
+		 * client sets, not an authorization level, so the check must not
+		 * depend on it.  Only an execution segment skips the check, relying
+		 * on the one the coordinator already ran, so that a segment-local
+		 * error cannot mask the coordinator's privilege error.
 		 *----------
 		 */
 		if (location_list != NIL)

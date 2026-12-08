@@ -106,6 +106,8 @@ test: bitmap_index_inspect
 test: external_table
 test: pqsignal
 
+test: exttable_utility_mode_authz
+
 test: fsync_ao
 
 # Disable auto-vacuum for below tests
