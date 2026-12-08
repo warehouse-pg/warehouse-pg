@@ -52,13 +52,13 @@ SELECT gp_hyperloglog_get_estimate('GQYCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 ERROR:  invalid input syntax for type gp_hyperloglog_estimator
 LINE 1: SELECT gp_hyperloglog_get_estimate('GQYCAAAAAAAAAAAAAAAAAAAA...
                                            ^
-DETAIL:  Number of index bits 25 is outside the valid range 4..18.
--- b = 18 (in range) but no register payload past the header:
-SELECT gp_hyperloglog_get_estimate('EgYCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+DETAIL:  Number of index bits 25 is outside the valid range 4..16.
+-- b = 16 (in range) but no register payload past the header:
+SELECT gp_hyperloglog_get_estimate('EAYCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
 ERROR:  invalid input syntax for type gp_hyperloglog_estimator
-LINE 1: SELECT gp_hyperloglog_get_estimate('EgYCAAAAAAAAAAAAAAAAAAAA...
+LINE 1: SELECT gp_hyperloglog_get_estimate('EAYCAAAAAAAAAAAAAAAAAAAA...
                                            ^
-DETAIL:  Decoded length 72 is too short for a 262144-register counter.
+DETAIL:  Decoded length 72 is too short for a 65536-register counter.
 -- binbits = 99 (above MAX_BINBITS):
 SELECT gp_hyperloglog_get_estimate('BWMCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
 ERROR:  invalid input syntax for type gp_hyperloglog_estimator
@@ -71,6 +71,13 @@ ERROR:  invalid input syntax for type gp_hyperloglog_estimator
 LINE 1: SELECT gp_hyperloglog_get_estimate('BQYCKgAAAAAAAAAAAAAAAAAA...
                                            ^
 DETAIL:  Counter format 42 is not recognized.
+-- b = 17, within MAX_INDEX_BITS but past the end of alpham[], which the
+-- estimate indexes with b:
+SELECT gp_hyperloglog_get_estimate('EQYCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+ERROR:  invalid input syntax for type gp_hyperloglog_estimator
+LINE 1: SELECT gp_hyperloglog_get_estimate('EQYCAAAAAAAAAAAAAAAAAAAA...
+                                           ^
+DETAIL:  Number of index bits 17 is outside the valid range 4..16.
 -- f) A compressed counter (b < 0) carries a pglz header whose own length and
 -- uncompressed size pglz_decompress() trusts; the decompressed registers go to
 -- a buffer sized for POW2(|b|) bytes. A header that does not fit the payload,
@@ -115,3 +122,28 @@ DETAIL:  Compressed counter has format 3, expected 0.
 -- end_matchsubs
 SELECT gp_hyperloglog_get_estimate('8gYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAxgBAAAD/////DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH/Hw8B/w8B/w8B/w8B/wEB');
 ERROR:  compressed data is corrupt (pg_lzcompress.c:XXX)
+-- h) Large counters. gp_hyperloglog_out() and gp_hyperloglog_in() kept their
+-- lengths in int16, so the text form of a counter with 2^15 or more registers
+-- overflowed it: printing one crashed the coordinator (b = 15) or was silently
+-- truncated (b = 16). Compressed all-zero counters, merged with themselves to
+-- get unpacked ones, must print and read back:
+SELECT length(m::text), gp_hyperloglog_get_estimate(m::text::gp_hyperloglog_estimator)
+  FROM (SELECT gp_hyperloglog_merge(c, c) AS m
+          FROM (SELECT '8QYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAABgwCAAAD+AA8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH/Aw8B/wQB'::gp_hyperloglog_estimator AS c) s) t;
+ length | gp_hyperloglog_get_estimate 
+--------+-----------------------------
+  44368 |                           0
+(1 row)
+
+SELECT length(m::text), gp_hyperloglog_get_estimate(m::text::gp_hyperloglog_estimator)
+  FROM (SELECT gp_hyperloglog_merge(c, c) AS m
+          FROM (SELECT '8AYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAC+gAAAQD+AA8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH/Aw8B/wwB'::gp_hyperloglog_estimator AS c) s) t;
+ length | gp_hyperloglog_get_estimate 
+--------+-----------------------------
+  88635 |                           0
+(1 row)
+
+-- An input longer than 32767 characters must get the normal input checks:
+SELECT gp_hyperloglog_in(repeat('A', 65532)::cstring);
+ERROR:  invalid input syntax for type gp_hyperloglog_estimator
+DETAIL:  Number of index bits 0 is outside the valid range 4..16.
