@@ -1000,3 +1000,31 @@ DROP FOREIGN TABLE extsec_w2;
 REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM extsec_u0;
 REVOKE USAGE ON FOREIGN DATA WRAPPER gp_exttable_fdw FROM extsec_u0;
 DROP ROLE extsec_u0;
+-- The FDW option path (CREATE / ALTER FOREIGN TABLE) must authorize every URI
+-- of an external table, not just the first.  Otherwise a non-superuser could
+-- pass a URI it is allowed to use first and smuggle an unauthorized one (for
+-- example a 'file' URI, read with the privilege of the segment OS account) in a
+-- later element.
+--
+CREATE ROLE extsec_u1 CREATEEXTTABLE(protocol='http', type='readable');
+GRANT USAGE ON FOREIGN SERVER gp_exttable_server TO extsec_u1;
+SET SESSION AUTHORIZATION extsec_u1;
+-- http first, file second: the file URI is not authorized -> rejected
+CREATE FOREIGN TABLE extsec_ft1 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'http://host.invalid:8000/f|file://host.invalid/etc/passwd'); -- fail
+ERROR:  must be superuser to create an external table with a file protocol
+-- file first, http second: rejected (order does not matter)
+CREATE FOREIGN TABLE extsec_ft2 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'file://host.invalid/etc/passwd|http://host.invalid:8000/f'); -- fail
+ERROR:  must be superuser to create an external table with a file protocol
+-- a legitimately created http web table ...
+CREATE EXTERNAL WEB TABLE extsec_web1 (a text) LOCATION ('http://host.invalid:8000/f') FORMAT 'text';
+-- ... cannot have a file URI added by ALTER either
+ALTER FOREIGN TABLE extsec_web1 OPTIONS (SET location_uris 'http://host.invalid:8000/f|file://host.invalid/etc/passwd'); -- fail
+ERROR:  must be superuser to create an external table with a file protocol
+-- but a same-protocol multi-URI list is still allowed
+ALTER FOREIGN TABLE extsec_web1 OPTIONS (SET location_uris 'http://host.invalid:8000/f|http://host.invalid:8000/g');
+DROP EXTERNAL TABLE extsec_web1;
+RESET SESSION AUTHORIZATION;
+REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM extsec_u1;
+DROP ROLE extsec_u1;
