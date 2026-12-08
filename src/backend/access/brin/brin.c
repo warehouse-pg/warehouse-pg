@@ -506,6 +506,7 @@ bringetbitmap(IndexScanDesc scan, Node **bmNodeP)
 	int			totalpages = 0;
 	FmgrInfo   *consistentFn;
 	MemoryContext oldcxt;
+	MemoryContext scanCxt;
 	MemoryContext perRangeCxt;
 	BrinMemTuple *dtup;
 	BrinTuple  *btup = NULL;
@@ -536,6 +537,19 @@ bringetbitmap(IndexScanDesc scan, Node **bmNodeP)
 	else
 		tbm = (TIDBitmap *)*bmNodeP;
 
+	/*
+	 * Everything else this call allocates (consistent function info, the
+	 * deformed tuple and its own context) is needed only until it returns.
+	 * Allocate it in a context of its own and delete that at the end: a
+	 * Bitmap Index Scan that is rescanned, for example on the inner side of a
+	 * nested loop, calls this once per rescan in the same executor context.
+	 * The bitmap stays in the caller's context.
+	 */
+	scanCxt = AllocSetContextCreate(CurrentMemoryContext,
+									"bringetbitmap scan cxt",
+									ALLOCSET_DEFAULT_SIZES);
+	oldcxt = MemoryContextSwitchTo(scanCxt);
+
 	heapOid = IndexGetRelation(RelationGetRelid(idxRel), false);
 	heapRel = table_open(heapOid, AccessShareLock);
 	sequences = table_relation_get_block_sequences(heapRel,
@@ -556,10 +570,10 @@ bringetbitmap(IndexScanDesc scan, Node **bmNodeP)
 	 * Setup and use a per-range memory context, which is reset every time we
 	 * loop below.  This avoids having to free the tuples within the loop.
 	 */
-	perRangeCxt = AllocSetContextCreate(CurrentMemoryContext,
+	perRangeCxt = AllocSetContextCreate(scanCxt,
 										"bringetbitmap cxt",
 										ALLOCSET_DEFAULT_SIZES);
-	oldcxt = MemoryContextSwitchTo(perRangeCxt);
+	MemoryContextSwitchTo(perRangeCxt);
 
 	/*
 	 * GPDB: We have the notion of BlockSequences to keep the following code
@@ -722,9 +736,9 @@ bringetbitmap(IndexScanDesc scan, Node **bmNodeP)
 	/* outer loop end */
 	}
 
+	/* also deletes perRangeCxt and the deformed tuple's context */
 	MemoryContextSwitchTo(oldcxt);
-	MemoryContextDelete(perRangeCxt);
-	pfree(sequences);
+	MemoryContextDelete(scanCxt);
 
 	if (buf != InvalidBuffer)
 		ReleaseBuffer(buf);
