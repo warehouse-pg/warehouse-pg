@@ -656,6 +656,7 @@
 				<xsd:attribute name="CtidCol" type="xsd:unsignedLong" use="required"/>
 				<xsd:attribute name="SegmentIdCol" type="xsd:unsignedLong" use="required"/>
 				<xsd:attribute name="TupleOidCol" type="xsd:unsignedLong" use="optional"/>
+				<xsd:attribute name="TableOidCol" type="xsd:unsignedLong" use="optional"/>
 			</xsd:extension>
 		</xsd:complexContent>
 	</xsd:complexType>
@@ -1627,6 +1628,7 @@
 		<xsd:attribute name="DeleteColumns" type="xsd:string" use="required"/>
 		<xsd:attribute name="CtidCol" type="xsd:unsignedLong" use="required"/>
 		<xsd:attribute name="SegmentIdCol" type="xsd:unsignedLong" use="required"/>
+		<xsd:attribute name="TableOidCol" type="xsd:unsignedLong" use="optional"/>
 	</xsd:complexType>
 
 	<xsd:complexType name="LogicalUpdateType">
@@ -1639,6 +1641,7 @@
 		<xsd:attribute name="CtidCol" type="xsd:unsignedLong" use="required"/>
 		<xsd:attribute name="SegmentIdCol" type="xsd:unsignedLong" use="required"/>
 		<xsd:attribute name="TupleOidCol" type="xsd:unsignedLong" use="optional"/>
+		<xsd:attribute name="TableOidCol" type="xsd:unsignedLong" use="optional"/>
 	</xsd:complexType>
 
 	<xsd:complexType name="LogicalTVFType">

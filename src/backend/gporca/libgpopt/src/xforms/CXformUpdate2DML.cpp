@@ -85,6 +85,7 @@ CXformUpdate2DML::Transform(CXformContext *pxfctxt, CXformResult *pxfres,
 	CColRefArray *pdrgpcrInsert = popUpdate->PdrgpcrInsert();
 	CColRef *pcrCtid = popUpdate->PcrCtid();
 	CColRef *pcrSegmentId = popUpdate->PcrSegmentId();
+	CColRef *pcrTableOid = popUpdate->PcrTableOid();
 	BOOL fSplit = popUpdate->FSplit();
 
 	BOOL computeTargetSegment = false;
@@ -173,9 +174,10 @@ CXformUpdate2DML::Transform(CXformContext *pxfctxt, CXformResult *pxfres,
 		pdrgpcrDelete->AddRef();
 		pexprDML = GPOS_NEW(mp) CExpression(
 			mp,
-			GPOS_NEW(mp) CLogicalDML(mp, CLogicalDML::EdmlUpdate, ptabdesc,
-									 pdrgpcrDelete, pbsModified, pcrAction,
-									 pcrCtid, pcrSegmentId, fSplit),
+			GPOS_NEW(mp)
+				CLogicalDML(mp, CLogicalDML::EdmlUpdate, ptabdesc,
+							pdrgpcrDelete, pbsModified, pcrAction, pcrCtid,
+							pcrSegmentId, fSplit, pcrTableOid),
 			pexprProject);
 	}
 	else
@@ -183,9 +185,10 @@ CXformUpdate2DML::Transform(CXformContext *pxfctxt, CXformResult *pxfres,
 		pdrgpcrInsert->AddRef();
 		pexprDML = GPOS_NEW(mp) CExpression(
 			mp,
-			GPOS_NEW(mp) CLogicalDML(mp, CLogicalDML::EdmlUpdate, ptabdesc,
-									 pdrgpcrInsert, GPOS_NEW(mp) CBitSet(mp),
-									 pcrAction, pcrCtid, pcrSegmentId, fSplit),
+			GPOS_NEW(mp)
+				CLogicalDML(mp, CLogicalDML::EdmlUpdate, ptabdesc,
+							pdrgpcrInsert, GPOS_NEW(mp) CBitSet(mp), pcrAction,
+							pcrCtid, pcrSegmentId, fSplit, pcrTableOid),
 			pexprProject);
 	}
 

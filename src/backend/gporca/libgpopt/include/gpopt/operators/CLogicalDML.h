@@ -63,6 +63,12 @@ private:
 	// segmentId column
 	CColRef *m_pcrSegmentId;
 
+	// WHPG: the target's "tableoid" column -- the leaf partition each row
+	// came from -- carried to the ModifyTable as a junk column, so that the
+	// executor can tell the rows of different leaves apart; nullptr unless
+	// the target is a partitioned table
+	CColRef *m_pcrTableOid{nullptr};
+
 	// Split Update
 	BOOL m_fSplit;
 
@@ -76,7 +82,8 @@ public:
 	CLogicalDML(CMemoryPool *mp, EDMLOperator edmlop,
 				CTableDescriptor *ptabdesc, CColRefArray *colref_array,
 				CBitSet *pbsModified, CColRef *pcrAction, CColRef *pcrCtid,
-				CColRef *pcrSegmentId, BOOL fSplit);
+				CColRef *pcrSegmentId, BOOL fSplit,
+				CColRef *pcrTableOid = nullptr);
 
 	// dtor
 	~CLogicalDML() override;
@@ -135,6 +142,13 @@ public:
 	PcrSegmentId() const
 	{
 		return m_pcrSegmentId;
+	}
+
+	// WHPG: tableoid column (nullptr if the target is not partitioned)
+	CColRef *
+	PcrTableOid() const
+	{
+		return m_pcrTableOid;
 	}
 
 	// return table's descriptor

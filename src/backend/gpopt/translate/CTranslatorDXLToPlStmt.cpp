@@ -5595,6 +5595,15 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 		AddJunkTargetEntryForColId(&dml_target_list, &child_context,
 								   phy_dml_dxlop->GetSegmentIdColId(),
 								   "gp_segment_id");
+
+		// WHPG: the leaf each row came from, for a partitioned target
+		// (see CTranslatorQueryToDXL::GetTableOidColId)
+		if (gpos::ulong_max != phy_dml_dxlop->GetTableOidColId())
+		{
+			AddJunkTargetEntryForColId(&dml_target_list, &child_context,
+									   phy_dml_dxlop->GetTableOidColId(),
+									   "tableoid");
+		}
 	}
 
 	// Add a Result node on top of the child plan, to coerce the target

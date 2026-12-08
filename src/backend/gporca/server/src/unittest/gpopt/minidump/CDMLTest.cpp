@@ -94,6 +94,8 @@ const CHAR *rgszDMLFileNames[] = {
 	"../data/dxl/minidump/UpdateWindowGatherMerge.mdp",
 	"../data/dxl/minidump/UpdateDistKeyWithNestedJoin.mdp",
 	"../data/dxl/minidump/RTErequiredPerms.mdp",
+	"../data/dxl/minidump/PartTbl-SelfJoin-Delete-TableOid.mdp",
+	"../data/dxl/minidump/PartTbl-SelfJoin-SplitUpdate-TableOid.mdp",
 	"../data/dxl/minidump/UpdatePartColumnExpandSecondPhaseOneKey.mdp",
 	"../data/dxl/minidump/UpdatePartAndDistColumnExpandSecondPhaseOneKey.mdp",
 	"../data/dxl/minidump/UpdateOtherColumnExpandSecondPhaseOneKey.mdp",

@@ -38,7 +38,8 @@ CPhysicalDML::CPhysicalDML(CMemoryPool *mp, CLogicalDML::EDMLOperator edmlop,
 						   CTableDescriptor *ptabdesc,
 						   CColRefArray *pdrgpcrSource, CBitSet *pbsModified,
 						   CColRef *pcrAction, CColRef *pcrCtid,
-						   CColRef *pcrSegmentId, BOOL fSplit)
+						   CColRef *pcrSegmentId, BOOL fSplit,
+						   CColRef *pcrTableOid)
 	: CPhysical(mp),
 	  m_edmlop(edmlop),
 	  m_ptabdesc(ptabdesc),
@@ -47,6 +48,7 @@ CPhysicalDML::CPhysicalDML(CMemoryPool *mp, CLogicalDML::EDMLOperator edmlop,
 	  m_pcrAction(pcrAction),
 	  m_pcrCtid(pcrCtid),
 	  m_pcrSegmentId(pcrSegmentId),
+	  m_pcrTableOid(pcrTableOid),
 	  m_pds(nullptr),
 	  m_pos(nullptr),
 	  m_pcrsRequiredLocal(nullptr),
@@ -387,6 +389,8 @@ CPhysicalDML::HashValue() const
 		ulHash = gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrCtid));
 		ulHash =
 			gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrSegmentId));
+		ulHash =
+			gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrTableOid));
 	}
 
 	return ulHash;
@@ -410,6 +414,7 @@ CPhysicalDML::Matches(COperator *pop) const
 		return m_pcrAction == popDML->PcrAction() &&
 			   m_pcrCtid == popDML->PcrCtid() &&
 			   m_pcrSegmentId == popDML->PcrSegmentId() &&
+			   m_pcrTableOid == popDML->PcrTableOid() &&
 			   m_ptabdesc->MDId()->Equals(popDML->Ptabdesc()->MDId()) &&
 			   m_pdrgpcrSource->Equals(popDML->PdrgpcrSource()) &&
 			   m_fSplit == popDML->FSplit();
@@ -524,6 +529,13 @@ CPhysicalDML::ComputeRequiredLocalColumns(CMemoryPool *mp)
 	{
 		m_pcrsRequiredLocal->Include(m_pcrCtid);
 		m_pcrsRequiredLocal->Include(m_pcrSegmentId);
+
+		// WHPG: require the source-leaf column from the child
+		// so it flows up through any Split and Motion to the ModifyTable
+		if (nullptr != m_pcrTableOid)
+		{
+			m_pcrsRequiredLocal->Include(m_pcrTableOid);
+		}
 	}
 }
 
@@ -559,6 +571,11 @@ CPhysicalDML::OsPrint(IOstream &os) const
 		m_pcrCtid->OsPrint(os);
 		os << ", ";
 		m_pcrSegmentId->OsPrint(os);
+		if (nullptr != m_pcrTableOid)
+		{
+			os << ", ";
+			m_pcrTableOid->OsPrint(os);
+		}
 	}
 
 

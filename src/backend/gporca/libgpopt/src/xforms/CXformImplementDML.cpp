@@ -88,6 +88,7 @@ CXformImplementDML::Transform(CXformContext *pxfctxt, CXformResult *pxfres,
 	CColRef *pcrAction = popDML->PcrAction();
 	CColRef *pcrCtid = popDML->PcrCtid();
 	CColRef *pcrSegmentId = popDML->PcrSegmentId();
+	CColRef *pcrTableOid = popDML->PcrTableOid();
 	BOOL fSplit = popDML->FSplit();
 
 	// child of DML operator
@@ -99,7 +100,7 @@ CXformImplementDML::Transform(CXformContext *pxfctxt, CXformResult *pxfres,
 		mp,
 		GPOS_NEW(mp)
 			CPhysicalDML(mp, edmlop, ptabdesc, pdrgpcrSource, pbsModified,
-						 pcrAction, pcrCtid, pcrSegmentId, fSplit),
+						 pcrAction, pcrCtid, pcrSegmentId, fSplit, pcrTableOid),
 		pexprChild);
 	// add alternative to transformation result
 	pxfres->Add(pexprAlt);
