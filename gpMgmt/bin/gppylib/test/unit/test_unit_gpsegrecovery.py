@@ -1,5 +1,5 @@
 from contextlib import redirect_stderr
-from mock import call, Mock, patch, ANY
+from mock import call, Mock, mock_open, patch, ANY
 import io
 import sys
 
@@ -20,8 +20,10 @@ class IncrementalRecoveryTestCase(GpTestCase):
             patch('gpsegrecovery.ModifyConfSetting', return_value=Mock()),
             patch('gpsegrecovery.start_segment', return_value=Mock()),
             patch('gppylib.commands.pg.PgRewind.__init__', return_value=None),
-            patch('gppylib.commands.pg.PgRewind.run')
+            patch('gppylib.commands.pg.PgRewind.run'),
+            patch('gppylib.commands.pg.PgReplicationSlot.wal_is_lost', return_value=False)
         ])
+        self.mock_wal_is_lost = self.get_mock_from_apply_patch('wal_is_lost')
         self.mock_pgrewind_run = self.get_mock_from_apply_patch('run')
         self.mock_pgrewind_init = self.get_mock_from_apply_patch('__init__')
         self.mock_pgrewind_modifyconfsetting = self.get_mock_from_apply_patch('ModifyConfSetting')
@@ -64,6 +66,39 @@ class IncrementalRecoveryTestCase(GpTestCase):
                             call("Updating /data/mirror0/postgresql.conf")]
         self.assertEqual(logger_call_args, self.mock_logger.info.call_args_list)
         gpsegrecovery.start_segment.assert_called_once_with(self.seg_recovery_info, self.mock_logger, self.era)
+
+    def test_incremental_run_wal_lost(self):
+        self.mock_wal_is_lost.return_value = True
+        reason = ('replication slot internal_wal_replication_slot on primary sdw1:40000 can no longer be used '
+                  '(wal_status is lost); recover dbid 2 with gprecoverseg --differential or gprecoverseg -F')
+        with patch('gpsegrecovery.open', mock_open(), create=True) as mock_file:
+            self.incremental_recovery_cmd.run()
+        self.assertEqual(0, self.mock_pgrewind_init.call_count)
+        self.assertEqual(0, self.mock_pgrewind_run.call_count)
+        self._assert_cmd_failed('{"error_type": "incremental", "error_msg": "%s", "dbid": 2, '
+                                '"datadir": "/data/mirror0", "port": 50000, '
+                                '"progress_file": "/tmp/test_progress_file"}' % reason)
+        # the reason is left where gprecoverseg looks for the error
+        mock_file.assert_called_once_with('/tmp/test_progress_file', 'w')
+        mock_file().write.assert_called_once_with("gpsegrecovery: error: " + reason + "\n")
+        self.assertEqual(0, gpsegrecovery.start_segment.call_count)
+
+    def test_incremental_run_wal_lost_progress_file_not_writable(self):
+        self.mock_wal_is_lost.return_value = True
+        with patch('gpsegrecovery.open', side_effect=OSError('read-only'), create=True):
+            self.incremental_recovery_cmd.run()
+        self.assertEqual(0, self.mock_pgrewind_run.call_count)
+        self.assertIn('can no longer be used (wal_status is lost)', self.incremental_recovery_cmd.get_results().stderr)
+        self.assertEqual(0, gpsegrecovery.start_segment.call_count)
+
+    def test_incremental_run_wal_status_query_fails(self):
+        self.mock_wal_is_lost.side_effect = [Exception('Failed to query pg_replication_slots')]
+        self.incremental_recovery_cmd.run()
+        self.assertEqual(0, self.mock_pgrewind_run.call_count)
+        self._assert_cmd_failed('{"error_type": "incremental", "error_msg": "Failed to query pg_replication_slots", '
+                                '"dbid": 2, "datadir": "/data/mirror0", "port": 50000, '
+                                '"progress_file": "/tmp/test_progress_file"}')
+        self.assertEqual(0, gpsegrecovery.start_segment.call_count)
 
     def test_incremental_run_exception(self):
         self.mock_pgrewind_run.side_effect = [Exception('pg_rewind failed')]
@@ -295,6 +330,7 @@ class SegRecoveryTestCase(GpTestCase):
         self.apply_patches([
             patch('gpsegrecovery.SegmentStart.__init__', return_value=None),
             patch('gpsegrecovery.SegmentStart.run'),
+            patch('gppylib.commands.pg.PgReplicationSlot.wal_is_lost', return_value=False),
         ])
         self.mock_segment_start_init = self.get_mock_from_apply_patch('__init__')
 
