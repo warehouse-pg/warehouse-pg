@@ -109,6 +109,10 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		if (pg_strcasecmp(def->defname, "location_uris") == 0)
 		{
 			location_list = TokenizeLocationUris(defGetString(def));
+			if (location_list == NIL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FDW_INVALID_ATTRIBUTE_VALUE),
+						 errmsg("location_uris must contain at least one URI")));
 			locationuris_found = true;
 			continue;
 		}
@@ -187,9 +191,11 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		 * - Never allow 'file' exttables if not superuser.
 		 * - Allow http, gpfdist or gpfdists tables if pg_auth has the right
 		 *	 permissions for this role and for this type of table
+		 * - Nothing to check without URIs (FOREIGN SERVER, USER MAPPING).
 		 *----------
 		 */
-		is_valid_locationuris(location_list, is_writable);
+		if (location_list != NIL)
+			is_valid_locationuris(location_list, is_writable);
 	}
 
 	if (rejectlimit_found)

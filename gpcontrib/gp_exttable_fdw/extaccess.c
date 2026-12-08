@@ -576,7 +576,15 @@ external_insert_init(Relation rel)
 		int			segindex = GpIdentity.segindex;
 		int			num_segs = getgpsegmentCount();
 		int			num_urls = list_length(extentry->urilocations);
-		int			my_url = segindex % num_urls;
+		int			my_url;
+
+		/* see exttable_GetForeignPaths() */
+		if (num_urls == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("external table \"%s\" has no location",
+							RelationGetRelationName(rel))));
+		my_url = segindex % num_urls;
 
 		if (num_urls > num_segs)
 			ereport(ERROR,

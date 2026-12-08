@@ -51,6 +51,7 @@
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/syscache.h"
 #include "utils/uri.h"
@@ -397,6 +398,17 @@ exttable_GetForeignPaths(PlannerInfo *root,
 	/* it should be an external rel... */
 	Assert(baserel->rtekind == RTE_RELATION);
 	Assert(extEntry->execlocations != NIL);
+
+	/*
+	 * The option validator rejects an empty location_uris, but a table stored
+	 * by an older version may still have one.  Fail here instead of crashing
+	 * in create_external_scan_uri_list().
+	 */
+	if (extEntry->command == NULL && extEntry->urilocations == NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("external table \"%s\" has no location",
+						get_rel_name(foreigntableid))));
 
 	externalscan_info = MakeExternalScanInfo(extEntry);
 

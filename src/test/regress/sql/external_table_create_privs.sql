@@ -695,3 +695,55 @@ DROP ROLE ext_u43;
 DROP ROLE ext_u44;
 DROP ROLE ext_u45;
 DROP ROLE ext_u46;
+
+--
+-- An empty location_uris, and the FOREIGN SERVER and USER MAPPING options
+-- that carry no URIs, must not reach the URI privilege check with an empty
+-- list.
+--
+CREATE ROLE extsec_u0 CREATEEXTTABLE(protocol='http', type='readable');
+GRANT USAGE ON FOREIGN SERVER gp_exttable_server TO extsec_u0;
+GRANT USAGE ON FOREIGN DATA WRAPPER gp_exttable_fdw TO extsec_u0;
+SET SESSION AUTHORIZATION extsec_u0;
+CREATE USER MAPPING FOR extsec_u0 SERVER gp_exttable_server;
+DROP USER MAPPING FOR extsec_u0 SERVER gp_exttable_server;
+CREATE SERVER extsec_srv FOREIGN DATA WRAPPER gp_exttable_fdw;
+DROP SERVER extsec_srv;
+CREATE FOREIGN TABLE extsec_empty (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris ''); -- fail
+CREATE EXTERNAL WEB TABLE extsec_web0 (a text) LOCATION ('http://host.invalid:8000/f') FORMAT 'text';
+ALTER FOREIGN TABLE extsec_web0 OPTIONS (SET location_uris ''); -- fail
+DROP EXTERNAL TABLE extsec_web0;
+RESET SESSION AUTHORIZATION;
+-- an empty list is rejected for a superuser as well
+CREATE FOREIGN TABLE extsec_empty (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris ''); -- fail
+-- a table stored with an empty list by an older version fails cleanly
+CREATE EXTERNAL WEB TABLE extsec_web1 (a text) LOCATION ('http://host.invalid:8000/f') FORMAT 'text';
+SET allow_system_table_mods = on;
+UPDATE pg_foreign_table
+   SET ftoptions = array_replace(ftoptions, 'location_uris=http://host.invalid:8000/f', 'location_uris=')
+ WHERE ftrelid = 'extsec_web1'::regclass;
+RESET allow_system_table_mods;
+SELECT * FROM extsec_web1; -- fail
+DROP EXTERNAL TABLE extsec_web1;
+-- the same for writable tables: inserting fails cleanly, and an ON COORDINATOR
+-- one can be opened and dropped.  Inserts run on the segments, so their
+-- catalogs get the empty list as well.
+CREATE WRITABLE EXTERNAL TABLE extsec_w1 (a text) LOCATION ('gpfdist://host.invalid:8000/f') FORMAT 'text';
+CREATE FOREIGN TABLE extsec_w2 (a text) SERVER gp_exttable_server
+  OPTIONS (format 'text', location_uris 'gpfdist://host.invalid:8000/f', is_writable 'true', execute_on 'COORDINATOR_ONLY');
+SET allow_system_table_mods = on;
+UPDATE pg_foreign_table
+   SET ftoptions = array_replace(ftoptions, 'location_uris=gpfdist://host.invalid:8000/f', 'location_uris=')
+ WHERE ftrelid IN ('extsec_w1'::regclass, 'extsec_w2'::regclass);
+RESET allow_system_table_mods;
+\! for p in $(psql -X -At -d regression -h "$PGHOST" -p $PGPORT -c "SELECT port FROM gp_segment_configuration WHERE content >= 0 AND role = 'p'"); do PGOPTIONS='-c gp_role=utility -c allow_system_table_mods=on' psql -X -q -d regression -h "$PGHOST" -p $p -c "UPDATE pg_foreign_table SET ftoptions = array_replace(ftoptions, 'location_uris=gpfdist://host.invalid:8000/f', 'location_uris=') WHERE ftrelid IN ('extsec_w1'::regclass, 'extsec_w2'::regclass)"; done
+-- a new session, so the relation cache is built from the changed catalog
+\c
+INSERT INTO extsec_w1 VALUES ('x'); -- fail
+DROP EXTERNAL TABLE extsec_w1;
+DROP FOREIGN TABLE extsec_w2;
+REVOKE USAGE ON FOREIGN SERVER gp_exttable_server FROM extsec_u0;
+REVOKE USAGE ON FOREIGN DATA WRAPPER gp_exttable_fdw FROM extsec_u0;
+DROP ROLE extsec_u0;
