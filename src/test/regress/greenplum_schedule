@@ -27,6 +27,9 @@ test: gp_dispatch_keepalives
 # parallel worker startup on the coordinator and the segments
 test: gp_parallel_worker_for_extensions
 
+# utility-mode background workers on the coordinator and the segments
+test: gp_utility_mode_bgworker
+
 # copy command
 # copy form a file with different EOL
 test: copy_eol

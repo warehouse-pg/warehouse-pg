@@ -44,7 +44,9 @@
 #include "optimizer/optimizer.h"
 #include "optimizer/plancat.h"
 #include "port/atomics.h"
+#include "postmaster/bgworker.h"
 #include "storage/dsm.h"
+#include "storage/ipc.h"
 #include "storage/shm_toc.h"
 #include "storage/spin.h"
 #include "utils/array.h"
@@ -53,6 +55,8 @@
 #include "utils/geo_decls.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
+#include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 #include "utils/memutils.h"
@@ -1654,4 +1658,153 @@ clear_attribute_versions(PG_FUNCTION_ARGS)
 	relation_close(rel, NoLock);
 
 	PG_RETURN_VOID();
+}
+
+/*
+ * Utility-mode background worker probe.
+ *
+ * regress_utility_worker_probe(flagged) starts a dynamic worker, with or
+ * without BGWORKER_WHPG_UTILITY_MODE, from whatever backend runs it.  The
+ * worker connects to the regression database and reports its gp_role,
+ * whether it can read, and what happens when it tries to write or to go
+ * read-write.  A worker that is refused a connection reports nothing.
+ */
+typedef struct RegressUWReport
+{
+	bool		done;
+	char		text[1024];
+} RegressUWReport;
+
+static void
+regress_uw_add(RegressUWReport *rep, const char *fmt, const char *arg)
+{
+	size_t		len = strlen(rep->text);
+
+	snprintf(rep->text + len, sizeof(rep->text) - len, fmt, arg);
+}
+
+/* Run a statement in a subtransaction and report its outcome. */
+static void
+regress_uw_try(RegressUWReport *rep, const char *label, const char *sql)
+{
+	MemoryContext oldcxt = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	BeginInternalSubTransaction(NULL);
+	PG_TRY();
+	{
+		SPI_execute(sql, false, 0);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcxt);
+		CurrentResourceOwner = oldowner;
+		regress_uw_add(rep, "%s: ok; ", label);
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcxt);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcxt);
+		CurrentResourceOwner = oldowner;
+		regress_uw_add(rep, "%s: ", label);
+		regress_uw_add(rep, "%s; ", edata->message);
+	}
+	PG_END_TRY();
+}
+
+PGDLLEXPORT void regress_utility_worker_main(Datum main_arg);
+
+void
+regress_utility_worker_main(Datum main_arg)
+{
+	dsm_segment *seg;
+	RegressUWReport *rep;
+
+	CurrentResourceOwner = ResourceOwnerCreate(NULL, "regress utility worker");
+	seg = dsm_attach(DatumGetUInt32(main_arg));
+	if (seg == NULL)
+		proc_exit(1);
+	rep = (RegressUWReport *) dsm_segment_address(seg);
+
+	BackgroundWorkerUnblockSignals();
+	BackgroundWorkerInitializeConnection("regression", NULL, 0);
+
+	SetCurrentStatementStartTimestamp();
+	StartTransactionCommand();
+	SPI_connect();
+	PushActiveSnapshot(GetTransactionSnapshot());
+
+	regress_uw_add(rep, "gp_role=%s; ",
+				   Gp_role == GP_ROLE_UTILITY ? "utility" :
+				   Gp_role == GP_ROLE_DISPATCH ? "dispatch" : "execute");
+	regress_uw_try(rep, "read", "SELECT count(*) FROM pg_class");
+	regress_uw_try(rep, "write", "CREATE SCHEMA regress_uw_schema");
+	regress_uw_try(rep, "read-write", "SET TRANSACTION READ WRITE");
+	regress_uw_try(rep, "default off", "SET default_transaction_read_only = off");
+	regress_uw_try(rep, "write again", "CREATE SCHEMA regress_uw_schema");
+
+	SPI_finish();
+	PopActiveSnapshot();
+	CommitTransactionCommand();
+
+	rep->done = true;
+	dsm_detach(seg);
+	proc_exit(0);
+}
+
+PG_FUNCTION_INFO_V1(regress_utility_worker_probe);
+Datum
+regress_utility_worker_probe(PG_FUNCTION_ARGS)
+{
+	bool		flagged = PG_GETARG_BOOL(0);
+	BackgroundWorker worker;
+	BackgroundWorkerHandle *handle;
+	BgwHandleStatus status;
+	HeapTuple	proctup;
+	Datum		probin;
+	bool		isnull;
+	dsm_segment *seg;
+	RegressUWReport *rep;
+	char	   *result;
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(fcinfo->flinfo->fn_oid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", fcinfo->flinfo->fn_oid);
+	probin = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_probin, &isnull);
+	if (isnull)
+		elog(ERROR, "function %u has no library", fcinfo->flinfo->fn_oid);
+
+	seg = dsm_create(sizeof(RegressUWReport), 0);
+	rep = (RegressUWReport *) dsm_segment_address(seg);
+	memset(rep, 0, sizeof(*rep));
+
+	memset(&worker, 0, sizeof(worker));
+	snprintf(worker.bgw_name, BGW_MAXLEN, "regress utility worker");
+	snprintf(worker.bgw_type, BGW_MAXLEN, "regress utility worker");
+	worker.bgw_flags = BGWORKER_SHMEM_ACCESS |
+		BGWORKER_BACKEND_DATABASE_CONNECTION |
+		(flagged ? BGWORKER_WHPG_UTILITY_MODE : 0);
+	worker.bgw_start_time = BgWorkerStart_RecoveryFinished;
+	worker.bgw_restart_time = BGW_NEVER_RESTART;
+	/* the library path must fit in bgw_library_name */
+	if (strlen(TextDatumGetCString(probin)) >= BGW_MAXLEN)
+		elog(ERROR, "library path is too long for a background worker");
+	strlcpy(worker.bgw_library_name, TextDatumGetCString(probin), BGW_MAXLEN);
+	snprintf(worker.bgw_function_name, BGW_MAXLEN, "regress_utility_worker_main");
+	worker.bgw_main_arg = UInt32GetDatum(dsm_segment_handle(seg));
+	worker.bgw_notify_pid = MyProcPid;
+	ReleaseSysCache(proctup);
+
+	if (!RegisterDynamicBackgroundWorker(&worker, &handle))
+		elog(ERROR, "could not register the worker");
+	status = WaitForBackgroundWorkerShutdown(handle);
+	if (status != BGWH_STOPPED)
+		elog(ERROR, "the worker did not stop");
+
+	result = pstrdup(rep->done ? rep->text : "no report");
+	dsm_detach(seg);
+	PG_RETURN_TEXT_P(cstring_to_text(result));
 }

@@ -67,6 +67,17 @@
 #define BGWORKER_CLASS_PARALLEL					0x0010
 /* add additional bgworker classes here */
 
+/*
+ * WHPG: the worker runs in utility mode on any node, the coordinator included.
+ * It sees local state only (no distributed snapshot), never dispatches and is
+ * read-only. InitProcess() reads the flag, so set it at registration time.
+ *
+ * Such a worker may connect to a database on a segment or on a utility-mode
+ * postmaster. An older server ignores the flag, so check Gp_role in the worker.
+ * Kept away from the low-order bits, which upstream extends.
+ */
+#define BGWORKER_WHPG_UTILITY_MODE				0x1000
+
 
 typedef void (*bgworker_main_type) (Datum main_arg);
 typedef bool (*bgworker_start_rule) (Datum rule_arg);
@@ -137,6 +148,11 @@ extern void TerminateBackgroundWorker(BackgroundWorkerHandle *handle);
 
 /* This is valid in a running worker */
 extern PGDLLIMPORT BackgroundWorker *MyBgworkerEntry;
+
+/* WHPG: is this a background worker registered with BGWORKER_WHPG_UTILITY_MODE? */
+#define AmUtilityModeBackgroundWorker() \
+	(MyBgworkerEntry != NULL && \
+	 (MyBgworkerEntry->bgw_flags & BGWORKER_WHPG_UTILITY_MODE) != 0)
 
 /*
  * Connect to the specified database, as the specified user.  Only a worker

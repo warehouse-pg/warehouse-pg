@@ -6253,6 +6253,43 @@ MaxLivePostmasterChildren(void)
 }
 
 /*
+ * WHPG: refuse a database connection that a segment cannot serve.
+ *
+ * A segment postmaster runs in execute mode and its children inherit that
+ * role.  A worker that still carries it when it connects has no session to
+ * join, and a segment does not host sessions of its own.  The workers a
+ * segment does admit have changed identity before getting here: those
+ * registered with BGWORKER_WHPG_UTILITY_MODE run in utility mode (see
+ * InitProcess()) and a parallel worker carries its leader's session id.
+ * InitPostgres() would refuse the rest as well, but without saying which
+ * worker it was; name it here.  A worker bound to no database never reaches
+ * that check and is left alone.
+ */
+static void
+check_segment_connection(BackgroundWorker *worker, bool database_bound)
+{
+	if (database_bound &&
+		Gp_role == GP_ROLE_EXECUTE && gp_session_id < 0)
+		ereport(FATAL,
+				(errcode(ERRCODE_CANNOT_CONNECT_NOW),
+				 errmsg("background worker \"%s\" cannot connect to a database on a segment",
+						worker->bgw_name),
+				 errhint("Register the worker with BGWORKER_WHPG_UTILITY_MODE if it needs only the state of the node it runs on.")));
+}
+
+/*
+ * WHPG: a utility-mode worker is read-only.  Writes would stay on this node
+ * whatever the distribution of the table, so the worker cannot make them.
+ */
+static void
+make_utility_worker_read_only(void)
+{
+	if (AmUtilityModeBackgroundWorker())
+		SetConfigOption("default_transaction_read_only", "on",
+						PGC_INTERNAL, PGC_S_OVERRIDE);
+}
+
+/*
  * Connect background worker to a database.
  */
 void
@@ -6266,7 +6303,11 @@ BackgroundWorkerInitializeConnection(const char *dbname, const char *username, u
 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 				 errmsg("database connection requirement not indicated during registration")));
 
+	check_segment_connection(worker, dbname != NULL);
+
 	InitPostgres(dbname, InvalidOid, username, InvalidOid, NULL, (flags & BGWORKER_BYPASS_ALLOWCONN) != 0);
+
+	make_utility_worker_read_only();
 
 	/* it had better not gotten out of "init" mode yet */
 	if (!IsInitProcessingMode())
@@ -6289,7 +6330,11 @@ BackgroundWorkerInitializeConnectionByOid(Oid dboid, Oid useroid, uint32 flags)
 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 				 errmsg("database connection requirement not indicated during registration")));
 
+	check_segment_connection(worker, OidIsValid(dboid));
+
 	InitPostgres(NULL, dboid, NULL, useroid, NULL, (flags & BGWORKER_BYPASS_ALLOWCONN) != 0);
+
+	make_utility_worker_read_only();
 
 	/* it had better not gotten out of "init" mode yet */
 	if (!IsInitProcessingMode())

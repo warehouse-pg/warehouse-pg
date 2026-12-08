@@ -67,3 +67,4 @@
 /external_table_union_all_optimizer.out
 /external_table_optimizer.out
 /external_table_persistent_error_log_optimizer.out
+/gp_utility_mode_bgworker.out
