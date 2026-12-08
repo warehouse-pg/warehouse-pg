@@ -10,7 +10,6 @@ CREATE FUNCTION regress_utility_worker_probe(bool)
    RETURNS text
    AS '@libdir@/regress@DLSUFFIX@'
    LANGUAGE C STRICT;
-
 -- A flagged worker on the coordinator runs in utility mode and is read-only.
 SELECT regress_utility_worker_probe(true) ~ '^gp_role=utility; read: ok; write: cannot execute CREATE SCHEMA in a read-only transaction; read-write: cannot set transaction read-write mode in a utility-mode background worker; default off: ok; write again: cannot execute CREATE SCHEMA in a read-only transaction; $' AS coordinator_flagged;
  coordinator_flagged 
