@@ -71,6 +71,7 @@
 #include "utils/faultinjector.h"
 
 #include "cdb/cdbutil.h"
+#include "cdb/cdbvars.h"
 #include "cdb/cdbpartition.h"
 
 /*
@@ -689,14 +690,6 @@ RevalidateCachedQuery(CachedPlanSource *plansource, IntoClause *intoClause)
 									   plansource->param_types,
 									   plansource->num_params);
 
-	/* GPDB: For CTAS query, set its isCTAS to be true */
-	if (intoClause)
-	{
-		Assert(list_length(tlist) == 1);
-		Query *query = (Query *) linitial(tlist);
-		query->parentStmtType = PARENTSTMTTYPE_CTAS;
-	}
-
 	/* Release snapshot if we got one */
 	if (snapshot_set)
 		PopActiveSnapshot();
@@ -781,6 +774,28 @@ RevalidateCachedQuery(CachedPlanSource *plansource, IntoClause *intoClause)
 	 */
 
 	plansource->is_valid = true;
+
+	/*
+	 * GPDB: mark the prepared SELECT as the source of a CTAS, and apply the
+	 * DISTRIBUTED clause, on the returned transient tree only.  The cached
+	 * query_list must stay unmarked for a plain EXECUTE.
+	 *
+	 * Only a single SELECT can be the source of a CTAS; ExecuteQuery()
+	 * rejects anything else, including a rule-expanded multi-query list.
+	 */
+	if (intoClause && list_length(tlist) == 1)
+	{
+		Query	   *query = (Query *) linitial(tlist);
+
+		if (query->commandType == CMD_SELECT)
+		{
+			query->parentStmtType = PARENTSTMTTYPE_CTAS;
+
+			if (intoClause->distributedBy != NULL &&
+				Gp_role == GP_ROLE_DISPATCH)
+				setQryDistributionPolicy(intoClause, query);
+		}
+	}
 
 	/* Return transient copy of querytrees for possible use in planning */
 	return tlist;
