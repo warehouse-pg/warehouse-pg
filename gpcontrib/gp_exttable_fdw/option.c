@@ -49,6 +49,7 @@ static const GpExttableFdwMustOption gp_exttable_fdw_must_options[] = {
  */
 static bool is_must_option(const char *keyword, Oid context);
 static void is_valid_locationuris(List *location_list, bool is_writable);
+static void is_valid_locationuri(Uri *uri, bool is_writable);
 static void is_valid_rejectlimit(const char *reject_limit_type, const int32 reject_limit);
 
 /*
@@ -230,11 +231,34 @@ is_must_option(const char *keyword, Oid context)
 static void
 is_valid_locationuris(List *location_list, bool is_writable)
 {
-	ListCell	*first_uri = list_head(location_list);
-	Value		*v = lfirst(first_uri);
-	char		*uri_str = pstrdup(v->val.str);
-	Uri		*uri = ParseExternalTableUri(uri_str);
+	ListCell	*cell;
 
+	/*
+	 * Authorize every URI in the list, not just the first one.  Otherwise a
+	 * URI the role may use could let an unauthorized one through in a later
+	 * element - for example a 'file' URI, which the executor opens with the
+	 * privilege of the segment OS account.
+	 */
+	foreach(cell, location_list)
+	{
+		Value	*v = lfirst(cell);
+		char	*uri_str = pstrdup(v->val.str);
+		Uri	*uri = ParseExternalTableUri(uri_str);
+
+		is_valid_locationuri(uri, is_writable);
+
+		FreeExternalTableUri(uri);
+		pfree(uri_str);
+	}
+}
+
+/*
+ * Check that the current role is allowed to create an external table that
+ * uses this URI's protocol.  Raises an ERROR otherwise.
+ */
+static void
+is_valid_locationuri(Uri *uri, bool is_writable)
+{
 	if (uri->protocol == URI_FILE)
 	{
 		ereport(ERROR,
@@ -330,9 +354,6 @@ is_valid_locationuris(List *location_list, bool is_writable)
 
 	 	ReleaseSysCache(tuple);
 	}
-				
-	FreeExternalTableUri(uri);
-	pfree(uri_str);
 }
 
 /* Don't reuse VerifyRejectLimit() because here it can't Assert() */
