@@ -216,6 +216,24 @@ class PgReplicationSlot:
 
         return True
 
+    def wal_is_lost(self):
+        """
+        Whether the slot exists and its wal_status is 'lost': the WAL it reserved has been removed. A standby can
+        never catch up from such a slot again.
+        """
+        logger.debug('Checking the WAL status of slot {} for host:{}, port:{}'.format(self.name, self.host, self.port))
+        sql = "SELECT count(*) FROM pg_catalog.pg_replication_slots WHERE slot_name = '{}' AND wal_status = 'lost'".\
+            format(self.name)
+        try:
+            dburl = dbconn.DbURL(hostname=self.host, port=self.port)
+            with closing(dbconn.connect(dburl, utility=True, encoding='UTF8')) as conn:
+                count = dbconn.querySingleton(conn, sql)
+        except Exception as ex:
+            raise Exception("Failed to query pg_replication_slots for host:{}, port:{}: {}".
+                            format(self.host, self.port, str(ex)))
+
+        return count > 0
+
     def drop_slot(self):
         logger.debug("Dropping slot {} for host:{}, port:{}".format(self.name, self.host, self.port))
         sql = "SELECT pg_drop_replication_slot('{}');".format(self.name)
