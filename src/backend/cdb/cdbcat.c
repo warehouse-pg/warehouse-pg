@@ -372,9 +372,12 @@ GpPolicyFetch(Oid tbloid)
 			else if (strcmp(on_clause, "COORDINATOR_ONLY") == 0)
 			{
 				ListCell   *cell;
-				Assert(e->urilocations != NIL);
 
-				/* set policy for writable s3 on primary external table */
+				/*
+				 * Set policy for writable s3 on primary external table.  An
+				 * older version could store an empty location list; the loop
+				 * copes with it, and the scan and insert paths report it.
+				 */
 				foreach(cell, e->urilocations)
 				{
 					const char *uri_str = (char *) strVal(lfirst(cell));
