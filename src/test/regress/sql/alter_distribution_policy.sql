@@ -545,3 +545,128 @@ DROP TABLE t_reorganize_false;
 CREATE TABLE atsdby_multiple(i int, j int);
 ALTER TABLE atsdby_multiple SET DISTRIBUTED BY(j), ADD COLUMN k int;
 ALTER TABLE atsdby_multiple SET WITH (reorganize=true), ADD COLUMN k int;
+
+-- WHPG: a row value of a table's type, formed before a column was dropped and
+-- kept in another table or in a view, has to stay readable after the table is
+-- rewritten to redistribute it.  The value still contains the dropped column,
+-- so the length and alignment that pg_attribute records for that column must
+-- not change underneath it.
+create table atsdb_rt_heap (a int, junk bytea, junk8 int8, junk1 "char", b text) distributed by (a);
+create table atsdb_rt_ao (a int, junk bytea, junk8 int8, junk1 "char", b text) with (appendonly=true) distributed by (a);
+create table atsdb_rt_aoco (a int, junk bytea, junk8 int8, junk1 "char", b text)
+  with (appendonly=true, orientation=column, compresstype=rle_type) distributed by (a);
+create table atsdb_rt_holder (id int, h atsdb_rt_heap, o atsdb_rt_ao, c atsdb_rt_aoco) distributed by (id);
+insert into atsdb_rt_holder values
+  (1, row(1, '\x4141410d50574e4544', 8, 'c', 'visible'), null, null),
+  (2, null, row(1, '\x4141410d50574e4544', 8, 'c', 'visible'), null),
+  (3, null, null, row(1, '\x4141410d50574e4544', 8, 'c', 'visible'));
+create view atsdb_rt_view as
+  select ('(1,\x4141410d50574e4544,8,c,visible)'::atsdb_rt_heap).b as h,
+         ('(1,\x4141410d50574e4544,8,c,visible)'::atsdb_rt_ao).b as o,
+         ('(1,\x4141410d50574e4544,8,c,visible)'::atsdb_rt_aoco).b as c;
+insert into atsdb_rt_heap select g, 'junk', g, 'j', 'row ' || g from generate_series(1, 20) g;
+insert into atsdb_rt_ao select * from atsdb_rt_heap;
+insert into atsdb_rt_aoco select * from atsdb_rt_heap;
+alter table atsdb_rt_heap drop column junk, drop column junk8, drop column junk1;
+alter table atsdb_rt_ao drop column junk, drop column junk8, drop column junk1;
+alter table atsdb_rt_aoco drop column junk, drop column junk8, drop column junk1;
+alter table atsdb_rt_heap set with (reorganize=true);
+alter table atsdb_rt_ao set with (reorganize=true);
+alter table atsdb_rt_aoco set with (reorganize=true);
+alter table atsdb_rt_heap set distributed by (b);
+alter table atsdb_rt_ao set distributed by (b);
+alter table atsdb_rt_aoco set distributed by (b);
+alter table atsdb_rt_ao set with (reorganize=true) distributed randomly;
+-- the dropped columns keep their length and alignment, on every node
+select c.relname, a.attnum, a.attlen, a.attbyval, a.attalign
+  from pg_attribute a join pg_class c on c.oid = a.attrelid
+  where c.relname in ('atsdb_rt_heap', 'atsdb_rt_ao', 'atsdb_rt_aoco') and a.attisdropped
+  order by 1, 2;
+select count(*) as differing_on_segments
+  from gp_dist_random('pg_attribute') s join pg_attribute a on a.attrelid = s.attrelid and a.attnum = s.attnum
+  where a.attrelid in ('atsdb_rt_heap'::regclass, 'atsdb_rt_ao'::regclass, 'atsdb_rt_aoco'::regclass)
+    and (s.attlen, s.attbyval, s.attalign) is distinct from (a.attlen, a.attbyval, a.attalign);
+select id, (h).b, (o).b, (c).b from atsdb_rt_holder order by id;
+select * from atsdb_rt_view;
+-- the tables themselves
+insert into atsdb_rt_heap values (21, 'row 21');
+insert into atsdb_rt_ao values (21, 'row 21');
+insert into atsdb_rt_aoco values (21, 'row 21');
+update atsdb_rt_ao set b = b || '!' where a <= 5;
+delete from atsdb_rt_ao where a > 15 and a <= 20;
+vacuum atsdb_rt_ao;
+select (select count(*) || ' ' || sum(a) from atsdb_rt_heap where b like 'row %') as heap,
+       (select count(*) || ' ' || sum(a) from atsdb_rt_ao where b like 'row %') as ao,
+       (select count(*) || ' ' || sum(a) from atsdb_rt_aoco where b like 'row %') as aoco;
+-- DML and VACUUM on the heap and column-oriented tables too
+update atsdb_rt_heap set b = b || '!' where a <= 5;
+delete from atsdb_rt_heap where a > 15 and a <= 20;
+vacuum atsdb_rt_heap;
+update atsdb_rt_aoco set b = b || '!' where a <= 5;
+delete from atsdb_rt_aoco where a > 15 and a <= 20;
+vacuum atsdb_rt_aoco;
+select (select count(*) || ' ' || sum(a) from atsdb_rt_heap where b like 'row %') as heap,
+       (select count(*) || ' ' || sum(a) from atsdb_rt_aoco where b like 'row %') as aoco;
+-- the same through EXPAND TABLE
+-- start_ignore
+create extension if not exists gp_debug_numsegments;
+-- end_ignore
+select gp_debug_set_create_table_default_numsegments(2);
+create table atsdb_rt_exp (a int, junk bytea, b text) with (appendonly=true) distributed by (a);
+select gp_debug_reset_create_table_default_numsegments();
+create table atsdb_rt_exp_holder (id int, o atsdb_rt_exp) distributed by (id);
+insert into atsdb_rt_exp_holder values (1, row(1, '\x4141410d50574e4544', 'visible'));
+insert into atsdb_rt_exp select g, 'junk', 'row ' || g from generate_series(1, 20) g;
+alter table atsdb_rt_exp drop column junk;
+alter table atsdb_rt_exp expand table;
+select numsegments from gp_distribution_policy where localoid = 'atsdb_rt_exp'::regclass;
+select a.attlen, a.attbyval, a.attalign from pg_attribute a
+  where a.attrelid = 'atsdb_rt_exp'::regclass and a.attisdropped;
+select (o).b from atsdb_rt_exp_holder;
+select count(*), sum(a) from atsdb_rt_exp where b like 'row %';
+-- and for the leaves of a partitioned table: heap, AO row and AO column
+create table atsdb_rt_part (a int, junk bytea, b text) distributed by (a)
+  partition by range (a)
+  (partition heap start (0) end (10),
+   partition ao start (10) end (20) with (appendonly=true),
+   partition aoco start (20) end (30) with (appendonly=true, orientation=column));
+create table atsdb_rt_part_holder (id int, h atsdb_rt_part_1_prt_heap, o atsdb_rt_part_1_prt_ao, c atsdb_rt_part_1_prt_aoco) distributed by (id);
+insert into atsdb_rt_part_holder values
+  (1, row(1, '\x4141410d50574e4544', 'visible'), row(11, '\x4141410d50574e4544', 'visible'), row(21, '\x4141410d50574e4544', 'visible'));
+insert into atsdb_rt_part select g, 'junk', 'row ' || g from generate_series(0, 29) g;
+alter table atsdb_rt_part drop column junk;
+alter table atsdb_rt_part set with (reorganize=true);
+alter table atsdb_rt_part set distributed by (b);
+select c.relname, a.attlen, a.attbyval, a.attalign
+  from pg_attribute a join pg_class c on c.oid = a.attrelid
+  where c.relname like 'atsdb\_rt\_part%' and a.attisdropped
+  order by 1;
+select (h).b, (o).b, (c).b from atsdb_rt_part_holder;
+insert into atsdb_rt_part select g, 'new ' || g from generate_series(0, 29) g;
+select count(*), sum(a) from atsdb_rt_part where b like 'row %';
+-- a column-oriented table whose first column is dropped: a fetch through an
+-- index that needs no column, such as count(*), reads the first column
+create table atsdb_rt_aoco1 (junk bytea, a int, junk8 int8, b text)
+  with (appendonly=true, orientation=column) distributed by (a);
+create table atsdb_rt_aoco1_holder (id int, v atsdb_rt_aoco1) distributed by (id);
+insert into atsdb_rt_aoco1_holder values (1, row('\x4141410d50574e4544', 1, 8, 'visible'));
+insert into atsdb_rt_aoco1 select 'junk', g, g, 'row ' || g from generate_series(1, 20) g;
+create index atsdb_rt_aoco1_a on atsdb_rt_aoco1 (a);
+alter table atsdb_rt_aoco1 drop column junk, drop column junk8;
+alter table atsdb_rt_aoco1 set with (reorganize=true);
+alter table atsdb_rt_aoco1 set distributed by (b);
+select a.attnum, a.attlen, a.attbyval, a.attalign from pg_attribute a
+  where a.attrelid = 'atsdb_rt_aoco1'::regclass and a.attisdropped order by 1;
+select (v).b from atsdb_rt_aoco1_holder;
+insert into atsdb_rt_aoco1 values (21, 'row 21');
+update atsdb_rt_aoco1 set b = b || '!' where a <= 5;
+delete from atsdb_rt_aoco1 where a > 15 and a <= 20;
+vacuum atsdb_rt_aoco1;
+select count(*), sum(a) from atsdb_rt_aoco1 where b like 'row %';
+select count(*) from atsdb_rt_aoco1;
+set enable_seqscan = off;
+select count(*) from atsdb_rt_aoco1 where a between 1 and 10;
+reset enable_seqscan;
+drop view atsdb_rt_view;
+drop table atsdb_rt_holder, atsdb_rt_exp_holder, atsdb_rt_part_holder, atsdb_rt_aoco1_holder;
+drop table atsdb_rt_heap, atsdb_rt_ao, atsdb_rt_aoco, atsdb_rt_exp, atsdb_rt_part, atsdb_rt_aoco1;

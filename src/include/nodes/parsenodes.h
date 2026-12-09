@@ -584,12 +584,26 @@ typedef struct ColumnDef
 	char		storage;		/* attstorage setting, or 0 for default */
 	Node	   *raw_default;	/* default value (untransformed parse tree) */
 	Node	   *cooked_default; /* default value (transformed expr tree) */
+
 	CollateClause *collClause;	/* untransformed COLLATE spec, if any */
 	Oid			collOid;		/* collation OID (InvalidOid if not set) */
 	List	   *constraints;	/* other constraints on column */
 	List	   *encoding;		/* ENCODING clause */
 	List	   *fdwoptions;		/* per-column FDW options */
 	int			location;		/* parse location, or -1 if none/unknown */
+
+	/*
+	 * WHPG: the column stands in for a dropped column of a table whose rows
+	 * are copied into the new table, and takes that column's length, by-value
+	 * flag and alignment instead of its own type's.  Such a column only ever
+	 * holds NULLs.  See prebuild_temp_table().  droppedAttlen is an int, not
+	 * an int16 like attlen, because the binary node serialization writes and
+	 * reads int fields as four bytes.
+	 */
+	bool		droppedStandin;
+	int			droppedAttlen;
+	bool		droppedAttbyval;
+	char		droppedAttalign;
 } ColumnDef;
 
 /*
