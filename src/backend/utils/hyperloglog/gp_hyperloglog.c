@@ -171,8 +171,11 @@ gp_hll_decompress_dense_unpacked(GpHLLCounter hloglog)
 	memcpy(htemp, hloglog, sizeof(GpHLLData));
 
 	/* decompress the data */
-	pglz_decompress(hloglog->data, VARSIZE_ANY(hloglog) - sizeof(GpHLLData),
-					(char *) &htemp->data, data_rawsize, true);
+	if (pglz_decompress(hloglog->data, VARSIZE_ANY(hloglog) - sizeof(GpHLLData),
+						(char *) &htemp->data, data_rawsize, true) < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("compressed data is corrupted")));
 
 	hloglog = htemp;
 
@@ -725,8 +728,14 @@ gp_hll_decompress_dense(GpHLLCounter hloglog)
     memset(dest,0,data_rawsize);
 
     /* decompress the data */
-    pglz_decompress(hloglog->data, VARSIZE_ANY(hloglog) - sizeof(GpHLLData),
-					dest, data_rawsize, true);
+    if (pglz_decompress(hloglog->data, VARSIZE_ANY(hloglog) - sizeof(GpHLLData),
+						dest, data_rawsize, true) < 0)
+    {
+        free(dest);
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("compressed data is corrupted")));
+    }
 
     /* copy the struct internals but not the data into a counter with enough 
      * space for the uncompressed data  */
@@ -1177,7 +1186,7 @@ gp_hyperloglog_in(PG_FUNCTION_ARGS)
 		 * bytes when unpacked, ceil(POW2(b) * binbits / 8) when bit-packed
 		 * (plus one byte, as the register-extract macro reads one byte past the
 		 * last register).  A compressed counter (b < 0) stores fewer,
-		 * lz-compressed bytes and is bounded instead by |b| above, so skip it.
+		 * lz-compressed bytes and is checked separately below.
 		 */
 		if (hll->b > 0)
 		{
@@ -1195,6 +1204,25 @@ gp_hyperloglog_in(PG_FUNCTION_ARGS)
 						 errmsg("invalid input syntax for type %s", "gp_hyperloglog_estimator"),
 						 errdetail("Decoded length %d is too short for a %ld-register counter.",
 								   res, m)));
+		}
+
+		/*
+		 * A compressed counter (b < 0) is only ever produced by
+		 * gp_hll_compress_dense*(), which leave it in format PACKED.  Require
+		 * that: gp_hll_unpack() returns an UNPACKED or UNPACKED_UNPACKED
+		 * counter as is, without decompressing it, and the estimate then
+		 * computes POW2(b) and indexes alpham[] with the negative b.  Its
+		 * payload is bounded by |b| above and by the caller-supplied lengths
+		 * pglz_decompress() is given.
+		 */
+		else if (hll->b < 0)
+		{
+			if (hll->format != PACKED)
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+						 errmsg("invalid input syntax for type %s", "gp_hyperloglog_estimator"),
+						 errdetail("Compressed counter has format %u, expected %d.",
+								   hll->format, PACKED)));
 		}
 	}
 
