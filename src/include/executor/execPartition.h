@@ -47,6 +47,17 @@ typedef struct PartitionRoutingInfo
 	 * is required between root and partition.
 	 */
 	TupleTableSlot *pi_PartitionTupleSlot;
+
+	/*
+	 * WHPG: for a GPORCA DELETE through a Dynamic Scan, which projects only
+	 * some of the columns, the map from that scan's tuple descriptor
+	 * (pi_DeleteScanDesc) to the partition's, and a slot of the partition's
+	 * type to hold the converted tuple.  Built on first use by
+	 * ExecFindPartition() to check a DEFAULT partition's constraint.
+	 */
+	TupleDesc	pi_DeleteScanDesc;
+	AttrNumber *pi_DeleteScanMap;
+	TupleTableSlot *pi_DeleteScanSlot;
 } PartitionRoutingInfo;
 
 /*
