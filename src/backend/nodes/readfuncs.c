@@ -2183,6 +2183,11 @@ _readColumnDef(void)
 	READ_NODE_FIELD(fdwoptions);
 	READ_LOCATION_FIELD(location);
 
+	READ_BOOL_FIELD(droppedStandin);
+	READ_INT_FIELD(droppedAttlen);
+	READ_BOOL_FIELD(droppedAttbyval);
+	READ_CHAR_FIELD(droppedAttalign);
+
 	READ_DONE();
 }
 

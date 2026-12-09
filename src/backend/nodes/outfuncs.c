@@ -4290,6 +4290,11 @@ _outColumnDef(StringInfo str, const ColumnDef *node)
 	WRITE_NODE_FIELD(encoding);
 	WRITE_NODE_FIELD(fdwoptions);
 	WRITE_LOCATION_FIELD(location);
+
+	WRITE_BOOL_FIELD(droppedStandin);
+	WRITE_INT_FIELD(droppedAttlen);
+	WRITE_BOOL_FIELD(droppedAttbyval);
+	WRITE_CHAR_FIELD(droppedAttalign);
 }
 
 static void
