@@ -1078,7 +1078,7 @@ gp_hyperloglog_get_estimate(PG_FUNCTION_ARGS)
 Datum
 gp_hyperloglog_out(PG_FUNCTION_ARGS)
 {
-	int16   datalen, resultlen, res;
+	int		datalen, resultlen, res;
 	char     *result;
 	bytea    *data = PG_GETARG_BYTEA_P(0);
 
@@ -1101,7 +1101,7 @@ gp_hyperloglog_in(PG_FUNCTION_ARGS)
 {
 	bytea      *result;
 	char       *data = PG_GETARG_CSTRING(0);
-	int16      datalen, resultlen, res;
+	int		datalen, resultlen, res;
 
 	datalen = strlen(data);
 	resultlen = pg_b64_dec_len(datalen);
@@ -1154,18 +1154,20 @@ gp_hyperloglog_in(PG_FUNCTION_ARGS)
 	 *
 	 * b is int8_t: a negative value marks an lz-compressed counter whose real
 	 * index-bit count is its magnitude, so test |b|, computed in int to avoid
-	 * overflow on INT8_MIN.
+	 * overflow on INT8_MIN.  The upper bound is alpham[]'s, not
+	 * MAX_INDEX_BITS: the estimate indexes alpham[] with b, and it has only
+	 * ALPHAM_BOUND entries.
 	 */
 	{
 		GpHLLCounter hll = (GpHLLCounter) result;
 		int			nbits = hll->b < 0 ? -(int) hll->b : hll->b;
 
-		if (nbits < MIN_INDEX_BITS || nbits > MAX_INDEX_BITS)
+		if (nbits < MIN_INDEX_BITS || nbits >= ALPHAM_BOUND)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
 					 errmsg("invalid input syntax for type %s", "gp_hyperloglog_estimator"),
 					 errdetail("Number of index bits %d is outside the valid range %d..%d.",
-							   nbits, MIN_INDEX_BITS, MAX_INDEX_BITS)));
+							   nbits, MIN_INDEX_BITS, ALPHAM_BOUND - 1)));
 
 		if (hll->binbits < MIN_BINBITS || hll->binbits > MAX_BINBITS)
 			ereport(ERROR,
