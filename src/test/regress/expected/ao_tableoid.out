@@ -1,0 +1,118 @@
+--
+-- WHPG: the tableoid system column of rows fetched from append-optimized
+-- tables by an index scan, a bitmap heap scan or a sample scan.  The AO and
+-- AOCO access methods used to leave the slot's table OID unset on these
+-- paths, so tableoid read 0; GPORCA's partitioned UPDATE takes the source
+-- leaf of each row from it.
+--
+set optimizer = off;
+create table aot_row (k int, a int, c int) with (appendonly = true)
+  distributed by (k)
+  partition by range (a) (start (0) end (20) every (10));
+create table aot_col (k int, a int, c int)
+  with (appendonly = true, orientation = column)
+  distributed by (k)
+  partition by range (a) (start (0) end (20) every (10));
+create index on aot_row (c);
+create index on aot_col (c);
+insert into aot_row select g, g % 20, g % 100 from generate_series(1, 2000) g;
+insert into aot_col select * from aot_row;
+analyze aot_row;
+analyze aot_col;
+set enable_seqscan = off;
+-- index scan
+set enable_bitmapscan = off;
+explain (costs off) select tableoid::regclass, count(*) from aot_row where c in (5, 15) group by 1;
+                                       QUERY PLAN                                        
+-----------------------------------------------------------------------------------------
+ Finalize GroupAggregate
+   Group Key: ((aot_row_1_prt_1.tableoid)::regclass)
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         Merge Key: ((aot_row_1_prt_1.tableoid)::regclass)
+         ->  Sort
+               Sort Key: ((aot_row_1_prt_1.tableoid)::regclass)
+               ->  Partial HashAggregate
+                     Group Key: ((aot_row_1_prt_1.tableoid)::regclass)
+                     ->  Append
+                           ->  Index Scan using aot_row_1_prt_1_c_idx on aot_row_1_prt_1
+                                 Index Cond: (c = ANY ('{5,15}'::integer[]))
+                           ->  Index Scan using aot_row_1_prt_2_c_idx on aot_row_1_prt_2
+                                 Index Cond: (c = ANY ('{5,15}'::integer[]))
+ Optimizer: Postgres-based planner
+(14 rows)
+
+select tableoid::regclass, count(*) from aot_row where c in (5, 15) group by 1 order by 1;
+    tableoid     | count 
+-----------------+-------
+ aot_row_1_prt_1 |    20
+ aot_row_1_prt_2 |    20
+(2 rows)
+
+select tableoid::regclass, count(*) from aot_col where c in (5, 15) group by 1 order by 1;
+    tableoid     | count 
+-----------------+-------
+ aot_col_1_prt_1 |    20
+ aot_col_1_prt_2 |    20
+(2 rows)
+
+reset enable_bitmapscan;
+-- bitmap heap scan
+set enable_indexscan = off;
+explain (costs off) select tableoid::regclass, count(*) from aot_row where c in (5, 15) group by 1;
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize GroupAggregate
+   Group Key: ((aot_row_1_prt_1.tableoid)::regclass)
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         Merge Key: ((aot_row_1_prt_1.tableoid)::regclass)
+         ->  Sort
+               Sort Key: ((aot_row_1_prt_1.tableoid)::regclass)
+               ->  Partial HashAggregate
+                     Group Key: ((aot_row_1_prt_1.tableoid)::regclass)
+                     ->  Append
+                           ->  Bitmap Heap Scan on aot_row_1_prt_1
+                                 Recheck Cond: (c = ANY ('{5,15}'::integer[]))
+                                 ->  Bitmap Index Scan on aot_row_1_prt_1_c_idx
+                                       Index Cond: (c = ANY ('{5,15}'::integer[]))
+                           ->  Bitmap Heap Scan on aot_row_1_prt_2
+                                 Recheck Cond: (c = ANY ('{5,15}'::integer[]))
+                                 ->  Bitmap Index Scan on aot_row_1_prt_2_c_idx
+                                       Index Cond: (c = ANY ('{5,15}'::integer[]))
+ Optimizer: Postgres-based planner
+(18 rows)
+
+select tableoid::regclass, count(*) from aot_row where c in (5, 15) group by 1 order by 1;
+    tableoid     | count 
+-----------------+-------
+ aot_row_1_prt_1 |    20
+ aot_row_1_prt_2 |    20
+(2 rows)
+
+select tableoid::regclass, count(*) from aot_col where c in (5, 15) group by 1 order by 1;
+    tableoid     | count 
+-----------------+-------
+ aot_col_1_prt_1 |    20
+ aot_col_1_prt_2 |    20
+(2 rows)
+
+reset enable_indexscan;
+reset enable_seqscan;
+-- sample scan: every sampled row names its own table
+select count(*) > 0 as sampled,
+       count(*) filter (where tableoid <> 'aot_row_1_prt_1'::regclass) as wrong
+  from aot_row_1_prt_1 tablesample system (50) repeatable (1);
+ sampled | wrong 
+---------+-------
+ t       |     0
+(1 row)
+
+select count(*) > 0 as sampled,
+       count(*) filter (where tableoid <> 'aot_col_1_prt_1'::regclass) as wrong
+  from aot_col_1_prt_1 tablesample bernoulli (50) repeatable (1);
+ sampled | wrong 
+---------+-------
+ t       |     0
+(1 row)
+
+reset optimizer;
+drop table aot_row, aot_col;
