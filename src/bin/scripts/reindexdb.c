@@ -404,7 +404,7 @@ reindex_system_catalogs(const ConnParams *cparams,
 	appendPQExpBufferStr(&sql, " SYSTEM ");
 	if (concurrently)
 		appendPQExpBuffer(&sql, "CONCURRENTLY ");
-	appendPQExpBufferStr(&sql, fmtId(PQdb(conn)));
+	appendPQExpBufferStr(&sql, fmtIdEnc(PQdb(conn), PQclientEncoding(conn)));
 	appendPQExpBufferChar(&sql, ';');
 
 	if (!executeMaintenanceCommand(conn, sql.data, echo))
