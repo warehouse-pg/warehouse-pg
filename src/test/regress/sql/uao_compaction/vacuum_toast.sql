@@ -48,6 +48,5 @@ SELECT count(*),
 	   count(*) FILTER (WHERE c = repeat(md5((CASE WHEN a > 90 THEN a + 1000 ELSE a END)::text), 400)) AS intact
 FROM uao_vacuum_toast;
 
-DROP TABLE uao_vacuum_toast;
 DROP FUNCTION uao_vacuum_toast_values();
 DROP FUNCTION uao_vacuum_toast_filenodes();
