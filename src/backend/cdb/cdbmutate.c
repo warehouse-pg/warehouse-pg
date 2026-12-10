@@ -16,6 +16,7 @@
 #include "postgres.h"
 
 #include "access/relation.h"
+#include "access/stratnum.h"
 #include "access/xact.h"
 #include "parser/parsetree.h"	/* for rt_fetch() */
 #include "optimizer/planmain.h"
@@ -29,12 +30,17 @@
 #include "optimizer/optimizer.h"
 #include "optimizer/pathnode.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
 
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_partitioned_table.h"
+#include "catalog/pg_opfamily.h"
+#include "miscadmin.h"
+#include "catalog/pg_inherits.h"
 
 #include "cdb/cdbhash.h"
 #include "cdb/cdbllize.h"
@@ -213,6 +219,17 @@ getExprListFromTargetList(List *tlist,
  * cdbmutate_warn_ctid_without_segid() warns the user if the plan refers to a
  * partitioned table's ctid column without also referencing its
  * gp_segment_id column.
+ *
+ * A ctid is unique only within one segment.  The rel counts as having its
+ * segment named when gp_segment_id is referenced, or when its restriction
+ * clauses fix every distribution key column to values, so that each row's
+ * key names its segment (see ctid_rel_located_by_key()); the latter not for
+ * a table with partitions or inheritance children, where one segment holds a
+ * set of ctids per member (ctid_rel_is_member_set()).  A ctid that is only
+ * tested with IS [NOT] NULL does not pick rows and is not counted.  This
+ * check runs after the planner's own rewrites (constant folding, function
+ * inlining, sub-select simplification, row-level security), so it sees the
+ * statement as it will run.
  * ----------------------------------------------------------------------- *
  */
 typedef struct ctid_inventory_context
@@ -246,6 +263,196 @@ ctid_inventory_walker(Node *node, ctid_inventory_context *inv)
 		return false;
 	}
 	return plan_tree_walker(node, ctid_inventory_walker, inv, true);
+}
+
+/*
+ * Helpers for ctid_rel_located_by_key().
+ */
+
+/* Is node the given column of the rel, at this query level? */
+static bool
+ctid_is_rel_column(Node *node, RelOptInfo *rel, AttrNumber attno)
+{
+	node = strip_implicit_coercions(node);
+	return IsA(node, Var) &&
+		((Var *) node)->varno == rel->relid &&
+		((Var *) node)->varattno == attno &&
+		((Var *) node)->varlevelsup == 0;
+}
+
+/* Does the expression contain a value produced by a sub-select? */
+static bool
+ctid_contains_subselect_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXEC)
+		return true;
+	if (IsA(node, SubPlan) || IsA(node, AlternativeSubPlan) || IsA(node, SubLink))
+		return true;
+	return expression_tree_walker(node, ctid_contains_subselect_walker, context);
+}
+
+/*
+ * A value the statement supplies: no Vars, no volatile functions.  When
+ * 'one_value' is false the expression may yield several values (the array of
+ * an IN list), and then it must not come from a sub-select either: a list
+ * read from a table can cover every key and locates nothing.
+ */
+static bool
+ctid_is_key_value(Node *node, bool one_value)
+{
+	if (contain_var_clause(node) || contain_volatile_functions(node))
+		return false;
+	if (!one_value && ctid_contains_subselect_walker(node, NULL))
+		return false;
+	return true;
+}
+
+/*
+ * May an equality with input collation inputcollid count as fixing a
+ * distribution key?  Only under a deterministic collation: cdbhash() hashes
+ * every value with the default collation, not the column's, so values equal
+ * under a nondeterministic collation (for example case-insensitive), even the
+ * column's own, can be stored as different strings and hash to different
+ * segments.
+ */
+static bool
+ctid_collation_ok(Oid inputcollid)
+{
+	return !OidIsValid(inputcollid) ||
+		get_collation_isdeterministic(inputcollid);
+}
+
+/*
+ * Does the clause fix the given key column of the rel to values?
+ *   column = value             (equality of the column's distribution opclass)
+ *   column IN (list), column = ANY (array)
+ *   an OR whose every arm is one of these for the same column
+ */
+static bool
+ctid_clause_fixes_key(Node *clause, RelOptInfo *rel, AttrNumber attno, Oid opfamily)
+{
+	if (is_opclause(clause))
+	{
+		OpExpr	   *op = (OpExpr *) clause;
+		Node	   *other;
+
+		if (list_length(op->args) != 2 ||
+			get_op_opfamily_strategy(op->opno, opfamily) != HTEqualStrategyNumber ||
+			!ctid_collation_ok(op->inputcollid))
+			return false;
+		if (ctid_is_rel_column(linitial(op->args), rel, attno))
+			other = lsecond(op->args);
+		else if (ctid_is_rel_column(lsecond(op->args), rel, attno))
+			other = linitial(op->args);
+		else
+			return false;
+		return ctid_is_key_value(other, true);
+	}
+
+	if (IsA(clause, ScalarArrayOpExpr))
+	{
+		ScalarArrayOpExpr *saop = (ScalarArrayOpExpr *) clause;
+
+		return saop->useOr &&
+			list_length(saop->args) == 2 &&
+			get_op_opfamily_strategy(saop->opno, opfamily) == HTEqualStrategyNumber &&
+			ctid_collation_ok(saop->inputcollid) &&
+			ctid_is_rel_column(linitial(saop->args), rel, attno) &&
+			ctid_is_key_value(lsecond(saop->args), false);
+	}
+
+	if (is_orclause(clause))
+	{
+		ListCell   *lc;
+
+		foreach(lc, ((BoolExpr *) clause)->args)
+		{
+			if (!ctid_clause_fixes_key((Node *) lfirst(lc), rel, attno, opfamily))
+				return false;
+		}
+		return true;
+	}
+
+	return false;
+}
+
+/*
+ * Does the range table entry stand for a table together with its partitions
+ * or inheritance children?  Each member has its own ctids, so one segment can
+ * hold several rows with the same ctid, and a distribution key value does not
+ * name one row.  (A partitioned table's partitions are its children in
+ * pg_inherits.)
+ */
+static bool
+ctid_rte_has_members(RangeTblEntry *rte)
+{
+	return rte->rtekind == RTE_RELATION && rte->inh && has_subclass(rte->relid);
+}
+
+/*
+ * The planner's view of the same: a rel whose table has partitions or
+ * inheritance children, or one member of the target table of an UPDATE or
+ * DELETE on such a table, which inheritance_planner() plans one member at a
+ * time (it marks those with inhTargetKind, as
+ * relation_excluded_by_constraints() relies on).
+ */
+static bool
+ctid_rel_is_member_set(PlannerInfo *root, RelOptInfo *rel)
+{
+	return ctid_rte_has_members(root->simple_rte_array[rel->relid]) ||
+		(rel->relid == (Index) root->parse->resultRelation &&
+		 root->inhTargetKind != INHKIND_NONE);
+}
+
+/*
+ * ctid_rel_located_by_key() -- do the rel's own restriction clauses fix its
+ * whole distribution key to values?
+ *
+ * True when the rel is hash-distributed and every distribution key column is
+ * fixed, with the equality operator of its distribution opclass under a
+ * deterministic collation (ctid_collation_ok()), to a value or
+ * a list of values the statement supplies: a constant, a parameter, an
+ * expression of those, a single-valued sub-select, an IN list, = ANY (array),
+ * or an OR of such equalities.  Each row the statement can reach then has a
+ * key that names its segment, so the ctid identifies at most one row per key
+ * -- the row is located, as with gp_segment_id.  A range, a cast of the
+ * column, IS NULL, another column of the same row, a column of another rel, a
+ * list read by a sub-select, a randomly distributed rel, or a table with
+ * partitions or inheritance children (ctid_rel_is_member_set(), checked by
+ * the caller) does not qualify.
+ */
+static bool
+ctid_rel_located_by_key(PlannerInfo *root, RelOptInfo *rel)
+{
+	GpPolicy   *policy = rel->cdbpolicy;
+	int			i;
+
+	if (!GpPolicyIsHashPartitioned(policy) || policy->nattrs == 0)
+		return false;
+
+	for (i = 0; i < policy->nattrs; i++)
+	{
+		AttrNumber	attno = policy->attrs[i];
+		Oid			opfamily = get_opclass_family(policy->opclasses[i]);
+		bool		found = false;
+		ListCell   *lc;
+
+		foreach(lc, rel->baserestrictinfo)
+		{
+			RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
+
+			if (ctid_clause_fixes_key((Node *) rinfo->clause, rel, attno, opfamily))
+			{
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			return false;
+	}
+	return true;
 }
 
 void
@@ -291,8 +498,27 @@ cdbmutate_warn_ctid_without_segid(struct PlannerInfo *root, struct RelOptInfo *r
 
 		Assert(IsA(rinfo, RestrictInfo));
 
+		/*
+		 * "ctid IS [NOT] NULL" does not pick rows by position (a ctid is
+		 * never null), so it is not a use of ctid for this check.
+		 */
+		if (IsA(rinfo->clause, NullTest) &&
+			IsA(((NullTest *) rinfo->clause)->arg, Var) &&
+			((Var *) ((NullTest *) rinfo->clause)->arg)->varno == rel->relid &&
+			((Var *) ((NullTest *) rinfo->clause)->arg)->varattno == SelfItemPointerAttributeNumber)
+			continue;
+
 		ctid_inventory_walker((Node *) rinfo->clause, &inv);
 	}
+
+	/*
+	 * A distribution key fixed to values names each row's segment, which
+	 * locates the row as well as gp_segment_id would.
+	 */
+	if (inv.uses_ctid && !inv.uses_segid &&
+		!ctid_rel_is_member_set(root, rel) &&
+		ctid_rel_located_by_key(root, rel))
+		inv.uses_segid = true;
 
 	/* Notify client if found a reference to ctid only, without gp_segment_id */
 	if (inv.uses_ctid &&
@@ -327,6 +553,116 @@ cdbmutate_warn_ctid_without_segid(struct PlannerInfo *root, struct RelOptInfo *r
 	}
 	bms_free(relids_to_ignore);
 }								/* cdbmutate_warn_ctid_without_segid */
+
+/* ----------------------------------------------------------------------- *
+ * cdbmutate_dml_reads_ctid() tells GPORCA when to leave an
+ * UPDATE or DELETE to the Postgres planner.  A ctid is unique only within
+ * one segment, so a statement that picks rows by ctid alone changes one row
+ * on every segment.  The planner rejects such a statement in
+ * cdbmutate_warn_ctid_without_segid() above; GPORCA has no such check, so
+ * without this hand-off the two optimizers disagree and the GPORCA one
+ * silently changes rows the statement never named.
+ *
+ * It returns true when an UPDATE or DELETE, the statement itself or one in
+ * its WITH clause, reads any relation's ctid, anywhere except the target list
+ * and RETURNING list of that UPDATE or DELETE (those are not row lookups, and
+ * the planner check ignores them too).  Whether the ctid is paired with that
+ * relation's gp_segment_id, or with its distribution key fixed to values, is
+ * deliberately NOT decided here: the planner decides it, after constant
+ * folding, qualifier canonicalization, subquery pull-up, unused-output
+ * removal and join removal, none of which can be predicted from the parse
+ * tree.  Earlier
+ * versions of this function tried, and each rule leaked a different family
+ * of statements that the planner rejects and GPORCA ran.
+ *
+ * The cost of handing off a statement the planner accepts is its plan,
+ * never a wrong result; the cost of keeping one the planner rejects is
+ * changed rows.  So everything that reads a ctid goes to the planner, which
+ * either runs it or raises its error, and the two optimizers agree wherever
+ * the ctid is visible in the statement.  (A ctid inside the body of an SQL
+ * function is seen only by the planner, which inlines the function.)
+ * ----------------------------------------------------------------------- *
+ */
+typedef struct ctid_dml_context
+{
+	int			query_depth;	/* number of enclosing queries */
+} ctid_dml_context;
+
+static bool
+ctid_dml_walker(Node *node, ctid_dml_context *cxt)
+{
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		/*
+		 * A ctid of any relation, at any query level that belongs to this
+		 * statement.  varlevelsup beyond the levels we walked refers to a
+		 * query we are not looking at, which cannot happen for a top-level
+		 * DML, but check it rather than assume it.
+		 */
+		return (var->varattno == SelfItemPointerAttributeNumber &&
+				var->varlevelsup < cxt->query_depth);
+	}
+
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		cxt->query_depth++;
+		result = query_tree_walker((Query *) node, ctid_dml_walker, cxt, 0);
+		cxt->query_depth--;
+		return result;
+	}
+
+	return expression_tree_walker(node, ctid_dml_walker, cxt);
+}
+
+bool
+cdbmutate_dml_reads_ctid(Query *query)
+{
+	ctid_dml_context cxt;
+
+	if (query->commandType != CMD_UPDATE &&
+		query->commandType != CMD_DELETE)
+	{
+		ListCell   *lc;
+
+		/*
+		 * An UPDATE or DELETE can also sit in a WITH clause of a statement
+		 * that writes nothing itself (the only place Greenplum allows one,
+		 * and a data-modifying WITH must be at the top level).  Check each
+		 * such statement as if it stood alone, so that a ctid it reads is
+		 * left to the planner whatever GPORCA learns to plan around it.
+		 */
+		if (!query->hasModifyingCTE)
+			return false;
+		foreach(lc, query->cteList)
+		{
+			CommonTableExpr *cte = lfirst_node(CommonTableExpr, lc);
+
+			if (IsA(cte->ctequery, Query) &&
+				cdbmutate_dml_reads_ctid((Query *) cte->ctequery))
+				return true;
+		}
+		return false;
+	}
+
+	cxt.query_depth = 1;
+
+	/*
+	 * Everything except the target list and the RETURNING list of the
+	 * top-level query: the WHERE and join qualifiers, the CTEs, and the
+	 * subqueries of the range table.  Sublinks are reached through the
+	 * qualifiers.
+	 */
+	return ctid_dml_walker((Node *) query->jointree, &cxt) ||
+		ctid_dml_walker((Node *) query->cteList, &cxt) ||
+		range_table_walker(query->rtable, ctid_dml_walker, &cxt, 0);
+}
 
 
 /*

@@ -215,6 +215,19 @@ CTranslatorQueryToDXL::CTranslatorQueryToDXL(
 	// check if the query has SIRV functions in the targetlist without a FROM clause
 	CheckSirvFuncsWithoutFromClause(query);
 
+	// A ctid is unique only within one segment. The Postgres planner rejects
+	// an UPDATE or DELETE that uses a relation's ctid unless the row's
+	// segment is named, by its gp_segment_id or by the distribution key fixed
+	// to values (cdbmutate_warn_ctid_without_segid()); GPORCA has no such
+	// check. Leave every UPDATE or DELETE that reads a ctid to the planner,
+	// which either runs it or raises that error, instead of changing one row
+	// per segment.
+	if (0 == query_level && gpdb::DMLReadsCtid(query))
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiQuery2DXLUnsupportedFeature,
+				   GPOS_WSZ_LIT("UPDATE or DELETE that reads ctid"));
+	}
+
 	// first normalize the query
 	m_query =
 		CQueryMutators::NormalizeQuery(m_mp, m_md_accessor, query, query_level);

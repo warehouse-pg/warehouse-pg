@@ -2183,6 +2183,17 @@ gpdb::CheckCollation(Node *node)
 	return -1;
 }
 
+bool
+gpdb::DMLReadsCtid(Query *query)
+{
+	GP_WRAP_START;
+	{
+		return cdbmutate_dml_reads_ctid(query);
+	}
+	GP_WRAP_END;
+	return false;
+}
+
 Node *
 gpdb::CoerceToCommonType(ParseState *pstate, Node *node, Oid target_type,
 						 const char *context)
