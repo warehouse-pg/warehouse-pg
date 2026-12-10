@@ -907,7 +907,11 @@ DETAIL:  Falling back to Postgres-based planner because GPORCA does not support 
 (6 rows)
 
 -- no regions under row-level security: their DXL lacks the security quals
+-- (CREATE ROLE notes the default resource queue when gp_resource_manager is
+-- queue, as an earlier suite of installcheck-world leaves it)
+SET client_min_messages = warning;
 CREATE ROLE regress_orca_regions;
+RESET client_min_messages;
 GRANT SELECT ON t, u TO regress_orca_regions;
 ALTER TABLE t ENABLE ROW LEVEL SECURITY;
 CREATE POLICY t_small ON t USING (a < 5);
