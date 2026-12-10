@@ -55,7 +55,8 @@ CLogicalDML::CLogicalDML(CMemoryPool *mp, EDMLOperator edmlop,
 						 CTableDescriptor *ptabdesc,
 						 CColRefArray *pdrgpcrSource, CBitSet *pbsModified,
 						 CColRef *pcrAction, CColRef *pcrCtid,
-						 CColRef *pcrSegmentId, BOOL fSplit)
+						 CColRef *pcrSegmentId, BOOL fSplit,
+						 CColRef *pcrTableOid)
 	: CLogical(mp),
 	  m_edmlop(edmlop),
 	  m_ptabdesc(ptabdesc),
@@ -64,6 +65,7 @@ CLogicalDML::CLogicalDML(CMemoryPool *mp, EDMLOperator edmlop,
 	  m_pcrAction(pcrAction),
 	  m_pcrCtid(pcrCtid),
 	  m_pcrSegmentId(pcrSegmentId),
+	  m_pcrTableOid(pcrTableOid),
 	  m_fSplit(fSplit)
 {
 	GPOS_ASSERT(EdmlSentinel != edmlop);
@@ -84,6 +86,11 @@ CLogicalDML::CLogicalDML(CMemoryPool *mp, EDMLOperator edmlop,
 	if (nullptr != m_pcrSegmentId)
 	{
 		m_pcrsLocalUsed->Include(m_pcrSegmentId);
+	}
+
+	if (nullptr != m_pcrTableOid)
+	{
+		m_pcrsLocalUsed->Include(m_pcrTableOid);
 	}
 }
 
@@ -124,6 +131,7 @@ CLogicalDML::Matches(COperator *pop) const
 	return m_pcrAction == popDML->PcrAction() &&
 		   m_pcrCtid == popDML->PcrCtid() &&
 		   m_pcrSegmentId == popDML->PcrSegmentId() &&
+		   m_pcrTableOid == popDML->PcrTableOid() &&
 		   m_ptabdesc->MDId()->Equals(popDML->Ptabdesc()->MDId()) &&
 		   m_pdrgpcrSource->Equals(popDML->PdrgpcrSource()) &&
 		   m_fSplit == popDML->FSplit();
@@ -151,6 +159,8 @@ CLogicalDML::HashValue() const
 		ulHash = gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrCtid));
 		ulHash =
 			gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrSegmentId));
+		ulHash =
+			gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrTableOid));
 	}
 
 	return ulHash;
@@ -191,11 +201,18 @@ CLogicalDML::PopCopyWithRemappedColumns(CMemoryPool *mp,
 			CUtils::PcrRemap(m_pcrSegmentId, colref_mapping, must_exist);
 	}
 
+	CColRef *pcrTableOid = nullptr;
+	if (nullptr != m_pcrTableOid)
+	{
+		pcrTableOid =
+			CUtils::PcrRemap(m_pcrTableOid, colref_mapping, must_exist);
+	}
+
 	m_ptabdesc->AddRef();
 
 	return GPOS_NEW(mp)
 		CLogicalDML(mp, m_edmlop, m_ptabdesc, colref_array, m_pbsModified,
-					pcrAction, pcrCtid, pcrSegmentId, m_fSplit);
+					pcrAction, pcrCtid, pcrSegmentId, m_fSplit, pcrTableOid);
 }
 
 //---------------------------------------------------------------------------
@@ -218,6 +235,11 @@ CLogicalDML::DeriveOutputColumns(CMemoryPool *mp,
 		GPOS_ASSERT(nullptr != m_pcrSegmentId);
 		pcrsOutput->Include(m_pcrCtid);
 		pcrsOutput->Include(m_pcrSegmentId);
+	}
+
+	if (nullptr != m_pcrTableOid)
+	{
+		pcrsOutput->Include(m_pcrTableOid);
 	}
 
 	pcrsOutput->Include(m_pcrAction);
@@ -340,6 +362,11 @@ CLogicalDML::OsPrint(IOstream &os) const
 		m_pcrCtid->OsPrint(os);
 		os << ", ";
 		m_pcrSegmentId->OsPrint(os);
+		if (nullptr != m_pcrTableOid)
+		{
+			os << ", ";
+			m_pcrTableOid->OsPrint(os);
+		}
 	}
 
 	return os;

@@ -394,6 +394,10 @@ private:
 	// table of a DML query
 	void GetCtidAndSegmentId(ULONG *ctid, ULONG *segment_id);
 
+	// WHPG: colid of the target's tableoid column, or
+	// gpos::ulong_max if the target is not partitioned
+	ULONG GetTableOidColId(const IMDRelation *md_rel);
+
 	// translate a grouping func expression
 	CDXLNode *TranslateGroupingFuncToDXL(
 		const Expr *expr, CBitSet *bitset,

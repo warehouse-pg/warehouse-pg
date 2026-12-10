@@ -51,13 +51,15 @@ CLogicalUpdate::CLogicalUpdate(CMemoryPool *mp)
 CLogicalUpdate::CLogicalUpdate(CMemoryPool *mp, CTableDescriptor *ptabdesc,
 							   CColRefArray *pdrgpcrDelete,
 							   CColRefArray *pdrgpcrInsert, CColRef *pcrCtid,
-							   CColRef *pcrSegmentId, BOOL fSplit)
+							   CColRef *pcrSegmentId, BOOL fSplit,
+							   CColRef *pcrTableOid)
 	: CLogical(mp),
 	  m_ptabdesc(ptabdesc),
 	  m_pdrgpcrDelete(pdrgpcrDelete),
 	  m_pdrgpcrInsert(pdrgpcrInsert),
 	  m_pcrCtid(pcrCtid),
 	  m_pcrSegmentId(pcrSegmentId),
+	  m_pcrTableOid(pcrTableOid),
 	  m_fSplit(fSplit)
 
 {
@@ -72,6 +74,10 @@ CLogicalUpdate::CLogicalUpdate(CMemoryPool *mp, CTableDescriptor *ptabdesc,
 	m_pcrsLocalUsed->Include(m_pdrgpcrInsert);
 	m_pcrsLocalUsed->Include(m_pcrCtid);
 	m_pcrsLocalUsed->Include(m_pcrSegmentId);
+	if (nullptr != m_pcrTableOid)
+	{
+		m_pcrsLocalUsed->Include(m_pcrTableOid);
+	}
 }
 
 //---------------------------------------------------------------------------
@@ -109,6 +115,7 @@ CLogicalUpdate::Matches(COperator *pop) const
 
 	return m_pcrCtid == popUpdate->PcrCtid() &&
 		   m_pcrSegmentId == popUpdate->PcrSegmentId() &&
+		   m_pcrTableOid == popUpdate->PcrTableOid() &&
 		   m_ptabdesc->MDId()->Equals(popUpdate->Ptabdesc()->MDId()) &&
 		   m_pdrgpcrDelete->Equals(popUpdate->PdrgpcrDelete()) &&
 		   m_pdrgpcrInsert->Equals(popUpdate->PdrgpcrInsert()) &&
@@ -135,6 +142,7 @@ CLogicalUpdate::HashValue() const
 	ulHash = gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrCtid));
 	ulHash =
 		gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrSegmentId));
+	ulHash = gpos::CombineHashes(ulHash, gpos::HashPtr<CColRef>(m_pcrTableOid));
 
 	return ulHash;
 }
@@ -159,11 +167,17 @@ CLogicalUpdate::PopCopyWithRemappedColumns(CMemoryPool *mp,
 	CColRef *pcrCtid = CUtils::PcrRemap(m_pcrCtid, colref_mapping, must_exist);
 	CColRef *pcrSegmentId =
 		CUtils::PcrRemap(m_pcrSegmentId, colref_mapping, must_exist);
+	CColRef *pcrTableOid = nullptr;
+	if (nullptr != m_pcrTableOid)
+	{
+		pcrTableOid =
+			CUtils::PcrRemap(m_pcrTableOid, colref_mapping, must_exist);
+	}
 	m_ptabdesc->AddRef();
 
 	return GPOS_NEW(mp)
 		CLogicalUpdate(mp, m_ptabdesc, pdrgpcrDelete, pdrgpcrInsert, pcrCtid,
-					   pcrSegmentId, m_fSplit);
+					   pcrSegmentId, m_fSplit, pcrTableOid);
 }
 
 //---------------------------------------------------------------------------
@@ -183,6 +197,10 @@ CLogicalUpdate::DeriveOutputColumns(CMemoryPool *mp,
 	pcrsOutput->Include(m_pdrgpcrInsert);
 	pcrsOutput->Include(m_pcrCtid);
 	pcrsOutput->Include(m_pcrSegmentId);
+	if (nullptr != m_pcrTableOid)
+	{
+		pcrsOutput->Include(m_pcrTableOid);
+	}
 
 	return pcrsOutput;
 }
@@ -284,6 +302,11 @@ CLogicalUpdate::OsPrint(IOstream &os) const
 	m_pcrCtid->OsPrint(os);
 	os << ", ";
 	m_pcrSegmentId->OsPrint(os);
+	if (nullptr != m_pcrTableOid)
+	{
+		os << ", ";
+		m_pcrTableOid->OsPrint(os);
+	}
 
 	return os;
 }

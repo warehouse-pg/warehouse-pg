@@ -801,6 +801,33 @@ select count(*) from part;
      8
 (1 row)
 
+-- WHPG: delete from a DEFAULT partition that has more columns than the
+-- root (its own dropped columns, another column order).  ORCA's DELETE
+-- checks the row against the partition's constraint; the scan's tuple used
+-- to be mapped with a map sized for the root, reading past its end.
+CREATE TABLE part_wide (a int, b int, d numeric) DISTRIBUTED BY (b)
+partition by range(a) (start(1) end(6) every(2));
+CREATE TABLE part_wide_def (j1 int, j2 int, d numeric, j3 text, j4 int,
+    b int, j5 int, j6 int, a int, j7 int) DISTRIBUTED BY (b);
+alter table part_wide_def drop column j1, drop column j2, drop column j3,
+    drop column j4, drop column j5, drop column j6, drop column j7;
+alter table part_wide attach partition part_wide_def default;
+insert into part_wide select i, i, i*1.01 from generate_series(1,20)i;
+delete from part_wide where d>15;
+select count(*) from part_wide;
+ count 
+-------
+    14
+(1 row)
+
+delete from part_wide where a>=8;
+select count(*) from part_wide;
+ count 
+-------
+     7
+(1 row)
+
+DROP TABLE part_wide;
 -- Test delete on mid-level partitions. Ensure Orca properly handles tuple routing
 create table deep_part (
   i int,

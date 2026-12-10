@@ -39,6 +39,7 @@
 
 #include "access/heapam.h"
 #include "access/htup_details.h"
+#include "access/stratnum.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
@@ -47,6 +48,7 @@
 #include "executor/execPartition.h"
 #include "executor/executor.h"
 #include "executor/nodeModifyTable.h"
+#include "executor/nodeSplitUpdate.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -1018,9 +1020,14 @@ ldelete:;
 				 * we cannot cancel out those if the Delete cannot be
 				 * performed. An error is reported in such scenario; otherwise
 				 * you end up with multiple copies of the same row.
+				 *
+				 * WHPG: unless the plan brings each row's INSERT half to
+				 * this same node after its DELETE half.  Then the caller
+				 * drops that INSERT half, and the row is updated once, as
+				 * without a SplitUpdate.  See ExecSplitUpdateHalvesMeet().
 				 *-------
 				 */
-				if (splitUpdate)
+				if (splitUpdate && !mtstate->mt_splitHalvesMeet)
 				{
 					ereport(ERROR,
 							(errcode(ERRCODE_IN_FAILED_SQL_TRANSACTION ),
@@ -1141,8 +1148,13 @@ ldelete:;
 				 * found the tuple is updated concurrently by another
 				 * transaction, but it is difficult to skip the inserting
 				 * tuple, so it will leads to more tuples after updating.
+				 *
+				 * WHPG: unless the plan brings each row's INSERT half to
+				 * this same node after its DELETE half.  Then the caller
+				 * drops that INSERT half, and the row stays deleted, as
+				 * without a SplitUpdate.  See ExecSplitUpdateHalvesMeet().
 				 */
-				if (splitUpdate)
+				if (splitUpdate && !mtstate->mt_splitHalvesMeet)
 				{
 					ereport(ERROR,
 							(errcode(ERRCODE_IN_FAILED_SQL_TRANSACTION ),
@@ -1760,6 +1772,291 @@ lreplace:;
 									slot, planSlot);
 
 	return NULL;
+}
+
+/*
+ * WHPG: the identity of a row whose SplitUpdate DELETE half deleted
+ * nothing, and how many of its INSERT halves are still to be dropped.
+ */
+typedef struct SplitSkippedKey
+{
+	Oid			relid;			/* the row's leaf */
+	ItemPointerData tid;		/* the row's ctid */
+} SplitSkippedKey;
+
+typedef struct SplitSkippedEntry
+{
+	SplitSkippedKey key;
+	int			count;
+} SplitSkippedEntry;
+
+/*
+ * WHPG: ExecSplitUpdateTraceCol
+ *		The column of plan's outer child that column attno of plan's output
+ *		copies unchanged, or InvalidAttrNumber if it is computed.
+ */
+static AttrNumber
+ExecSplitUpdateTraceCol(Plan *plan, AttrNumber attno)
+{
+	TargetEntry *tle;
+	Var		   *var;
+
+	if (attno < 1 || attno > list_length(plan->targetlist))
+		return InvalidAttrNumber;
+	tle = list_nth_node(TargetEntry, plan->targetlist, attno - 1);
+	if (!IsA(tle->expr, Var))
+		return InvalidAttrNumber;
+	var = (Var *) tle->expr;
+	if (var->varno != OUTER_VAR || var->varlevelsup != 0)
+		return InvalidAttrNumber;
+	return var->varattno;
+}
+
+/*
+ * WHPG: ExecSplitUpdateHalvesMeet
+ *		Does every row's SplitUpdate INSERT half reach this ModifyTable
+ *		after its DELETE half, on the segment the row lives on?
+ *
+ * A row that the UPDATE's join matches more than once is split once per
+ * match.  The first DELETE half deletes it; the later ones find it
+ * already deleted by this command.  The INSERT halves of those later
+ * matches must then be dropped too, or the row is duplicated.  This node
+ * can only drop them if they come here, and only tell them apart by
+ * (leaf, ctid) if every row they come from lives on this segment.
+ *
+ * Both hold when no Motion lies between the SplitUpdate and here.  They
+ * also hold across a hash Motion right above the SplitUpdate that hashes
+ * only columns the two halves take from the same input column, that is,
+ * columns the UPDATE leaves alone: the INSERT half then goes where the
+ * DELETE half goes, which is the row's own segment.  This is the case of
+ * an ORCA UPDATE of a partition key that leaves the distribution key
+ * alone.  An UPDATE of the distribution key sends the INSERT half
+ * elsewhere, and keeps the error, as under the Postgres planner.
+ *
+ * They hold as well across an Explicit Redistribute Motion right above
+ * the SplitUpdate whose target segment column the two halves share.
+ * ORCA plans one for a randomly distributed target, where the
+ * SplitUpdate copies the row's gp_segment_id into its INSERT half: the
+ * new version stays on the row's segment, as a Postgres planner UPDATE
+ * that moves the row to another partition keeps it.  The Postgres
+ * planner's own SplitUpdates, which update the distribution key,
+ * recompute it and keep the error.
+ *
+ * The SplitUpdate emits each row's DELETE half right before its INSERT
+ * half, and a Motion sends tuples from one sender to one receiver in
+ * order, so the DELETE half arrives first.  A Sort on the DMLAction
+ * column, ascending, which ORCA adds when the target has a unique index,
+ * keeps it first: it puts every DELETE half before every INSERT half.
+ * Other nodes, a Sort on other keys among them, end the search with
+ * false; this node then raises the error as before.
+ */
+static bool
+ExecSplitUpdateHalvesMeet(Plan *plan)
+{
+	bool		sorted = false;
+	AttrNumber	sortCol = InvalidAttrNumber;	/* in plan's output */
+
+	StaticAssertStmt(DML_DELETE < DML_INSERT,
+					 "an ascending DMLAction Sort must put DELETE halves first");
+
+	while (plan != NULL)
+	{
+		switch (nodeTag(plan))
+		{
+			case T_SplitUpdate:
+				{
+					TargetEntry *tle;
+
+					if (!sorted)
+						return true;
+					/* the Sort's key must be this SplitUpdate's DMLAction */
+					if (sortCol < 1 || sortCol > list_length(plan->targetlist))
+						return false;
+					tle = list_nth_node(TargetEntry, plan->targetlist,
+										sortCol - 1);
+					return IsA(tle->expr, DMLActionExpr);
+				}
+
+			case T_Result:
+				/* a filter could drop one half and not the other */
+				if (plan->qual != NIL ||
+					((Result *) plan)->numHashFilterCols > 0)
+					return false;
+				break;
+
+			case T_AssertOp:
+				break;
+
+			case T_Sort:
+				{
+					Sort	   *sort = (Sort *) plan;
+					Oid			opfamily;
+					Oid			opcintype;
+					int16		strategy;
+
+					/*
+					 * The first key alone orders a row's two halves: it
+					 * must be ascending, and the SplitUpdate's DMLAction
+					 * (checked there).
+					 */
+					if (sorted || sort->numCols < 1 ||
+						!get_ordering_op_properties(sort->sortOperators[0],
+													&opfamily, &opcintype,
+													&strategy) ||
+						strategy != BTLessStrategyNumber)
+						return false;
+					sorted = true;
+					sortCol = sort->sortColIdx[0];
+					break;
+				}
+
+			case T_Motion:
+				{
+					Motion	   *motion = (Motion *) plan;
+					SplitUpdate *split;
+					ListCell   *lc;
+
+					/* a merging receiver interleaves senders by sort key */
+					if (motion->sendSorted ||
+						!IsA(outerPlan(plan), SplitUpdate))
+						return false;
+					split = (SplitUpdate *) outerPlan(plan);
+
+					/*
+					 * The halves go to the same receiver if they hash
+					 * alike, or name the same target segment.
+					 */
+					if (motion->motionType == MOTIONTYPE_HASH)
+					{
+						if (motion->hashExprs == NIL)
+							return false;
+						foreach(lc, motion->hashExprs)
+						{
+							Var		   *var = (Var *) lfirst(lc);
+
+							if (!IsA(var, Var) ||
+								!ExecSplitUpdateColSameInHalves(split,
+																var->varattno))
+								return false;
+						}
+					}
+					else if (motion->motionType == MOTIONTYPE_EXPLICIT)
+					{
+						/* segidColIdx is a column of the Motion's input */
+						if (!ExecSplitUpdateColSameInHalves(split,
+															motion->segidColIdx))
+							return false;
+					}
+					else
+						return false;
+					break;
+				}
+
+			default:
+				return false;
+		}
+
+		/* follow the Sort key down to the SplitUpdate */
+		if (sorted)
+		{
+			sortCol = ExecSplitUpdateTraceCol(plan, sortCol);
+			if (!AttributeNumberIsValid(sortCol))
+				return false;
+		}
+		plan = outerPlan(plan);
+	}
+	return false;
+}
+
+/*
+ * WHPG: ExecSplitSkippedRemember
+ *		Note that the DELETE half of the row (relid, tid) deleted nothing,
+ *		so that one INSERT half of the row is to be dropped.
+ */
+static void
+ExecSplitSkippedRemember(ModifyTableState *mtstate, Oid relid,
+						 ItemPointer tid)
+{
+	SplitSkippedKey key;
+	SplitSkippedEntry *entry;
+	bool		found;
+
+	Assert(mtstate->mt_splitHalvesMeet);
+	if (mtstate->mt_splitSkipped == NULL)
+	{
+		HASHCTL		ctl;
+
+		/*
+		 * The table gets a memory context of its own, under the query's.
+		 * It holds a row until its INSERT half comes: the next tuple with
+		 * no Sort, but with the DMLAction Sort, until every DELETE half has
+		 * been seen, so one entry per row matched more than once.
+		 */
+		MemSet(&ctl, 0, sizeof(ctl));
+		ctl.keysize = sizeof(SplitSkippedKey);
+		ctl.entrysize = sizeof(SplitSkippedEntry);
+		ctl.hcxt = mtstate->ps.state->es_query_cxt;
+		mtstate->mt_splitSkipped =
+			hash_create("SplitUpdate skipped rows", 64, &ctl,
+						HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	}
+
+	memset(&key, 0, sizeof(key));
+	key.relid = relid;
+	key.tid = *tid;
+	entry = (SplitSkippedEntry *)
+		hash_search(mtstate->mt_splitSkipped, &key, HASH_ENTER, &found);
+	entry->count = found ? entry->count + 1 : 1;
+}
+
+/*
+ * WHPG: ExecSplitSkippedConsume
+ *		Is this INSERT half, of the row (relid, tid), one to drop?
+ */
+static bool
+ExecSplitSkippedConsume(ModifyTableState *mtstate, Oid relid,
+						ItemPointer tid)
+{
+	SplitSkippedKey key;
+	SplitSkippedEntry *entry;
+
+	Assert(mtstate->mt_splitSkipped != NULL);
+	memset(&key, 0, sizeof(key));
+	key.relid = relid;
+	key.tid = *tid;
+	entry = (SplitSkippedEntry *)
+		hash_search(mtstate->mt_splitSkipped, &key, HASH_FIND, NULL);
+	if (entry == NULL)
+		return false;
+	if (--entry->count == 0)
+		hash_search(mtstate->mt_splitSkipped, &key, HASH_REMOVE, NULL);
+	return true;
+}
+
+/*
+ * WHPG: ExecSplitSourceLeafOid
+ *		The OID of the relation the current row of a SplitUpdate came from:
+ *		for an ORCA UPDATE of a partitioned table, the leaf named by the
+ *		junk tableoid column, else the result relation itself.  Both halves
+ *		of a row carry the same value, so it names the row alike in both.
+ */
+static Oid
+ExecSplitSourceLeafOid(ModifyTableState *mtstate,
+					   ResultRelInfo *resultRelInfo,
+					   TupleTableSlot *planSlot)
+{
+	Datum		datum;
+	bool		isNull;
+
+	if (resultRelInfo->ri_RelationDesc->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		return RelationGetRelid(resultRelInfo->ri_RelationDesc);
+
+	Assert(AttributeNumberIsValid(mtstate->mt_orca_tableoidAttno));
+	datum = ExecGetJunkAttribute(planSlot, mtstate->mt_orca_tableoidAttno,
+								 &isNull);
+	if (isNull)
+		elog(ERROR, "tableoid is NULL");
+	return DatumGetObjectId(datum);
 }
 
 /*
@@ -2689,6 +2986,31 @@ ExecModifyTable(PlanState *pstate)
 					estate->es_result_relation_info = resultRelInfo;
 				break;
 			case CMD_UPDATE:
+				/*
+				 * WHPG: drop the INSERT half of a row whose DELETE half
+				 * deleted nothing.  The row is named by the leaf it came
+				 * from, as its DELETE half named it, not the one its new
+				 * version goes to.  Decide this before routing the new
+				 * version: a dropped one must not fail for want of a
+				 * partition to go to.
+				 */
+				if (AttributeNumberIsValid(action_attno) &&
+					DML_INSERT == action &&
+					tupleid != NULL &&
+					node->mt_splitSkipped != NULL &&
+					hash_get_num_entries(node->mt_splitSkipped) > 0)
+				{
+					Oid			srcrelid;
+
+					srcrelid = ExecSplitSourceLeafOid(node, resultRelInfo,
+													  planSlot);
+					if (ExecSplitSkippedConsume(node, srcrelid, tupleid))
+					{
+						slot = NULL;
+						break;
+					}
+				}
+
 				/* Prepare for tuple routing if needed. */
 				if (castNode(ModifyTable, node->ps.plan)->forceTupleRouting)
 					slot = ExecPrepareTupleRouting(node, estate, proute,
@@ -2707,13 +3029,72 @@ ExecModifyTable(PlanState *pstate)
 				}
 				else /* DML_DELETE */
 				{
+					bool		deleted;
+					Oid			srcrelid = InvalidOid;
+					ItemPointerData srctid;
+
+					/*
+					 * WHPG: the row's ctid as its INSERT half carries it.
+					 * ExecDelete moves tupleid to the row's latest version
+					 * when it follows a concurrent update.
+					 */
+					if (tupleid != NULL)
+						srctid = *tupleid;
+					else
+						ItemPointerSetInvalid(&srctid);
+
+					/*
+					 * WHPG: the leaf this half was routed to, by its
+					 * partition key, must be the leaf the tableoid column
+					 * names, as the INSERT half is matched by the latter.
+					 * Were they to differ, a skipped row's new version would
+					 * be matched against another leaf's row of the same
+					 * ctid, silently.
+					 */
+					if (node->mt_splitHalvesMeet)
+					{
+						Oid			routedrelid;
+
+						srcrelid = ExecSplitSourceLeafOid(node, resultRelInfo,
+														  planSlot);
+						routedrelid = RelationGetRelid(estate->es_result_relation_info->ri_RelationDesc);
+						if (srcrelid != routedrelid)
+							elog(ERROR, "split update row of relation %u was routed to relation %u",
+								 srcrelid, routedrelid);
+					}
+
 					slot = ExecDelete(node, tupleid, segid, oldtuple, planSlot,
 									  &node->mt_epqstate, estate,
 									  false,
 									  false /* canSetTag */,
 									  true /* changingPart */ ,
 									  true /* splitUpdate */ ,
-									  NULL, NULL);
+									  &deleted, NULL);
+
+					/*
+					 * WHPG: the row was not deleted, typically because
+					 * another join match of the row already moved it, or
+					 * because another transaction deleted it.  Its INSERT
+					 * half, which follows, must not insert a new version
+					 * either.
+					 *
+					 * Unless the halves meet here, that INSERT half cannot
+					 * be dropped, and would bring the row back or duplicate
+					 * it.  ExecDelete() raises the error itself for the
+					 * cases it names; this catches the others, such as a
+					 * row another transaction updated and then deleted, or
+					 * whose new version no longer passes the quals.
+					 */
+					if (!deleted)
+					{
+						if (!node->mt_splitHalvesMeet)
+							ereport(ERROR,
+									(errcode(ERRCODE_IN_FAILED_SQL_TRANSACTION),
+									 errmsg("could not split update tuple which has been modified by other transaction")));
+						if (!ItemPointerIsValid(&srctid))
+							elog(ERROR, "split update deleted no row and has no ctid to cancel its new version by");
+						ExecSplitSkippedRemember(node, srcrelid, &srctid);
+					}
 				}
 				/* Revert ExecPrepareTupleRouting's state change. */
 				if (castNode(ModifyTable, node->ps.plan)->forceTupleRouting)
@@ -2759,6 +3140,22 @@ ExecModifyTable(PlanState *pstate)
 
 	/* Restore es_result_relation_info before exiting */
 	estate->es_result_relation_info = saved_resultRelInfo;
+
+	/*
+	 * WHPG: every DELETE half that deleted nothing must have met its INSERT
+	 * half here, and had it dropped.  An entry left over means an INSERT
+	 * half came before its DELETE half, or never came, which
+	 * ExecSplitUpdateHalvesMeet() should have ruled out; fail rather than
+	 * commit a duplicate row.  This catches halves out of order, not halves
+	 * sent to another segment: (leaf, ctid) repeats across segments, so an
+	 * INSERT half of another segment's row could consume an entry here.
+	 * Only ExecSplitUpdateHalvesMeet()'s Motion checks rule that out.
+	 */
+	if (node->mt_splitSkipped != NULL &&
+		hash_get_num_entries(node->mt_splitSkipped) > 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("split update could not cancel the new version of a row it did not delete")));
 
 	/*
 	 * We're done, but fire AFTER STATEMENT triggers before exiting.
@@ -3305,6 +3702,19 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 							if (!AttributeNumberIsValid(resultRelInfo->ri_action_attno))
 								elog(ERROR, "could not find junk action column");
 						}
+
+						/*
+						 * WHPG: ORCA names the leaf each row of a
+						 * partitioned target came from by a junk
+						 * "tableoid" column.  Rows are routed by their
+						 * partition key; the column tells the halves of a
+						 * SplitUpdate row apart from those of a row of
+						 * another leaf, see ExecSplitUpdateHalvesMeet().
+						 */
+						if (relkind == RELKIND_PARTITIONED_TABLE &&
+							node->forceTupleRouting)
+							mtstate->mt_orca_tableoidAttno =
+								ExecFindJunkAttribute(j, "tableoid");
 					}
 					else if (relkind == RELKIND_FOREIGN_TABLE)
 					{
@@ -3333,6 +3743,19 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 									subplan->targetlist);
 		}
 	}
+
+	/*
+	 * WHPG: can a SplitUpdate DELETE half that deletes nothing have its
+	 * INSERT half dropped here, rather than fail?  That needs the halves of
+	 * a row to meet here, and, for a partitioned target, the leaf they came
+	 * from.
+	 */
+	if (operation == CMD_UPDATE && nplans == 1 &&
+		mtstate->mt_isSplitUpdates[0] &&
+		(mtstate->resultRelInfo->ri_RelationDesc->rd_rel->relkind != RELKIND_PARTITIONED_TABLE ||
+		 AttributeNumberIsValid(mtstate->mt_orca_tableoidAttno)))
+		mtstate->mt_splitHalvesMeet =
+			ExecSplitUpdateHalvesMeet((Plan *) linitial(node->plans));
 
 	/*
 	 * Lastly, if this is not the primary (canSetTag) ModifyTable node, add it

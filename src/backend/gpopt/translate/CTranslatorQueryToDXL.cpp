@@ -1280,6 +1280,43 @@ CTranslatorQueryToDXL::GetCtidAndSegmentId(ULONG *ctid, ULONG *segment_id)
 
 //---------------------------------------------------------------------------
 //	@function:
+//		CTranslatorQueryToDXL::GetTableOidColId
+//
+//	@doc:
+//		WHPG: obtain the id of the tableoid column of the target table of
+//		a DML query, if the target is partitioned.
+//
+//		GPORCA lists only the partitioned root in the ModifyTable's
+//		resultRelations.  The executor routes each row to a leaf by its
+//		partition key, but a row's ctid only names it within its leaf, and
+//		the INSERT half of a SplitUpdate row carries the new partition key,
+//		not the old one.  Carry the leaf each row came from as a junk
+//		"tableoid" column from the target's scan, the same way ctid and
+//		gp_segment_id are carried.
+//
+//---------------------------------------------------------------------------
+ULONG
+CTranslatorQueryToDXL::GetTableOidColId(const IMDRelation *md_rel)
+{
+	if (!md_rel->IsPartitioned())
+	{
+		return gpos::ulong_max;
+	}
+
+	const FormData_pg_attribute *att_tup_tableoid =
+		SystemAttributeDefinition(TableOidAttributeNumber);
+	IMDId *mdid = GPOS_NEW(m_mp)
+		CMDIdGPDB(IMDId::EmdidGeneral, att_tup_tableoid->atttypid);
+	ULONG colid = CTranslatorUtils::GetColId(
+		m_query_level, m_query->resultRelation, TableOidAttributeNumber, mdid,
+		m_var_to_colid_map);
+	mdid->Release();
+
+	return colid;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CTranslatorQueryToDXL::TranslateDeleteQueryToDXL
 //
 //	@doc:
@@ -1345,8 +1382,9 @@ CTranslatorQueryToDXL::TranslateDeleteQueryToDXL()
 		delete_colid_array->Append(GPOS_NEW(m_mp) ULONG(colid));
 	}
 
-	CDXLLogicalDelete *delete_dxlop = GPOS_NEW(m_mp) CDXLLogicalDelete(
-		m_mp, table_descr, ctid_colid, segid_colid, delete_colid_array);
+	CDXLLogicalDelete *delete_dxlop = GPOS_NEW(m_mp)
+		CDXLLogicalDelete(m_mp, table_descr, ctid_colid, segid_colid,
+						  delete_colid_array, GetTableOidColId(md_rel));
 
 	return GPOS_NEW(m_mp) CDXLNode(m_mp, delete_dxlop, query_dxlnode);
 }
@@ -1447,9 +1485,9 @@ CTranslatorQueryToDXL::TranslateUpdateQueryToDXL()
 	}
 
 	update_column_map->Release();
-	CDXLLogicalUpdate *pdxlopupdate = GPOS_NEW(m_mp)
-		CDXLLogicalUpdate(m_mp, table_descr, ctid_colid, segmentid_colid,
-						  delete_colid_array, insert_colid_array);
+	CDXLLogicalUpdate *pdxlopupdate = GPOS_NEW(m_mp) CDXLLogicalUpdate(
+		m_mp, table_descr, ctid_colid, segmentid_colid, delete_colid_array,
+		insert_colid_array, GetTableOidColId(md_rel));
 
 	return GPOS_NEW(m_mp) CDXLNode(m_mp, pdxlopupdate, query_dxlnode);
 }

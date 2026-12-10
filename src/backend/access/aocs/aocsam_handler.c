@@ -1079,6 +1079,7 @@ aoco_index_fetch_tuple(struct IndexFetchTableData *scan,
 	if (aocs_fetch(aocoscan->aocofetch, (AOTupleId *) tid, slot))
 	{
 		ExecStoreVirtualTuple(slot);
+		slot->tts_tableOid = RelationGetRelid(scan->rel);
 		found = true;
 	}
 
@@ -2846,6 +2847,7 @@ aoco_scan_bitmap_next_tuple(TableScanDesc scan,
 		{
 			/* OK to return this tuple */
 			ExecStoreVirtualTuple(slot);
+			slot->tts_tableOid = RelationGetRelid(scan->rs_rd);
 			pgstat_count_heap_fetch(aocsBitmapScan->rs_base.rs_rd);
 
 			return true;
@@ -2970,7 +2972,10 @@ aoco_scan_sample_next_tuple(TableScanDesc scan, SampleScanState *scanstate,
 			Assert(aoscan->targrow < totalrows);
 
 			if (aocs_get_target_tuple(aoscan, aoscan->targrow, slot))
+			{
+				slot->tts_tableOid = RelationGetRelid(scan->rs_rd);
 				return true;
+			}
 
 			/* tuple was deleted, loop around to try the next one */
 		}

@@ -431,6 +431,7 @@ CDXLTokens::Init(CMemoryPool *mp)
 		{EdxltokenCtidColId, GPOS_WSZ_LIT("CtidCol")},
 		{EdxltokenGpSegmentIdColId, GPOS_WSZ_LIT("SegmentIdCol")},
 		{EdxltokenTupleOidColId, GPOS_WSZ_LIT("TupleOidCol")},
+		{EdxltokenTableOidColId, GPOS_WSZ_LIT("TableOidCol")},
 		{EdxltokenSplitUpdate, GPOS_WSZ_LIT("IsSplitUpdate")},
 		{EdxltokenComputeTargetSegment, GPOS_WSZ_LIT("ComputeTargetSegment")},
 

@@ -18,6 +18,7 @@
 
 extern SplitUpdateState* ExecInitSplitUpdate(SplitUpdate *node, EState *estate, int eflags);
 extern void ExecEndSplitUpdate(SplitUpdateState *node);
+extern bool ExecSplitUpdateColSameInHalves(SplitUpdate *node, AttrNumber attno);
 
 #endif   /* NODESplitUpdate_H */
 

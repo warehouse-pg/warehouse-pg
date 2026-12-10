@@ -5202,6 +5202,13 @@ CTranslatorExprToDXL::PdxlnDML(CExpression *pexpr,
 		segid_colid = pcrSegmentId->Id();
 	}
 
+	// WHPG: source-leaf column of a partitioned target
+	ULONG tableoid_colid = gpos::ulong_max;
+	if (nullptr != popDML->PcrTableOid())
+	{
+		tableoid_colid = popDML->PcrTableOid()->Id();
+	}
+
 	CDXLNode *child_dxlnode = CreateDXLNode(
 		pexprChild, pdrgpcrSource, pdrgpdsBaseTables, pulNonGatherMotions,
 		pfDML, false /*fRemap*/, false /*fRoot*/);
@@ -5212,9 +5219,10 @@ CTranslatorExprToDXL::PdxlnDML(CExpression *pexpr,
 
 	CDXLDirectDispatchInfo *dxl_direct_dispatch_info =
 		GetDXLDirectDispatchInfo(pexpr);
-	CDXLPhysicalDML *pdxlopDML = GPOS_NEW(m_mp) CDXLPhysicalDML(
-		m_mp, dxl_dml_type, table_descr, pdrgpul, action_colid, ctid_colid,
-		segid_colid, dxl_direct_dispatch_info, popDML->FSplit());
+	CDXLPhysicalDML *pdxlopDML = GPOS_NEW(m_mp)
+		CDXLPhysicalDML(m_mp, dxl_dml_type, table_descr, pdrgpul, action_colid,
+						ctid_colid, segid_colid, dxl_direct_dispatch_info,
+						popDML->FSplit(), tableoid_colid);
 
 	// project list
 	CColRefSet *pcrsOutput = pexpr->Prpp()->PcrsRequired();
