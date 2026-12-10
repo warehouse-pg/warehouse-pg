@@ -587,8 +587,8 @@ gp_hll_compress_dense(GpHLLCounter hloglog)
 
     /* lz_compress the normalized array and copy that data into hloglog->data
      * if any compression was achieved */
-    pglz_compress(data,m,dest,PGLZ_strategy_always);
-    if (VARSIZE_ANY(dest) >= (m * hloglog->binbits /8) ){
+    if (!pglz_compress(data,m,dest,PGLZ_strategy_always) ||
+        VARSIZE_ANY(dest) >= (m * hloglog->binbits /8) ){
 	/* free allocated memory and return unaltered array */
     	if (dest){
             free(dest);
@@ -646,8 +646,8 @@ gp_hll_compress_dense_unpacked(GpHLLCounter hloglog)
 
 	/* lz_compress the normalized array and copy that data into hloglog->data
 	* if any compression was achieved */
-	pglz_compress(hloglog->data, m, dest, PGLZ_strategy_always);
-	if (VARSIZE_ANY(dest) >= (m * hloglog->binbits / 8)){
+	if (!pglz_compress(hloglog->data, m, dest, PGLZ_strategy_always) ||
+		VARSIZE_ANY(dest) >= (m * hloglog->binbits / 8)){
 		/* free allocated memory and return unaltered array */
 		if (dest){
 			free(dest);
