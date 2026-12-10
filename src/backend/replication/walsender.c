@@ -623,6 +623,19 @@ StartReplication(StartReplicationCmd *cmd)
 	}
 
 	/*
+	 * WHPG: a standby that connects (a rebuilt or rejoined mirror) gets the logical
+	 * slot state right away, rather than at the next checkpoint.
+	 */
+	if (!am_cascading_walsender)
+	{
+		XLogRecPtr	lsn = LogReplicationSlotStates(true);
+
+		/* the WAL writer would leave a partial page unflushed, and unsent */
+		if (!XLogRecPtrIsInvalid(lsn))
+			XLogFlush(lsn);
+	}
+
+	/*
 	 * Select the timeline. If it was given explicitly by the client, use
 	 * that. Otherwise use the timeline of the last replayed record, which is
 	 * kept in ThisTimeLineID.

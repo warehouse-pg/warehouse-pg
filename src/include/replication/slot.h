@@ -131,6 +131,9 @@ typedef struct ReplicationSlot
 	bool		just_dirtied;
 	bool		dirty;
 
+	/* standby only: has WAL replay touched this slot since startup? */
+	bool		redo_seen;
+
 	/*
 	 * For logical decoding, it's extremely important that we never remove any
 	 * data that's still needed for decoding purposes, even after a crash;
@@ -221,6 +224,7 @@ extern bool InvalidateObsoleteReplicationSlots(XLogSegNo oldestSegno);
 
 extern void StartupReplicationSlots(void);
 extern void CheckPointReplicationSlots(void);
+extern XLogRecPtr LogReplicationSlotStates(bool force_snapshots);
 
 extern void CheckSlotRequirements(void);
 

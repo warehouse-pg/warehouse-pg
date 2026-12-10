@@ -58,6 +58,8 @@ struct xl_heap_new_cid;
 struct xl_running_xacts;
 
 extern void CheckPointSnapBuild(void);
+extern bool SnapBuildReadSerialized(XLogRecPtr lsn, char **buf, Size *len);
+extern void SnapBuildWriteSerialized(XLogRecPtr lsn, const char *buf, Size len);
 
 extern SnapBuild *AllocateSnapshotBuilder(struct ReorderBuffer *cache,
 										  TransactionId xmin_horizon, XLogRecPtr start_lsn,
