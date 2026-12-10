@@ -244,10 +244,6 @@ private:
 	// initialize hash tables
 	void InitHashtables(CMemoryPool *mp);
 
-	// return the column statistics meta data object for a given column of a table
-	const IMDColStats *Pmdcolstats(CMemoryPool *mp, IMDId *rel_mdid,
-								   ULONG ulPos);
-
 	// record histogram and width information for a given column of a table
 	void RecordColumnStats(CMemoryPool *mp, IMDId *rel_mdid, ULONG colid,
 						   ULONG ulPos, BOOL isSystemCol, BOOL isEmptyTable,
@@ -347,6 +343,11 @@ public:
 
 	// retrieve a column stats object from the cache
 	const IMDColStats *Pmdcolstats(IMDId *mdid);
+
+	// retrieve the column stats object of the column at a given position of
+	// a table
+	const IMDColStats *Pmdcolstats(CMemoryPool *mp, IMDId *rel_mdid,
+								   ULONG ulPos);
 
 	// retrieve a relation stats object from the cache
 	const IMDRelStats *Pmdrelstats(IMDId *mdid);

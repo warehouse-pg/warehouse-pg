@@ -548,7 +548,6 @@ EXPLAIN (COSTS OFF) SELECT * FROM brin_test WHERE a = 1;
 (6 rows)
 
 -- Ensure brin index is not used when values are not correlated
--- (does not yet work for ORCA)
 EXPLAIN (COSTS OFF) SELECT * FROM brin_test WHERE b = 1;
                 QUERY PLAN                
 ------------------------------------------
@@ -582,6 +581,10 @@ INSERT INTO brintest_3
 SELECT val, val, val, val FROM rand_value;
 -- now try some queries, accessing the brin index
 SET enable_seqscan = off;
+-- GPORCA does not read enable_seqscan, and on a table this small it costs
+-- the BRIN scan above the Seq Scan; switch its table scan off too so that the
+-- query goes through the index.
+SET optimizer_enable_tablescan = off;
 EXPLAIN (COSTS OFF)
 SELECT * FROM brintest_3 WHERE b < '0';
                       QUERY PLAN                      
@@ -601,6 +604,7 @@ SELECT * FROM brintest_3 WHERE b < '0';
 
 DROP TABLE brintest_3;
 RESET enable_seqscan;
+RESET optimizer_enable_tablescan;
 -- test an unlogged table, mostly to get coverage of brinbuildempty
 CREATE UNLOGGED TABLE brintest_unlogged (n numrange);
 CREATE INDEX brinidx_unlogged ON brintest_unlogged USING brin (n);

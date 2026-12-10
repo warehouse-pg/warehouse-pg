@@ -6,6 +6,10 @@
 -- Turn off sequential scans to force usage of BRIN indexes for scans.
 SET enable_seqscan TO off;
 SET
+-- WHPG: GPORCA does not read enable_seqscan and would scan these
+-- small tables sequentially, so turn off its table scans as well.
+SET optimizer_enable_tablescan TO off;
+SET
 
 --------------------------------------------------------------------------------
 -- Test BRIN summarization with INSERT, brin_summarize_new_values() and VACUUM
@@ -1499,4 +1503,6 @@ SELECT brin_summarize_range('brin_abort_fullpage_@amname@_i_idx', 33559886);
 (1 row)
 
 RESET enable_seqscan;
+RESET
+RESET optimizer_enable_tablescan;
 RESET
