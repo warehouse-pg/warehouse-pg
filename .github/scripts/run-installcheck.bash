@@ -186,6 +186,9 @@ function run_installcheck() {
         # hooks and sets optimizer itself, so it runs once, in the
         # optimizer=on job of the regress suite.
         if [[ "${test_target}" != "installcheck-hot-standby" && "${PGOPTIONS}" == *"optimizer=on"* ]]; then
+            # installcheck-world ends with the pg_upgrade test, which
+            # stops the demo cluster and leaves it stopped.
+            psql -d postgres -Atc "select 1" >/dev/null 2>&1 || gpstart -a || true
             make -s -C "${WHPG_SRC}/src/test/modules/test_orca_regions" install
             make -s ${MAKE_FLAGS} -C "${WHPG_SRC}/src/test/modules/test_orca_regions" installcheck
         fi
