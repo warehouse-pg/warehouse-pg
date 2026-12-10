@@ -83,3 +83,13 @@ SELECT length(m::text), gp_hyperloglog_get_estimate(m::text::gp_hyperloglog_esti
           FROM (SELECT '8AYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAC+gAAAQD+AA8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH//w8B/w8B/w8B/w8B/w8B/w8B/w8B/w8B//8PAf8PAf8PAf8PAf8PAf8PAf8PAf8PAf//DwH/DwH/DwH/DwH/DwH/DwH/DwH/DwH/Aw8B/wwB'::gp_hyperloglog_estimator AS c) s) t;
 -- An input longer than 32767 characters must get the normal input checks:
 SELECT gp_hyperloglog_in(repeat('A', 65532)::cstring);
+
+-- i) gp_hyperloglog_comp() must return a counter that pglz cannot compress
+-- unaltered. A failed pglz_compress() was taken for a zero-length result, so
+-- the counter was cut to its header and marked compressed, and no longer read
+-- back. This valid b = 6 counter does not compress:
+SELECT length(c::text) = length(z::text) AS same_length,
+       z::text::gp_hyperloglog_estimator IS NOT NULL AS reads_back,
+       round(gp_hyperloglog_get_estimate(z)) AS estimate
+  FROM (SELECT c, gp_hyperloglog_comp(c) AS z
+          FROM (SELECT 'BAYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgTAQhXEgibIwjfNAAA=='::gp_hyperloglog_estimator AS c) s) t;

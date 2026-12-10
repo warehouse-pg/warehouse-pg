@@ -147,3 +147,17 @@ SELECT length(m::text), gp_hyperloglog_get_estimate(m::text::gp_hyperloglog_esti
 SELECT gp_hyperloglog_in(repeat('A', 65532)::cstring);
 ERROR:  invalid input syntax for type gp_hyperloglog_estimator
 DETAIL:  Number of index bits 0 is outside the valid range 4..16.
+-- i) gp_hyperloglog_comp() must return a counter that pglz cannot compress
+-- unaltered. A failed pglz_compress() was taken for a zero-length result, so
+-- the counter was cut to its header and marked compressed, and no longer read
+-- back. This valid b = 6 counter does not compress:
+SELECT length(c::text) = length(z::text) AS same_length,
+       z::text::gp_hyperloglog_estimator IS NOT NULL AS reads_back,
+       round(gp_hyperloglog_get_estimate(z)) AS estimate
+  FROM (SELECT c, gp_hyperloglog_comp(c) AS z
+          FROM (SELECT 'BAYCAP////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgTAQhXEgibIwjfNAAA=='::gp_hyperloglog_estimator AS c) s) t;
+ same_length | reads_back | estimate 
+-------------+------------+----------
+ t           | t          |      172
+(1 row)
+
