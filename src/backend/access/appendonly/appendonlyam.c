@@ -3189,22 +3189,12 @@ aoInsertDesc->appendOnlyMetaDataSnapshot, //CONCERN:Safe to assume all block dir
 
 
 /*
- *	appendonly_insert		- insert tuple into a varblock
+ * WHPG: appendonly_insert_internal	- work of appendonly_insert() and
+ * appendonly_insert_moved()
  *
- * Note the following major differences from heap_insert
- *
- * - wal is always bypassed here.
- * - transaction information is of no interest.
- * - tuples inserted into varblocks, not via the postgresql buf/page manager.
- * - no need to pin buffers.
- *
-  * The header fields of *tup are updated to match the stored tuple;
-  *
-  * Unlike heap_insert(), this function doesn't scribble on the input tuple.
-  *
-  * WHPG: moved is true when compaction moves instup in from another segment
-  * file of the same relation; see appendonly_insert_moved().
-  */
+ * moved is true when compaction moves instup in from another segment file
+ * of the same relation; see appendonly_insert_moved().
+ */
 static void
 appendonly_insert_internal(AppendOnlyInsertDesc aoInsertDesc,
 						   MemTuple instup,
@@ -3453,6 +3443,20 @@ appendonly_insert_internal(AppendOnlyInsertDesc aoInsertDesc,
 		pfree(tup);
 }
 
+/*
+ *	appendonly_insert		- insert tuple into a varblock
+ *
+ * Note the following major differences from heap_insert
+ *
+ * - wal is always bypassed here.
+ * - transaction information is of no interest.
+ * - tuples inserted into varblocks, not via the postgresql buf/page manager.
+ * - no need to pin buffers.
+ *
+  * The header fields of *tup are updated to match the stored tuple;
+  *
+  * Unlike heap_insert(), this function doesn't scribble on the input tuple.
+  */
 void
 appendonly_insert(AppendOnlyInsertDesc aoInsertDesc,
 				  MemTuple instup,

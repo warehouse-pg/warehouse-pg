@@ -70,6 +70,5 @@ FROM uao_vacuum_toast;
     70 |     70
 (1 row)
 
-DROP TABLE uao_vacuum_toast;
 DROP FUNCTION uao_vacuum_toast_values();
 DROP FUNCTION uao_vacuum_toast_filenodes();
