@@ -207,7 +207,11 @@ EXPLAIN (COSTS OFF) WITH c AS (SELECT i AS a FROM generate_series(1, 5) i) SELEC
 
 
 -- no regions under row-level security: their DXL lacks the security quals
+-- (CREATE ROLE notes the default resource queue when gp_resource_manager is
+-- queue, as an earlier suite of installcheck-world leaves it)
+SET client_min_messages = warning;
 CREATE ROLE regress_orca_regions;
+RESET client_min_messages;
 GRANT SELECT ON t, u TO regress_orca_regions;
 ALTER TABLE t ENABLE ROW LEVEL SECURITY;
 CREATE POLICY t_small ON t USING (a < 5);
