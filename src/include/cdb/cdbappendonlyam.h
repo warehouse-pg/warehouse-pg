@@ -522,6 +522,9 @@ extern void appendonly_insert(
 		AppendOnlyInsertDesc aoInsertDesc, 
 		MemTuple instup, 
 		AOTupleId *aoTupleId);
+extern void appendonly_insert_moved(AppendOnlyInsertDesc aoInsertDesc,
+									MemTuple instup,
+									AOTupleId *aoTupleId);
 extern void appendonly_insert_finish(AppendOnlyInsertDesc aoInsertDesc);
 extern void appendonly_dml_finish(Relation relation);
 

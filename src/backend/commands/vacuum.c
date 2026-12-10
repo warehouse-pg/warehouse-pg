@@ -2394,8 +2394,13 @@ vacuum_rel(Oid relid, RangeVar *relation, VacuumParams *params,
 	 * automatically rebuilt by cluster_rel so we shouldn't recurse to it.
 	 *
 	 * GPDB: Also remember the AO segment relations for later.
+	 *
+	 * WHPG: Upstream tests only !(params->options & VACOPT_FULL) here.  VACUUM
+	 * FULL of an AO table compacts it instead of going through cluster_rel,
+	 * so nothing rebuilds its toast table, and it must be processed too.
 	 */
-	if (!(params->options & VACOPT_SKIPTOAST) && !(params->options & VACOPT_FULL))
+	if (!(params->options & VACOPT_SKIPTOAST) &&
+		(!(params->options & VACOPT_FULL) || RelationStorageIsAO(onerel)))
 		toast_relid = onerel->rd_rel->reltoastrelid;
 	else
 		toast_relid = InvalidOid;

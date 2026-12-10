@@ -294,9 +294,9 @@ AppendOnlyMoveTuple(TupleTableSlot *slot,
 	slot_getallattrs(slot);
 
 	tuple = appendonly_form_memtuple(slot, mt_bind);
-	appendonly_insert(insertDesc,
-					  tuple,
-					  &newAoTupleId);
+	appendonly_insert_moved(insertDesc,
+							tuple,
+							&newAoTupleId);
 	slot->tts_tid = *((ItemPointerData *) &newAoTupleId);
 
 	/* insert index' tuples if needed */

@@ -3201,11 +3201,15 @@ aoInsertDesc->appendOnlyMetaDataSnapshot, //CONCERN:Safe to assume all block dir
   * The header fields of *tup are updated to match the stored tuple;
   *
   * Unlike heap_insert(), this function doesn't scribble on the input tuple.
+  *
+  * WHPG: moved is true when compaction moves instup in from another segment
+  * file of the same relation; see appendonly_insert_moved().
   */
-void
-appendonly_insert(AppendOnlyInsertDesc aoInsertDesc,
-				  MemTuple instup,
-				  AOTupleId *aoTupleId)
+static void
+appendonly_insert_internal(AppendOnlyInsertDesc aoInsertDesc,
+						   MemTuple instup,
+						   bool moved,
+						   AOTupleId *aoTupleId)
 {
 	Relation	relation = aoInsertDesc->aoi_rel;
 	VarBlockByteLen itemLen;
@@ -3241,7 +3245,8 @@ appendonly_insert(AppendOnlyInsertDesc aoInsertDesc,
 	 */
 	if (need_toast)
 		tup = toast_insert_or_update_memtup(relation, instup,
-											NULL, aoInsertDesc->mt_bind,
+											moved ? instup : NULL,
+											aoInsertDesc->mt_bind,
 											aoInsertDesc->toast_tuple_target,
 											0);
 	else
@@ -3446,6 +3451,34 @@ appendonly_insert(AppendOnlyInsertDesc aoInsertDesc,
 
 	if (tup != instup)
 		pfree(tup);
+}
+
+void
+appendonly_insert(AppendOnlyInsertDesc aoInsertDesc,
+				  MemTuple instup,
+				  AOTupleId *aoTupleId)
+{
+	appendonly_insert_internal(aoInsertDesc, instup, false, aoTupleId);
+}
+
+/*
+ * WHPG: appendonly_insert_moved	- insert a tuple that compaction moves
+ *
+ * instup comes from another segment file of the same relation, so its
+ * on-disk toast pointers point to values in this relation's toast table
+ * that only the old copy of the tuple refers to, and that copy goes away
+ * with its segment file.  Have the toaster treat the move like an UPDATE
+ * that changes nothing, which keeps those pointers.  Toasting it as a new
+ * tuple would store a second copy of every value and leave the original in
+ * the toast table with nothing pointing to it, where no VACUUM can reclaim
+ * it.
+ */
+void
+appendonly_insert_moved(AppendOnlyInsertDesc aoInsertDesc,
+						MemTuple instup,
+						AOTupleId *aoTupleId)
+{
+	appendonly_insert_internal(aoInsertDesc, instup, true, aoTupleId);
 }
 
 /*
