@@ -333,10 +333,22 @@ COptTasks::LoadSearchStrategy(CMemoryPool *mp, char *path)
 				CDXLUtils::GetParseHandlerForDXLFile(mp, path, NULL);
 			if (NULL != dxl_parse_handler)
 			{
-				elog(DEBUG2, "\n[OPT]: Using search strategy in (%s)", path);
-
 				search_strategy_arr = dxl_parse_handler->GetSearchStageArray();
-				search_strategy_arr->AddRef();
+
+				// a file with no search stages in it leaves the default
+				// search strategy in effect
+				if (NULL != search_strategy_arr &&
+					0 < search_strategy_arr->Size())
+				{
+					elog(DEBUG2, "\n[OPT]: Using search strategy in (%s)",
+						 path);
+					search_strategy_arr->AddRef();
+				}
+				else
+				{
+					elog(DEBUG2, "\n[OPT]: Using default search strategy");
+					search_strategy_arr = NULL;
+				}
 			}
 		}
 	}

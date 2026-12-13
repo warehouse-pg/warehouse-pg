@@ -3464,7 +3464,19 @@ reset gp_max_system_slices;
 create user ruser;
 set session authorization ruser;
 set gp_max_system_slices=10;
+-- A regular user cannot set optimizer_search_strategy_path either
+set optimizer_search_strategy_path='strategy.xml';
 reset session authorization;
+
+-- A file that optimizer_search_strategy_path names may hold no search stages.
+-- The default search strategy is used then.
+copy (select '<dxl:DXLMessage xmlns:dxl="http://greenplum.com/dxl/2010/12/"/>') to '/tmp/gporca_no_search_strategy.xml';
+copy (select '<dxl:DXLMessage xmlns:dxl="http://greenplum.com/dxl/2010/12/"><dxl:SearchStrategy/></dxl:DXLMessage>') to '/tmp/gporca_empty_search_strategy.xml';
+set optimizer_search_strategy_path='/tmp/gporca_no_search_strategy.xml';
+select count(*) from foo;
+set optimizer_search_strategy_path='/tmp/gporca_empty_search_strategy.xml';
+select count(*) from foo;
+reset optimizer_search_strategy_path;
 
 drop user ruser;
 drop table foo, bar;
