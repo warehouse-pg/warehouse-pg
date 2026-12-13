@@ -4932,7 +4932,7 @@ struct config_string ConfigureNamesString_gp[] =
 	},
 
 	{
-		{"optimizer_search_strategy_path", PGC_USERSET, QUERY_TUNING_METHOD,
+		{"optimizer_search_strategy_path", PGC_SUSET, QUERY_TUNING_METHOD,
 			gettext_noop("Sets the search strategy used by gp optimizer."),
 			NULL,
 			GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE
