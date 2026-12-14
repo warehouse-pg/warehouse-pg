@@ -4129,6 +4129,19 @@ drop domain insdom_chk;
 drop domain insdom_nested;
 drop domain insdom_nn;
 
+-- optimizer_search_strategy_path names a file that the optimizer reads
+-- and parses, so only a superuser may set it.
+create role orca_search_strategy_role;
+set role orca_search_strategy_role;
+set optimizer_search_strategy_path = '/nonexistent';
+select set_config('optimizer_search_strategy_path', '/nonexistent', false);
+alter role orca_search_strategy_role set optimizer_search_strategy_path = '/nonexistent';
+reset role;
+set optimizer_search_strategy_path = '/nonexistent';
+show optimizer_search_strategy_path;
+reset optimizer_search_strategy_path;
+drop role orca_search_strategy_role;
+
 -- start_ignore
 DROP SCHEMA orca CASCADE;
 -- end_ignore

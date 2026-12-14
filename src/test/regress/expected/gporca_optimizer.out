@@ -16073,3 +16073,25 @@ drop domain insdom_def;
 drop domain insdom_chk;
 drop domain insdom_nested;
 drop domain insdom_nn;
+-- optimizer_search_strategy_path names a file that the optimizer reads
+-- and parses, so only a superuser may set it.
+create role orca_search_strategy_role;
+set role orca_search_strategy_role;
+set optimizer_search_strategy_path = '/nonexistent';
+ERROR:  permission denied to set parameter "optimizer_search_strategy_path"
+select set_config('optimizer_search_strategy_path', '/nonexistent', false);
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: SIRV functions
+ERROR:  permission denied to set parameter "optimizer_search_strategy_path"
+alter role orca_search_strategy_role set optimizer_search_strategy_path = '/nonexistent';
+ERROR:  permission denied to set parameter "optimizer_search_strategy_path"
+reset role;
+set optimizer_search_strategy_path = '/nonexistent';
+show optimizer_search_strategy_path;
+ optimizer_search_strategy_path 
+--------------------------------
+ /nonexistent
+(1 row)
+
+reset optimizer_search_strategy_path;
+drop role orca_search_strategy_role;
