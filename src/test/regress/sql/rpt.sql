@@ -538,6 +538,94 @@ refresh materialized view rpt_mv;
 select a, b from rpt_mv order by a;
 select gp_execution_segment() as seg, count(*) from gp_dist_random('rpt_mv') group by 1 order by 1;
 
+-- The copies of a replicated table do not share ctids, so an UPDATE/DELETE
+-- must scan its replicated target on every segment, never behind a Motion,
+-- also when it is joined with a correlated LATERAL subquery.  The LATERAL
+-- side is evaluated once and broadcast, so every copy gets the same rows.
+create table rpt_lat_o(id int, k int) distributed by (id);
+create table rpt_lat_x(k int, v int) distributed randomly;
+create table rpt_lat_h(k int, v int) distributed by (k);
+create table rpt_lat_z(id int, w int) distributed by (id);
+create table rpt_lat_tgt(id int, c bigint) distributed replicated;
+insert into rpt_lat_o select g, g % 5 from generate_series(1, 20) g;
+insert into rpt_lat_x select g % 5, g from generate_series(1, 3000) g;
+insert into rpt_lat_h select g, g % 5 from generate_series(1, 200) g;
+insert into rpt_lat_z select g, g * 10 from generate_series(1, 20) g;
+insert into rpt_lat_tgt select g, 0 from generate_series(1, 20) g;
+analyze rpt_lat_o;
+analyze rpt_lat_x;
+analyze rpt_lat_h;
+analyze rpt_lat_z;
+analyze rpt_lat_tgt;
+-- rows that are not the same on all three segments
+create view rpt_lat_diff as
+  select id, c, count(*) as copies
+    from gp_dist_random('rpt_lat_tgt') group by id, c having count(*) <> 3;
+explain (costs off)
+update rpt_lat_tgt set c = s.c
+  from rpt_lat_o o, lateral (select sum(x.v) c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id;
+update rpt_lat_tgt set c = s.c
+  from rpt_lat_o o, lateral (select sum(x.v) c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id;
+explain (costs off)
+delete from rpt_lat_tgt
+ using rpt_lat_o o, lateral (select count(*) c from rpt_lat_h h where h.v = o.k) s
+ where rpt_lat_tgt.id = o.id and s.c = 40 and o.id <= 10;
+delete from rpt_lat_tgt
+ using rpt_lat_o o, lateral (select count(*) c from rpt_lat_h h where h.v = o.k) s
+ where rpt_lat_tgt.id = o.id and s.c = 40 and o.id <= 10;
+select gp_execution_segment() as seg, count(*), sum(id), min(c), max(c), sum(c)
+  from gp_dist_random('rpt_lat_tgt') group by 1 order by 1;
+-- a third table, joined with the target only
+explain (costs off)
+update rpt_lat_tgt set c = s.c + z.w
+  from rpt_lat_o o, rpt_lat_z z,
+       lateral (select sum(x.v) c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id + 0 = z.id;
+update rpt_lat_tgt set c = s.c + z.w
+  from rpt_lat_o o, rpt_lat_z z,
+       lateral (select sum(x.v) c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id + 0 = z.id;
+select gp_execution_segment() as seg, count(*), sum(id), min(c), max(c), sum(c)
+  from gp_dist_random('rpt_lat_tgt') group by 1 order by 1;
+-- The LATERAL reads a replicated table that is on fewer segments than the
+-- target, as after an expansion.  It has to be evaluated on a segment that
+-- has that table.
+create extension if not exists gp_debug_numsegments with schema public;
+select public.gp_debug_set_create_table_default_numsegments(1);
+create table rpt_lat_r1(k int, v int) distributed replicated;
+select public.gp_debug_reset_create_table_default_numsegments();
+insert into rpt_lat_r1 select g % 5, g from generate_series(1, 40) g;
+analyze rpt_lat_r1;
+update rpt_lat_tgt set c = s.c
+  from rpt_lat_o o, lateral (select sum(r.v) c from rpt_lat_r1 r where r.k = o.k) s
+ where rpt_lat_tgt.id = o.id;
+select gp_execution_segment() as seg, count(*), sum(id), min(c), max(c), sum(c)
+  from gp_dist_random('rpt_lat_tgt') group by 1 order by 1;
+-- Results that differ from one evaluation to the next: a volatile function
+-- in the LATERAL, a LIMIT without an ORDER BY, and volatile quals on the
+-- output of the LATERAL.
+update rpt_lat_tgt set c = s.c
+  from rpt_lat_o o,
+       lateral (select count(*) + (random() * 1000000)::int c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id;
+select * from rpt_lat_diff;
+update rpt_lat_tgt set c = s.v
+  from rpt_lat_o o, lateral (select v from rpt_lat_x x where x.k = o.k limit 1) s
+ where rpt_lat_tgt.id = o.id;
+select * from rpt_lat_diff;
+delete from rpt_lat_tgt
+ using rpt_lat_o o, lateral (select count(*) c from rpt_lat_x x where x.k = o.k) s
+ where rpt_lat_tgt.id = o.id and s.c * random() > 300;
+select * from rpt_lat_diff;
+delete from rpt_lat_tgt
+ using rpt_lat_o o, lateral (select v from rpt_lat_x x where x.k = o.k order by v limit 1) s
+ where rpt_lat_tgt.id = o.id and s.v * random() > 2;
+select * from rpt_lat_diff;
+drop view rpt_lat_diff;
+drop table rpt_lat_o, rpt_lat_x, rpt_lat_h, rpt_lat_z, rpt_lat_r1, rpt_lat_tgt;
+
 -- start_ignore
 drop schema rpt cascade;
 -- end_ignore

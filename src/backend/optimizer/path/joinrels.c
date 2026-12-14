@@ -648,6 +648,27 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 		}
 	}
 
+	/*
+	 * The target of an UPDATE/DELETE on a replicated table is scanned on
+	 * every segment, and the rels it joins are brought to it with a Motion.
+	 * A LATERAL item cannot take its parameters across that Motion.  So the
+	 * target joins only a rel whose LATERAL references are all satisfied
+	 * inside that rel; a LATERAL item is joined with the rels it refers to
+	 * first.
+	 */
+	if (root->upd_del_replicated_table > 0)
+	{
+		RelOptInfo *other = NULL;
+
+		if (bms_is_member(root->upd_del_replicated_table, rel1->relids))
+			other = rel2;
+		else if (bms_is_member(root->upd_del_replicated_table, rel2->relids))
+			other = rel1;
+
+		if (other != NULL && other->lateral_relids != NULL)
+			return false;
+	}
+
 	/* Otherwise, it's a valid join */
 	*sjinfo_p = match_sjinfo;
 	*reversed_p = reversed;
