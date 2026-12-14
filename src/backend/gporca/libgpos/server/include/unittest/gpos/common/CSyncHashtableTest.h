@@ -109,6 +109,8 @@ private:
 			return elem == elemOther;
 		}
 
+		SElem &operator=(const SElem &) = default;
+
 		// ctor
 		SElem(ULONG id, ULONG ulKey) : m_id(id), m_ulKey(ulKey)
 		{

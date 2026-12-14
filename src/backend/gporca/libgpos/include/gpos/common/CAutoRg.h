@@ -34,7 +34,7 @@ private:
 	T *m_object_array;
 
 	// hidden copy ctor
-	CAutoRg<T>(const CAutoRg &);
+	CAutoRg(const CAutoRg &) = delete;
 
 public:
 	// ctor

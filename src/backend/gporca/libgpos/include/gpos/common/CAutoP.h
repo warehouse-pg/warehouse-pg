@@ -39,7 +39,7 @@ protected:
 	T *m_object;
 
 	// hidden copy ctor
-	CAutoP<T>(const CAutoP &);
+	CAutoP(const CAutoP &) = delete;
 
 public:
 	// ctor
