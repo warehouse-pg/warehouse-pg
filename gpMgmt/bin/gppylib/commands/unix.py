@@ -573,10 +573,13 @@ class Rsync(Command):
         cmd_tokens.extend(exclude_str)
 
         # Combines output streams, uses 'sed' to find lines with 'kB/s' or 'MB/s' and appends ':%s' as suffix to the end
-        # of each line and redirects it to progress_file
+        # of each line and redirects it to progress_file.  tr and sed write
+        # every line as soon as they get it: with their default block
+        # buffering, a transfer that prints less than a buffer of progress
+        # leaves progress_file empty until rsync exits.
         if progress_file:
             cmd_tokens.append(
-                '2>&1 | tr "\\r" "\\n" |sed -E "/[0-9]+%/ s/$/ :{0}/" > {1}'.format(name, pipes.quote(progress_file)))
+                '2>&1 | stdbuf -oL tr "\\r" "\\n" | sed -u -E "/[0-9]+%/ s/$/ :{0}/" > {1}'.format(name, pipes.quote(progress_file)))
 
         cmdStr = ' '.join(cmd_tokens)
         cmdStr = "set -o pipefail; {}".format(cmdStr)
