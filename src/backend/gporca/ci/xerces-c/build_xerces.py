@@ -9,8 +9,11 @@ import tarfile
 import urllib2
 import hashlib
 
-XERCES_SOURCE_URL = "http://archive.apache.org/dist/xerces/c/3/sources/xerces-c-3.1.2.tar.gz"
-XERCES_SOURCE_DIR = "xerces-c-3.1.2"
+XERCES_SOURCE_URL = "https://archive.apache.org/dist/xerces/c/3/sources/xerces-c-3.2.5.tar.gz"
+XERCES_SOURCE_DIR = "xerces-c-3.2.5"
+# The checksum of the tarball is kept next to this script.
+XERCES_SOURCE_SHA256 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    XERCES_SOURCE_DIR + ".tar.gz.sha256")
 
 def num_cpus():
     # Use multiprocessing module, available in Python 2.6+
@@ -35,7 +38,7 @@ def get_xerces_source():
     local_src.close()
     file_hash = hashlib.sha256(open('xerces_src.tar.gz','rb').read()).hexdigest()
     actual_hash = ""
-    with open('xerces_patch/concourse/xerces-c/xerces-c-3.1.2.tar.gz.sha256', 'r') as f:
+    with open(XERCES_SOURCE_SHA256, 'r') as f:
         actual_hash = f.read().strip()
     if file_hash != actual_hash:
         return 1
@@ -55,7 +58,12 @@ def configure(cxx_compiler, cxxflags, cflags, output_dir):
     if cflags:
         environment["CFLAGS"] = cflags
     return subprocess.call(
-        [os.path.abspath(XERCES_SOURCE_DIR + "/configure"), "--prefix=" + os.path.abspath(output_dir)],
+        [os.path.abspath(XERCES_SOURCE_DIR + "/configure"), "--prefix=" + os.path.abspath(output_dir),
+         # ORCA only parses in-memory DXL and local files: it needs no network
+         # accessor, and without one a document cannot make the backend fetch
+         # a URL. Use glibc iconv so the library does not depend on the
+         # build host's libcurl or ICU.
+         "--disable-network", "--enable-transcoder-gnuiconv"],
         env = environment,
         cwd = "build")
 
