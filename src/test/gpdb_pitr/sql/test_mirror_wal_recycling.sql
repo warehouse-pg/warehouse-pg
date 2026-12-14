@@ -30,19 +30,27 @@ SELECT gp_wait_until_triggered_fault('finished_removing_old_xlog_files', 1, dbid
 
 -- Check if a .ready file exists in the mirror's
 -- $datadir/pg_xlog/archive_status/ directory after recycling WAL
--- segments. It should not.
+-- segments. It should not, but give it some time: with
+-- wal_sender_archiving_status_interval > 0 the mirror's walreceiver
+-- marks every completed segment .ready until the primary reports it
+-- archived, which takes up to that interval (10s by default). A
+-- segment that the setup test has just switched away from can still
+-- be waiting for that report here.
 -- start_ignore
 CREATE EXTENSION IF NOT EXISTS plpython2u;
 -- end_ignore
 CREATE OR REPLACE FUNCTION ready_file_exists(datadir text)
 RETURNS bool AS $$
     import os
+    import time
 
     cmd = 'find %s/pg_xlog/archive_status -name "*.ready" | grep .' % (datadir)
     plpy.notice('Running: %s' % cmd) # useful debug info that is match ignored
-    rc = os.system(cmd)
-
-    return (rc == 0)
+    for i in range(600):
+        if os.system(cmd) != 0:
+            return False
+        time.sleep(0.1)
+    return True
 $$ LANGUAGE plpython2u VOLATILE;
 SELECT ready_file_exists(datadir) FROM gp_segment_configuration WHERE content=0 AND role='m';
 
