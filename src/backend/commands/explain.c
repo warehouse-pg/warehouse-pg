@@ -517,13 +517,6 @@ ExplainOneQuery(Query *query, int cursorOptions,
 		INSTR_TIME_SET_CURRENT(planduration);
 		INSTR_TIME_SUBTRACT(planduration, planstart);
 
-		/*
-		 * GPDB_92_MERGE_FIXME: it really should be an optimizer's responsibility
-		 * to correctly set the into-clause and into-policy of the PlannedStmt.
-		 */
-		if (into != NULL)
-			plan->intoClause = copyObject(into);
-
 		/* run it (if needed) and produce output */
 		ExplainOnePlan(plan, into, es, queryString, params, queryEnv,
 					   &planduration, cursorOptions);
@@ -630,6 +623,18 @@ ExplainOnePlan(PlannedStmt *plannedstmt, IntoClause *into, ExplainState *es,
 	int			instrument_option = 0;
 
 	Assert(plannedstmt->commandType != CMD_UTILITY);
+
+	/*
+	 * WHPG: the executor creates the target table of CREATE TABLE AS from the
+	 * PlannedStmt's into-clause, in intorel_initplan(), and the IntoRel
+	 * receiver below writes into the relation opened there.  Set it here
+	 * rather than in ExplainOneQuery(), so that an ExplainOneQuery_hook that
+	 * plans the query and calls ExplainOnePlan() as in PostgreSQL gets it
+	 * too.  Without it, EXPLAIN ANALYZE ran the plan into a relation that was
+	 * never opened, and crashed.
+	 */
+	if (into != NULL && plannedstmt->intoClause == NULL)
+		plannedstmt->intoClause = copyObject(into);
 
 	if (es->analyze && es->timing)
 		instrument_option |= INSTRUMENT_TIMER;
