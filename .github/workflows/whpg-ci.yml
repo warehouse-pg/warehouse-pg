@@ -152,10 +152,10 @@ jobs:
 
       - name: Install required packages
         run: |
-          # WHPG 6 require xerces-c 3.1, but the distro ships a newer 3.2.
-          # Remove the system package so we can install our own 3.1 build below.
+          # WHPG 6 bundles its own xerces-c build. Remove the system
+          # package so ORCA builds and links against that build below.
           yum remove -y xerces-c xerces-c-devel
-          # python2-devel is needed to build xerces-c 3.1 (its build script is Python 2).
+          # python2-devel is needed to build xerces-c (its build script is Python 2).
           # python2-pip is needed so we can pre-install gpload installcheck deps as
           # root in the next step (see "Pre-install gpload test Python 2 dependencies").
           yum install -y --setopt=keepcache=1 python2-devel python2-pip
@@ -190,15 +190,13 @@ jobs:
           ccache --zero-stats
 
       - name: Build Xerces with Python 2
-        # Build xerces-c 3.1 with the in-tree helper in src/backend/gporca/ci
-        # (a Python 2 script). This produces /usr/local/lib/libxerces-c-3.1.so,
+        # Build xerces-c with the in-tree helper in src/backend/gporca/ci
+        # (a Python 2 script). This produces /usr/local/lib/libxerces-c-3.2.so,
         # which ORCA links against.
         run: |
-            mkdir -p xerces_patch/concourse
-            cp -r ${WHPG_SRC}/src/backend/gporca/ci/xerces-c xerces_patch/concourse
-            /usr/bin/python2 xerces_patch/concourse/xerces-c/build_xerces.py --output_dir="/usr/local"
-            rm -rf build xerces_patch
-            ln -s /usr/local/lib/libxerces-c-3.1.so /usr/lib64/libxerces-c-3.1.so
+            /usr/bin/python2 ${WHPG_SRC}/src/backend/gporca/ci/xerces-c/build_xerces.py --output_dir="/usr/local"
+            rm -rf build xerces_src.tar.gz xerces-c-3.2.5
+            ln -s /usr/local/lib/libxerces-c-3.2.so /usr/lib64/libxerces-c-3.2.so
             ldconfig
 
       - name: Set up Python 2 for initial build
@@ -414,10 +412,11 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          # ORCA requires xerces-c 3.1; remove the distro's newer build so
-          # run-orca-tests.bash can compile and link against 3.1 from source.
+          # ORCA is tested against the xerces-c build the release bundles;
+          # remove the distro's package so run-orca-tests.bash compiles and
+          # links against the one it builds from source.
           yum remove -y xerces-c xerces-c-devel
-          # python2-devel + `python -> python2` are needed for the xerces-c 3.1
+          # python2-devel + `python -> python2` are needed for the xerces-c
           # build script (Python 2 only).
           yum install -y --setopt=keepcache=1 python2-devel
           alternatives --set python /usr/bin/python2

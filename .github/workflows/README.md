@@ -120,7 +120,7 @@ On manual dispatch, you can customize:
 
 > **Note:** Only EL8 is tested by this workflow. EL9 is intentionally not in
 > the matrix because the WHPG 6 build requires Python 2 (PyGreSQL 4.0,
-> gpdemo, and the xerces-c 3.1 build script are all Python-2-only), and
+> gpdemo, and the xerces-c build script are all Python-2-only), and
 > Python 2 is not available on EL9. EL9 build/package coverage is handled
 > separately in the `warehouse-pg-packaging` pipeline, so we do not
 > duplicate it here.
@@ -203,15 +203,15 @@ Tests run in pre-built container images from `ghcr.io/warehouse-pg/`, selected p
 |-------|----|
 | `ghcr.io/warehouse-pg/whpg-rocky8-build` | 8 |
 
-> **Note:** The image is version-agnostic and shared with WHPG 7 — the same Rocky Linux base image is reused, with WHPG 6-specific packages (xerces-c 3.1, python2-devel) installed at job time.
+> **Note:** The image is version-agnostic and shared with WHPG 7 — the same Rocky Linux base image is reused, with WHPG 6-specific packages (python2-devel) installed and xerces-c built at job time.
 >
-> **EL9:** Not in the matrix. WHPG 6 requires Python 2 (for PyGreSQL 4.0, gpdemo, and the xerces-c 3.1 build script), and Python 2 is not available on EL9, so this workflow cannot build WHPG 6 there. EL9 coverage is provided by the `warehouse-pg-packaging` pipeline instead.
+> **EL9:** Not in the matrix. WHPG 6 requires Python 2 (for PyGreSQL 4.0, gpdemo, and the xerces-c build script), and Python 2 is not available on EL9, so this workflow cannot build WHPG 6 there. EL9 coverage is provided by the `warehouse-pg-packaging` pipeline instead.
 
 ## WHPG 6 Build Configuration
 
-### Xerces-c 3.1
+### Xerces-c
 
-ORCA on WHPG 6 requires xerces-c **3.1**, but the distro ships 3.2. The `Install required packages` step removes the system `xerces-c` / `xerces-c-devel`, and the `Build Xerces with Python 2` step builds 3.1 from `src/backend/gporca/ci/xerces-c` (a Python-2-only build script, which is why `python2-devel` is installed).
+ORCA on WHPG 6 is built against its own xerces-c build, the one the release bundles. The `Install required packages` step removes the system `xerces-c` / `xerces-c-devel`, and the `Build Xerces with Python 2` step builds it from `src/backend/gporca/ci/xerces-c` (a Python-2-only build script, which is why `python2-devel` is installed).
 
 ### Dual Python: Python 2 build + Python 3 PL/Python
 

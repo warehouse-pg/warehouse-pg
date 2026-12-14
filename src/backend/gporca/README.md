@@ -30,12 +30,13 @@ package manager.
 ## Pre-Requisites
 
 GPORCA uses the following library:
-* GP-Xerces - Greenplum's patched version of Xerces-C 3.1.X
+* Xerces-C
 
-### Installing GP-Xerces
+### Installing Xerces-C
 
-[GP-XERCES is available here](https://github.com/greenplum-db/gp-xerces). The GP-XERCES README
-gives instructions for building and installing.
+`src/backend/gporca/ci/xerces-c/build_xerces.py --output_dir=<prefix>` downloads,
+checks and builds the Xerces-C version the release bundles, and installs it under
+`<prefix>`.
 
 ## Build and install GPORCA
 
