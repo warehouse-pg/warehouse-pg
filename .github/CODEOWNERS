@@ -1,24 +1,24 @@
 # Everything not listed below
-*                               @EnterpriseDB/warehouse-pg
+*                               @warehouse-pg/warehouse-pg
 
 # Lint configuration and workflows need admin review
-/.github/                       @EnterpriseDB/warehouse-pg-admins
-/.githooks/                     @EnterpriseDB/warehouse-pg-admins
-/hooks/                         @EnterpriseDB/warehouse-pg-admins
-/LICENSE                        @EnterpriseDB/warehouse-pg-admins
-/HISTORY                        @EnterpriseDB/warehouse-pg-admins
-/COPYRIGHT                      @EnterpriseDB/warehouse-pg-admins
-/CONTRIBUTING.md                @EnterpriseDB/warehouse-pg-admins
-/CODE-OF-CONDUCT.md             @EnterpriseDB/warehouse-pg-admins
-/SECURITY.md                    @EnterpriseDB/warehouse-pg-admins
-/PROVENANCE.md                  @EnterpriseDB/warehouse-pg-admins
-/NOTICE                         @EnterpriseDB/warehouse-pg-admins
-/.well-known/security.txt       @EnterpriseDB/warehouse-pg-admins
-/.gitmodules                    @EnterpriseDB/warehouse-pg-admins
-/dockerfiles/                   @EnterpriseDB/warehouse-pg-admins
-/python-dependencies.txt        @EnterpriseDB/warehouse-pg-admins
-/.abi-check/                    @EnterpriseDB/warehouse-pg-admins
-/getversion                     @EnterpriseDB/warehouse-pg-admins
-/putversion                     @EnterpriseDB/warehouse-pg-admins
-/configure.in                   @EnterpriseDB/warehouse-pg-admins
-/configure                      @EnterpriseDB/warehouse-pg-admins
+/.github/                       @warehouse-pg/warehouse-pg-admins
+/.githooks/                     @warehouse-pg/warehouse-pg-admins
+/hooks/                         @warehouse-pg/warehouse-pg-admins
+/LICENSE                        @warehouse-pg/warehouse-pg-admins
+/HISTORY                        @warehouse-pg/warehouse-pg-admins
+/COPYRIGHT                      @warehouse-pg/warehouse-pg-admins
+/CONTRIBUTING.md                @warehouse-pg/warehouse-pg-admins
+/CODE-OF-CONDUCT.md             @warehouse-pg/warehouse-pg-admins
+/SECURITY.md                    @warehouse-pg/warehouse-pg-admins
+/PROVENANCE.md                  @warehouse-pg/warehouse-pg-admins
+/NOTICE                         @warehouse-pg/warehouse-pg-admins
+/.well-known/security.txt       @warehouse-pg/warehouse-pg-admins
+/.gitmodules                    @warehouse-pg/warehouse-pg-admins
+/dockerfiles/                   @warehouse-pg/warehouse-pg-admins
+/python-dependencies.txt        @warehouse-pg/warehouse-pg-admins
+/.abi-check/                    @warehouse-pg/warehouse-pg-admins
+/getversion                     @warehouse-pg/warehouse-pg-admins
+/putversion                     @warehouse-pg/warehouse-pg-admins
+/configure.in                   @warehouse-pg/warehouse-pg-admins
+/configure                      @warehouse-pg/warehouse-pg-admins
