@@ -1309,6 +1309,62 @@ add_rowid_to_path(PlannerInfo *root, Path *path, int *rowidexpr_id)
 }
 
 /*
+ * Is 'rel' the still unmoved target of an UPDATE/DELETE on a replicated
+ * table, or a join that contains it and is available on every segment?
+ */
+static bool
+is_upd_del_replicated_target(PlannerInfo *root, CdbpathMfjRel *rel)
+{
+	return root->upd_del_replicated_table > 0 &&
+		bms_is_member(root->upd_del_replicated_table,
+					  rel->path->parent->relids) &&
+		CdbPathLocus_IsSegmentGeneral(rel->locus);
+}
+
+/*
+ * Run a rel that has OuterQuery locus in a single process and broadcast its
+ * rows to 'numsegments' segments.
+ *
+ * An OuterQuery path can run in any process, but running it once on every
+ * segment does not give every segment the same rows: a volatile function, a
+ * LIMIT without an ORDER BY or an aggregate that depends on the input order
+ * can come out differently each time.  Evaluating it once and sending the
+ * same rows everywhere avoids that.
+ *
+ * The rel may be the preserved side of an outer join: the target is complete
+ * on every segment, so every segment computes the whole join, null-extended
+ * rows included.
+ *
+ * Returns false if the rel cannot be moved, because it takes parameters from
+ * the other side of the join.
+ */
+static bool
+broadcast_outer_query_rel(PlannerInfo *root, CdbpathMfjRel *rel, int numsegments)
+{
+	ProjectionPath *ppath;
+
+	if (!bms_is_empty(PATH_REQ_OUTER(rel->path)))
+		return false;
+
+	ppath = create_projection_path_with_quals(root, rel->path->parent,
+											  rel->path, rel->path->pathtarget,
+											  NIL, false);
+	ppath->force = true;
+
+	/*
+	 * One segment, so that the process runs on segment 0: the rel may scan
+	 * replicated tables that are on fewer segments than the target, and
+	 * every replicated table is on segment 0.
+	 */
+	CdbPathLocus_MakeSingleQE(&ppath->path.locus, 1);
+
+	rel->path = (Path *) ppath;
+	rel->locus = ppath->path.locus;
+	CdbPathLocus_MakeReplicated(&rel->move_to, numsegments);
+	return true;
+}
+
+/*
  * cdbpath_motion_for_join
  *
  * Decides where a join should be done.  Adds Motion operators atop
@@ -1563,10 +1619,34 @@ cdbpath_motion_for_join(PlannerInfo *root,
 			CdbPathLocus_IsOuterQuery(inner.locus))
 			return outer.locus;
 
+		/*
+		 * Except the target of an UPDATE/DELETE on a replicated table: the
+		 * copies of a replicated table do not share ctids, so every segment
+		 * has to scan its own copy.  The OuterQuery side is evaluated once
+		 * and broadcast to the target instead.
+		 */
 		if (CdbPathLocus_IsOuterQuery(outer.locus))
-			inner.move_to = outer.locus;
+		{
+			if (is_upd_del_replicated_target(root, &inner))
+			{
+				if (!broadcast_outer_query_rel(root, &outer,
+											   CdbPathLocus_NumSegments(inner.locus)))
+					goto fail;
+			}
+			else
+				inner.move_to = outer.locus;
+		}
 		else
-			outer.move_to = inner.locus;
+		{
+			if (is_upd_del_replicated_target(root, &outer))
+			{
+				if (!broadcast_outer_query_rel(root, &inner,
+											   CdbPathLocus_NumSegments(outer.locus)))
+					goto fail;
+			}
+			else
+				outer.move_to = inner.locus;
+		}
 	}
 	else if (CdbPathLocus_IsGeneral(outer.locus) ||
 			 CdbPathLocus_IsGeneral(inner.locus))
