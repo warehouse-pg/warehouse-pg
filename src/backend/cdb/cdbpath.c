@@ -199,34 +199,22 @@ cdbpath_create_motion_path(PlannerInfo *root,
 		return subpath;
 
 	/*
-	 * This can be only happened for create as or dml
-	 * The target locus is CdbLocusType_Replicated or CdbLocusType_Partitioned
-	 * However, the locus of subpath is CdbLocusType_OuterQuery
-	 * Adjust the locus of subpath according to target locus.
+	 * This can only happen for CREATE TABLE AS or DML: the target locus is
+	 * Replicated or Partitioned, and the subpath has OuterQuery locus.
+	 *
+	 * Run the subpath in a single process and add a Motion above it, also
+	 * for a replicated target.  An OuterQuery path can run in any process,
+	 * but running it once on every segment does not give every segment the
+	 * same rows: a volatile function, a LIMIT without an ORDER BY or an
+	 * aggregate that depends on the input order can come out differently
+	 * each time, and an input that is computed in a single process has its
+	 * rows in that process only.
 	 */
-	if (CdbPathLocus_IsOuterQuery(subpath->locus)
-				&& !CdbPathLocus_IsOuterQuery(locus))
+	if (CdbPathLocus_IsOuterQuery(subpath->locus) &&
+		(CdbPathLocus_IsReplicated(locus) || CdbPathLocus_IsPartitioned(locus)))
 	{
-		/*
-		 * If target locus is replicated
-		 * adjust locus of subpath to CdbLocusType_Replicated
-		 * and there is no need to add a motion between them.
-		 */
-		if (CdbPathLocus_IsReplicated(locus))
-		{
-			subpath->locus.locustype = CdbLocusType_Replicated;
-			subpath->locus.numsegments = locus.numsegments;
-		}
-		/*
-		 * If target locus is partitioned
-		 * Adjust locus of subpath to CdbLocusType_SingleQE
-		 * then add a redistribution motion above it.
-		 */
-		else if (CdbPathLocus_IsPartitioned(locus))
-		{
-			subpath->locus.locustype = CdbLocusType_SingleQE;
-			subpath->locus.numsegments = 1;
-		}
+		subpath->locus.locustype = CdbLocusType_SingleQE;
+		subpath->locus.numsegments = 1;
 	}
 
 	/* Moving subpath output to a single executor process (qDisp or qExec)? */
@@ -3172,29 +3160,6 @@ create_motion_path_for_insert(PlannerInfo *root, GpPolicy *policy,
 				subpath->locus.numsegments = Min(subpath->locus.numsegments,policy->numsegments) ;
 				return subpath;
 			}
-
-			/* plan's data can be available on all segment, no motion needed */
-			if(CdbPathLocus_IsOuterQuery(subpath->locus))
-			{
-				/*
-				 * A query to reach here:
-				 * create table dest (tc1 int, tc2 int) distributed replicated;
-				 * insert into dest
-				 *   select
-				 *       a.tc1,ss.tc2
-				 *   from
-				 *       ttt1 a join lateral (
-				 *              select * from ttt2 b where b.tc2 =  a.tc2 limit 1)ss
-				 *   on true ;
-				 * The locus of subpath is outerquery, if locus of target table is replicated.
-				 * wo can modify locus of subpath to CdbLocusType_SegmentGeneral.
-				 * And there is no need to add a motion.
-				 */
-				subpath->locus.numsegments = Min(subpath->locus.numsegments, policy->numsegments) ;
-				subpath->locus.locustype = CdbLocusType_SegmentGeneral;
-				return subpath;
-			}
-
 		}
 
 		/*
@@ -3210,6 +3175,24 @@ create_motion_path_for_insert(PlannerInfo *root, GpPolicy *policy,
 		if (CdbPathLocus_IsReplicated(subpath->locus) &&
 			subpath->locus.numsegments == policy->numsegments)
 			return subpath;
+
+		/*
+		 * A path with OuterQuery locus can run in any process, but every
+		 * segment would compute rows of its own.  Run it in a single
+		 * process, as cdbpath_create_motion_path() does, so that the
+		 * Broadcast Motion sends the same rows to every segment.  A query
+		 * to reach here:
+		 *     insert into dest
+		 *       select a.tc1, ss.tc2
+		 *         from ttt1 a join lateral
+		 *              (select * from ttt2 b where b.tc2 = a.tc2 limit 1) ss
+		 *           on true;
+		 */
+		if (CdbPathLocus_IsOuterQuery(subpath->locus))
+		{
+			subpath->locus.locustype = CdbLocusType_SingleQE;
+			subpath->locus.numsegments = 1;
+		}
 
 		subpath = cdbpath_create_broadcast_motion_path(root, subpath, policy->numsegments);
 	}
