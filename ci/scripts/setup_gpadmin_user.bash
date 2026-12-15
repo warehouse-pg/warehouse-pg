@@ -88,8 +88,9 @@ setup_gpadmin_user() {
 }
 
 setup_sshd() {
-  test -e /etc/ssh/ssh_host_rsa_key || ssh-keygen -f /etc/ssh/ssh_host_rsa_key -N '' -t rsa
-  test -e /etc/ssh/ssh_host_dsa_key || ssh-keygen -f /etc/ssh/ssh_host_dsa_key -N '' -t dsa
+  # Every host key type this OpenSSH supports that is missing: OpenSSH 9.8
+  # (EL 10) has no DSA, so a fixed list of types fails there.
+  ssh-keygen -A
   # See https://gist.github.com/gasi/5691565
   sed -ri 's/UsePAM yes/UsePAM no/g' /etc/ssh/sshd_config
   # Disable password authentication so builds never hang given bad keys
