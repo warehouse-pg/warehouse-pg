@@ -14,6 +14,7 @@
  */
 #include "postgres.h"
 
+#include "cdb/cdbmutate.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/clauses.h"
@@ -249,6 +250,15 @@ make_restrictinfo_internal(PlannerInfo *root,
 	restrictinfo->right_bucketsize = -1;
 	restrictinfo->left_mcvfreq = -1;
 	restrictinfo->right_mcvfreq = -1;
+
+	/*
+	 * Determine whether this clause references any var in outer query levels.
+	 * Such clauses must be evaluated in the same slice as the parent query,
+	 * so we set this planner hint to later use in join motion planning.
+	 */
+	restrictinfo->contain_outer_query_references =
+		root != NULL &&
+		contains_outer_params((Node *) clause, root);
 
 	return restrictinfo;
 }

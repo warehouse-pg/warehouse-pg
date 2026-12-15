@@ -53,11 +53,10 @@ CREATE TABLE t1 (a int, b int) DISTRIBUTED BY (a);
 CREATE TABLE t2 (a int, b int) DISTRIBUTED BY (a);
 CREATE TABLE x (a int) DISTRIBUTED BY (a);
 -- WHPG: with rows, every outer row has at most one foo.a group, so
--- the subquery is a valid scalar: x.a = 1 matches (t1.a = 1, t2.a = 2).  The
--- correlated clause is a join clause, which the Postgres planner evaluates in
--- the Redistribute's sending slice, where x.a is never set; that
--- plan is refused now instead of failing at execution ("illegal rescan of
--- motion node") or, on empty tables, passing by accident.  GPORCA plans it.
+-- the subquery is a valid scalar: x.a = 1 matches (t1.a = 1, t2.a = 2).
+-- The correlated clause is a join clause; its outer reference must stay in
+-- the parent slice, where x.a is available. The planner used to reject this
+-- query because the parameter crossed a Motion.
 INSERT INTO t1 VALUES (1, 1);
 INSERT INTO t2 VALUES (2, 2), (3, 3);
 INSERT INTO x VALUES (1), (2), (3);
