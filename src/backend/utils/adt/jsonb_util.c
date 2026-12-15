@@ -191,6 +191,13 @@ compareJsonbContainers(JsonbContainer *a, JsonbContainer *b)
 		JsonbIteratorToken ra,
 					rb;
 
+		/*
+		 * JsonbIteratorNext sets the type of every value it returns, but GCC
+		 * 14 cannot see that through the loop and warns that the types below
+		 * may be used uninitialized.
+		 */
+		va.type = vb.type = jbvNull;
+
 		ra = JsonbIteratorNext(&ita, &va, false);
 		rb = JsonbIteratorNext(&itb, &vb, false);
 

@@ -1,4 +1,4 @@
-import imp
+from gppylib.test.unit.gp_unittest import load_source
 import os
 import shutil
 import sys
@@ -23,7 +23,7 @@ class GpStart(GpTestCase):
         #   import gpstart
         #   self.subject = gpstart
         gpstart_file = os.path.abspath(os.path.dirname(__file__) + "/../../../gpstart")
-        self.subject = imp.load_source('gpstart', gpstart_file)
+        self.subject = load_source('gpstart', gpstart_file)
         self.subject.logger = Mock(
             spec=['log', 'warn', 'info', 'debug', 'error', 'warning', 'fatal', 'critical', 'warning_to_file_only'])
 
