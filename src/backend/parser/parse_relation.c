@@ -29,6 +29,7 @@
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
 #include "parser/parsetree.h"
 #include "parser/parse_enr.h"
 #include "parser/parse_relation.h"
@@ -1634,6 +1635,41 @@ addRangeTableEntryForFunction(ParseState *pstate,
 						rte->rtekind = RTE_TABLEFUNCTION;
 						rte->subquery = (Query *) input->subquery;
 
+						/*
+						 * A TableFunctionScan cannot be rescanned, so
+						 * the function cannot be evaluated once per row
+						 * of another FROM item.
+						 */
+						if (contain_vars_of_level(funcexpr, 0))
+							ereport(ERROR,
+									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+									 errmsg("arguments of a function with a TABLE value expression cannot refer to other FROM items"),
+									 parser_errposition(pstate,
+														locate_var_of_level(funcexpr, 0))));
+
+						/*
+						 * A TableFunctionScan returns the columns of its
+						 * function and has none for an ordinality.
+						 */
+						if (rangefunc->ordinality)
+							ereport(ERROR,
+									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+									 errmsg("WITH ORDINALITY is not supported for a function with a TABLE value expression"),
+									 parser_errposition(pstate,
+														exprLocation(funcexpr))));
+
+						/*
+						 * A TableFunctionScan evaluates one function, so
+						 * the function cannot be one of several in ROWS
+						 * FROM.
+						 */
+						if (nfuncs > 1)
+							ereport(ERROR,
+									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+									 errmsg("a function with a TABLE value expression cannot be combined with other functions in ROWS FROM"),
+									 parser_errposition(pstate,
+														exprLocation(funcexpr))));
+
 						/* 
 						 * Mark function as a table function so that the second pass
 						 * check, parseCheckTableFunctions(), can correctly detect
@@ -1896,8 +1932,11 @@ addRangeTableEntryForFunction(ParseState *pstate,
 	 *
 	 * Functions are never checked for access rights (at least, not by the RTE
 	 * permissions mechanism).
+	 *
+	 * A table function has no lateral references, see above, so LATERAL is
+	 * a noise word for it.
 	 */
-	rte->lateral = lateral;
+	rte->lateral = lateral && rte->rtekind != RTE_TABLEFUNCTION;
 	rte->inh = false;			/* never true for functions */
 	rte->inFromCl = inFromCl;
 
