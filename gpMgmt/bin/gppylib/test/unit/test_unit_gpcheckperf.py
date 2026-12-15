@@ -1,4 +1,4 @@
-import imp
+from gppylib.test.unit.gp_unittest import load_source
 import os
 import sys
 import tempfile
@@ -8,7 +8,7 @@ from gppylib.test.unit.gp_unittest import GpTestCase,run_tests
 class GpCheckPerf(GpTestCase):
     def setUp(self):
         gpcheckcat_file = os.path.abspath(os.path.dirname(__file__) + "/../../../gpcheckperf")
-        self.subject = imp.load_source('gpcheckperf', gpcheckcat_file)
+        self.subject = load_source('gpcheckperf', gpcheckcat_file)
 
     def tearDown(self):
         super(GpCheckPerf, self).tearDown()

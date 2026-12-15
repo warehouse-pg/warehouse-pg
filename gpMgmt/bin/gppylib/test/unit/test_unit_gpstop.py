@@ -1,4 +1,4 @@
-import imp
+from gppylib.test.unit.gp_unittest import load_source
 import logging
 import os
 import signal
@@ -25,7 +25,7 @@ class GpStop(GpTestCase):
         #   import gpstop
         #   self.subject = gpstop
         gpstop_file = os.path.abspath(os.path.dirname(__file__) + "/../../../gpstop")
-        self.subject = imp.load_source('gpstop', gpstop_file)
+        self.subject = load_source('gpstop', gpstop_file)
         self.subject.logger = Mock(spec=['log', 'warn', 'info', 'debug', 'error', 'warning', 'fatal'])
 
         self.mock_gp = Mock()
@@ -241,7 +241,7 @@ class GpStop(GpTestCase):
         self.assertIn("   sdw1   /data/mirror3    50003   u", log_messages)
 
         for line in log_messages:
-            self.assertNotRegexpMatches(line, "sdw2")
+            self.assertNotRegex(line, "sdw2")
 
         self.assertIn("Successfully shutdown 4 of 8 segment instances ", log_messages)
 
@@ -610,7 +610,7 @@ class GpStop(GpTestCase):
 
 # Perform an 'import gpstop', as above.
 _gpstop_file = os.path.abspath(os.path.dirname(__file__) + "/../../../gpstop")
-gpstop = imp.load_source('gpstop', _gpstop_file)
+gpstop = load_source('gpstop', _gpstop_file)
 
 
 class GpStopPrintProgressTestCase(unittest.TestCase):

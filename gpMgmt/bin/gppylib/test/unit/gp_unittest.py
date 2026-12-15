@@ -1,6 +1,22 @@
+import importlib.machinery
+import importlib.util
+import sys
 import unittest
 
 from mock import MagicMock, Mock
+
+
+def load_source(modname, filename):
+    """Import a Python source file and register it in sys.modules as
+    `modname`, as imp.load_source did (imp is gone from Python 3.12).  Unlike
+    a plain import this works for files without a .py extension, which is how
+    the gpMgmt entry-point scripts (gpconfig, gpstart, ...) are shipped."""
+    loader = importlib.machinery.SourceFileLoader(modname, filename)
+    spec = importlib.util.spec_from_file_location(modname, filename, loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = module
+    loader.exec_module(module)
+    return module
 
 class Contains(str):
     """

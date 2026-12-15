@@ -1,4 +1,4 @@
-import imp
+from gppylib.test.unit.gp_unittest import load_source
 import os
 import sys
 from gpcheckcat_modules.foreign_key_check import ForeignKeyCheck
