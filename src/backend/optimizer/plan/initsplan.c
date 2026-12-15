@@ -408,6 +408,21 @@ extract_lateral_references(PlannerInfo *root, RelOptInfo *brel, Index rtindex)
 		vars = pull_vars_of_level((Node *) rte->tablefunc, 0);
 	else if (rte->rtekind == RTE_VALUES)
 		vars = pull_vars_of_level((Node *) rte->values_lists, 0);
+	else if (rte->rtekind == RTE_TABLEFUNCTION)
+	{
+		/*
+		 * The parser marks no table function as lateral and rejects one that
+		 * refers to another relation of its query, because nothing can plan
+		 * it.  A view or rule stored by a server that did neither can still
+		 * hold one.
+		 */
+		if (contain_vars_of_level((Node *) rte->functions, 0) ||
+			contain_vars_of_level((Node *) rte->subquery, 1))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("arguments of a function with a TABLE value expression cannot refer to other relations of the query")));
+		return;
+	}
 	else
 	{
 		Assert(false);
