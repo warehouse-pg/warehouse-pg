@@ -6,6 +6,8 @@
 -- start_matchsubs
 -- m/\(cost=.*\)/
 -- s/\(cost=.*\)//
+-- m/\(nodeTableFunction\.c:\d+\)/
+-- s/\(nodeTableFunction\.c:\d+\)//
 -- end_matchsubs
 CREATE SCHEMA table_function;
 SET search_path TO table_function, public;
@@ -2412,6 +2414,106 @@ SELECT * FROM example_out;
 (1 row)
 
 DROP TABLE example_out;
+-- The arguments of a table function cannot refer to other relations of the
+-- query, because a TableFunctionScan cannot be rescanned.
+SELECT count(*) FROM example e, multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+ERROR:  arguments of a function with a TABLE value expression cannot refer to other relations of the query
+LINE 1: ... e, multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+                                                                ^
+SELECT count(*) FROM example e, LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+ERROR:  arguments of a function with a TABLE value expression cannot refer to other relations of the query
+LINE 1: ...RAL multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+                                                                ^
+SELECT count(*) FROM example e,
+       LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text),
+                           (SELECT max(a) FROM example WHERE a <= e.a)) m;
+ERROR:  arguments of a function with a TABLE value expression cannot refer to other relations of the query
+LINE 3: ...             (SELECT max(a) FROM example WHERE a <= e.a)) m;
+                                                               ^
+-- NEW in a rule's action is such a reference too
+CREATE RULE example_r_ins AS ON INSERT TO example_r DO ALSO
+  INSERT INTO example_r SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), NEW.a);
+ERROR:  arguments of a function with a TABLE value expression cannot refer to other relations of the query
+LINE 2: ...ROM multi_args( TABLE(SELECT 1::int, 'hello'::text), NEW.a);
+                                                                ^
+-- LATERAL without such a reference is accepted
+SELECT count(*) FROM example e, LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) m;
+ count 
+-------
+    10
+(1 row)
+
+-- A reference to an outer query is accepted, in a LATERAL subquery as in a
+-- correlated one.  The function is evaluated once per row of the outer query:
+-- that works for one row, and a TableFunctionScan cannot be rescanned for
+-- more.
+CREATE TABLE example_one (a int) DISTRIBUTED BY (a);
+INSERT INTO example_one VALUES (1);
+SELECT count(*) FROM example_one e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) m;
+ count 
+-------
+     1
+(1 row)
+
+SELECT (SELECT count(*) FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) FROM example_one e;
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) m;
+ERROR:  invalid rescan of TableFunctionScan (nodeTableFunction.c:472)  (seg1 slice1 127.0.0.1:7003 pid=1930527) (nodeTableFunction.c:472)
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) OFFSET 0) m;
+ERROR:  invalid rescan of TableFunctionScan (nodeTableFunction.c:472)  (seg0 slice1 127.0.0.1:7002 pid=1930526) (nodeTableFunction.c:472)
+-- The same for a SQL function that passes its parameter on in the TABLE
+-- argument: its query is inlined as such a subquery.
+CREATE FUNCTION multi_args_sql(x int) RETURNS SETOF example STABLE LANGUAGE sql AS
+$$ SELECT * FROM multi_args( TABLE(SELECT $1, 'hello'::text), 2) $$;
+SELECT e.a AS e_a, m.a AS m_a FROM example_one e, multi_args_sql(e.a) m;
+ e_a | m_a 
+-----+-----
+   1 |   1
+(1 row)
+
+SELECT e.a AS e_a, m.a AS m_a FROM example e, multi_args_sql(e.a) m;
+ERROR:  invalid rescan of TableFunctionScan (nodeTableFunction.c:472)  (seg1 slice1 127.0.0.1:7003 pid=2309213) (nodeTableFunction.c:472)
+DROP FUNCTION multi_args_sql(int);
+DROP TABLE example_one;
+-- A LATERAL subquery without such a reference is accepted, pulled up or not
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2)) m;
+ count 
+-------
+    10
+(1 row)
+
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) OFFSET 0) m;
+ count 
+-------
+    10
+(1 row)
+
+-- A table function is planned as a scan of its own and cannot be one of the
+-- functions of ROWS FROM
+SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2), generate_series(1, 2)) r;
+ERROR:  a function with a TABLE value expression cannot be combined with other functions in ROWS FROM
+LINE 1: SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'h...
+                                 ^
+SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2)) r;
+ a |   b   
+---+-------
+ 1 | hello
+(1 row)
+
+-- and it has no column for an ordinality
+SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) WITH ORDINALITY;
+ERROR:  WITH ORDINALITY is not supported for a function with a TABLE value expression
+LINE 1: SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text...
+                      ^
 -- ===============
 -- Dropped Columns
 -- ===============
