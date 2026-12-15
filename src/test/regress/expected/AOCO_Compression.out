@@ -3574,12 +3574,13 @@ Options: blocksize=32768, compresslevel=0, compresstype=none, checksum=true
 
 -- When I insert data
 insert into mpp17012_compress_test2 values('a',generate_series(1,250),'ksjdhfksdhfksdhfksjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
--- Then the data will be compressed according to a consistent compression ratio
-select pg_size_pretty(pg_relation_size('mpp17012_compress_test2')),
-get_ao_compression_ratio('mpp17012_compress_test2');
- pg_size_pretty | get_ao_compression_ratio 
-----------------+--------------------------
- 712 bytes      |                    36.75
+-- Then the data will be compressed according to a consistent compression ratio. zlib and
+-- zlib-ng (EL 10's zlib) compress it to slightly different sizes.
+select pg_relation_size('mpp17012_compress_test2') between 700 and 750 as size_in_range,
+get_ao_compression_ratio('mpp17012_compress_test2') between 35 and 37.5 as ratio_in_range;
+ size_in_range | ratio_in_range 
+---------------+----------------
+ t             | t
 (1 row)
 
 -- Test that an AO/CO table with compresstype zlib and invalid compress level will error at create
