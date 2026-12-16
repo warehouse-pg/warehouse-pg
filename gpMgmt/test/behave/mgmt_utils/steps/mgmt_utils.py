@@ -706,7 +706,7 @@ def impl(context):
     command = """timeout 10m
     bash -c "while sleep 0.1;
     do if ps ux | grep [g]pcreateseg ;
-    then sleep 1 && ps ux | grep [g]pcreateseg |awk '{print \$2}' | xargs kill ;
+    then sleep 1 && ps ux | grep [g]pcreateseg |awk '{print \\$2}' | xargs kill ;
     break 2; fi; done" """
     run_async_command(context, command)
 
@@ -912,7 +912,7 @@ def impl(context, command, num):
     matches = lines_matching_both(context.stdout_message, workerPool_out, command)
 
     for matched_line in matches:
-        iw_re = re.search('initialized with (\d+) workers', matched_line)
+        iw_re = re.search('initialized with (\\d+) workers', matched_line)
         init_workers = int(iw_re.group(1))
         if init_workers > int(num):
             raise Exception("Expected Workerpool for %s to be initialized with %d workers. Found %d. \n %s"
@@ -2066,7 +2066,7 @@ def impl(context, filename, some, output):
         valuesShouldExist = False
     else:
         raise Exception("only 'some' and 'no' are valid inputs")
-    regexStr = "%s%s" % ("^[\s]*", output)
+    regexStr = "%s%s" % ("^[\\s]*", output)
     pat = re.compile(regexStr)
     file_path = os.path.join(coordinator_data_dir, filename)
     with open(file_path) as fr:
@@ -2310,7 +2310,7 @@ def imp(context):
 @then('validate and run gpcheckcat repair')
 def impl(context):
     context.execute_steps('''
-        Then gpcheckcat should print "repair script\(s\) generated in dir gpcheckcat.repair.*" to stdout
+        Then gpcheckcat should print "repair script\\(s\\) generated in dir gpcheckcat.repair.*" to stdout
         Then the path "gpcheckcat.repair.*" is found in cwd "1" times
         Then run all the repair scripts in the dir "gpcheckcat.repair.*"
         And the path "gpcheckcat.repair.*" is removed from current working directory
@@ -3412,12 +3412,12 @@ def step_impl(context, options):
     elif '-Q' in options:
         for stdout_line in context.stdout_message.split('\n'):
             if 'up segments, from configuration table' in stdout_line:
-                segments_up = int(re.match(".*of up segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
+                segments_up = int(re.match(".*of up segments, from configuration table\\s+=\\s+([0-9]+)", stdout_line).group(1))
                 if segments_up <= 1:
                     raise Exception("gpstate -Q output does not match expectations of more than one segment up")
 
             if 'down segments, from configuration table' in stdout_line:
-                segments_down = int(re.match(".*of down segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
+                segments_down = int(re.match(".*of down segments, from configuration table\\s+=\\s+([0-9]+)", stdout_line).group(1))
                 if segments_down != 0:
                     raise Exception("gpstate -Q output does not match expectations of all segments up")
                 break ## down segments comes after up segments, so we can break here
@@ -3958,7 +3958,7 @@ def check_locales(database_locales, locale_names, expected):
             raise Exception("Expected %s to be %s, but it was %s" % (name, expected, locale))
 
 def get_en_utf_locale():
-    cmd = Command(name='Get installed US UTF locale', cmdStr='locale -a | grep -i "en[_-]..\.utf.*8" | head -1')
+    cmd = Command(name='Get installed US UTF locale', cmdStr='locale -a | grep -i "en[_-]..\\.utf.*8" | head -1')
     cmd.run(validateAfter=True)
     locale = cmd.get_stdout()
     if locale == "":
@@ -4102,7 +4102,7 @@ def impl(context):
 
      # Update hostfile location
      cmd = Command(name='update coordinator hostname in config file',
-                   cmdStr= "sed 's/MACHINE_LIST_FILE=.*/MACHINE_LIST_FILE=\/tmp\/hostfile--1/g' -i /tmp/clusterConfigFile-1")
+                   cmdStr= "sed 's/MACHINE_LIST_FILE=.*/MACHINE_LIST_FILE=\\/tmp\\/hostfile--1/g' -i /tmp/clusterConfigFile-1")
      cmd.run(validateAfter=True)
 
 
@@ -4292,10 +4292,10 @@ def impl(context):
 cat >/usr/local/bin/rsync <<EOL
 #!/usr/bin/env bash
 
-arguments="\$@"
+arguments="\\$@"
 
 # Insert data into table and run checkpoint just before syncing pg_control
-if [[ "\$arguments" == *"pg_wal"* ]]
+if [[ "\\$arguments" == *"pg_wal"* ]]
 then
     ssh cdw "psql -c 'INSERT INTO test_recoverseg SELECT generate_series(1, 1000)' -d postgres -p 5432 -h cdw"
 
@@ -4303,7 +4303,7 @@ then
     ssh cdw "psql -c "CHECKPOINT" -d postgres -p 5432 -h cdw"
 fi
 
-/usr/bin/rsync \$arguments
+/usr/bin/rsync \\$arguments
 EOL
 """
     clear_cmd_cache_script = """

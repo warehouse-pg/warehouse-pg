@@ -308,7 +308,7 @@ class RecoveryTripletsFactoryTestCase(GpTestCase):
                                         5|3|p|p|s|u|sdw2|sdw2|20001|/primary/gpseg3""",
                 "config": "sdw1|20000|/primary/gpseg0 new_1|20000|/primary/gpseg0",
                 "unreachable_hosts": ['new_1'],
-                "expected": "The recovery target segment new_1 \(content 0\) is unreachable."
+                "expected": "The recovery target segment new_1 \\(content 0\\) is unreachable."
             },
             {
                 "name": "invalid_failed_hostname_with_4_parameter",
@@ -615,14 +615,14 @@ class RecoveryTripletsFactoryTestCase(GpTestCase):
                 "gparray": self.three_failedover_segs_gparray_str,
                 "new_hosts": ['new_1', 'new_2'],
                 "unreachable_hosts": ['new_1', 'new_2'],
-                "expected": "Cannot recover. The following recovery target hosts are unreachable: \['new_1', 'new_2'\]"
+                "expected": "Cannot recover. The following recovery target hosts are unreachable: \\['new_1', 'new_2'\\]"
             },
             {
                 "name": "some_hosts_unreachable",
                 "gparray": self.three_failedover_segs_gparray_str,
                 "new_hosts": ['new_1', 'new_2'],
                 "unreachable_hosts": ['new_2'],
-                "expected": "Cannot recover. The following recovery target hosts are unreachable: \['new_2'\]"
+                "expected": "Cannot recover. The following recovery target hosts are unreachable: \\['new_2'\\]"
             },
             {
                 "name": "no_peer_for_failed_seg",
@@ -651,7 +651,7 @@ class RecoveryTripletsFactoryTestCase(GpTestCase):
                 "gparray": self.three_failedover_segs_gparray_str,
                 "new_hosts": ['new_1','new_2'],
                 "unreachable_existing_hosts": ['sdw2'],
-                "expected": "The recovery source segment sdw2 \(content 0\) is unreachable"
+                "expected": "The recovery source segment sdw2 \\(content 0\\) is unreachable"
             },
             {
             "name": "failed_and_live_same_dbid",
@@ -680,7 +680,7 @@ class RecoveryTripletsFactoryTestCase(GpTestCase):
                                 5|3|p|p|s|u|sdw2|sdw2|20001|/primary/gpseg3""",
                  "new_hosts": ['new_1'],
                  "unreachable_hosts": ['new_1'],
-                 "expected": "Cannot recover. The following recovery target hosts are unreachable: \['new_1'\]"
+                 "expected": "Cannot recover. The following recovery target hosts are unreachable: \\['new_1'\\]"
             },
         ]
         self.run_fail_tests(tests, self.run_single_GpArray_test)

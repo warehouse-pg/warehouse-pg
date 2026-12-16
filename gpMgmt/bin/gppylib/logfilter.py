@@ -107,7 +107,7 @@ def FilterLogEntries(iterable,
     filtered groups.  The filters are applied in the order given,
     downstream of the begin/end/include/exclude filters.  For example,
     this filter selects log entries with 'DEBUGn:' in the first line...
-        lambda(iterable): MatchInFirstLine(iterable, r'DEBUG\d:')
+        lambda(iterable): MatchInFirstLine(iterable, r'DEBUG\\d:')
     The filterize() function, defined later in this module, is useful for
     building the list of filters.
 
@@ -711,7 +711,7 @@ def NoMatchInFirstLine(iterable, regex):
 
     Example:
         # Print log entries whose first line does not contain 'DEBUGn:'
-        for s in Ungroup(NoMatchInFirstLine(GroupByTimestamp(sys.stdin), r'DEBUG\d:')):
+        for s in Ungroup(NoMatchInFirstLine(GroupByTimestamp(sys.stdin), r'DEBUG\\d:')):
             print s
     """
     if isinstance(regex, str):
