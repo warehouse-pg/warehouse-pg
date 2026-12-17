@@ -130,6 +130,8 @@ initNextTableToScan(DynamicForeignScanState *node)
 	AttrNumber *attMap;
 	Oid		   *pid;
 	Relation	currentRelation;
+	List	   *save_tupletable;
+	MemoryContext oldcxt;
 
 	if (++node->whichPart < node->nOids)
 		pid = &node->partOids[node->whichPart];
@@ -177,8 +179,23 @@ initNextTableToScan(DynamicForeignScanState *node)
 	RangeTblEntry *rte = estate->es_range_table_array[node->scanrelid-1];
 	rte->relid = *pid;
 	plan->foreignscan.fdw_private = node->fdw_private_array[node->whichPart];
+
+	/*
+	 * The partition's scan is built in its own memory context, with its own
+	 * tuple table, so that all of it can be freed when the scan leaves the
+	 * partition (CleanupOnePartition()).  A dynamic scan can be rescanned any
+	 * number of times, and goes through its partitions each time.
+	 */
+	save_tupletable = estate->es_tupleTable;
+	estate->es_tupleTable = NIL;
+	oldcxt = MemoryContextSwitchTo(node->partitionMemoryContext);
+
 	node->foreignScanState = ExecInitForeignScanForPartition(&plan->foreignscan, estate, node->eflags,
 													 currentRelation);
+
+	MemoryContextSwitchTo(oldcxt);
+	node->tuptable = estate->es_tupleTable;
+	estate->es_tupleTable = save_tupletable;
 	return true;
 }
 
@@ -258,11 +275,23 @@ CleanupOnePartition(DynamicForeignScanState *scanState)
 
 	if (scanState->foreignScanState)
 	{
+		ExprContext *econtext = scanState->foreignScanState->ss.ps.ps_ExprContext;
+
 		ExecEndForeignScan(scanState->foreignScanState);
 		scanState->foreignScanState = NULL;
 		Assert(scanState->ss.ss_currentRelation != NULL);
 		table_close(scanState->ss.ss_currentRelation, NoLock);
 		scanState->ss.ss_currentRelation = NULL;
+
+		/*
+		 * Free the partition's scan.  Ending it only unlinks its expression
+		 * context, which belongs to the query as a whole.
+		 */
+		if (econtext)
+			FreeExprContext(econtext, true);
+		ExecResetTupleTable(scanState->tuptable, true);
+		scanState->tuptable = NIL;
+		MemoryContextReset(scanState->partitionMemoryContext);
 	}
 }
 

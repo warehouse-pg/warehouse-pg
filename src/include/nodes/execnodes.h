@@ -1893,6 +1893,12 @@ typedef struct DynamicBitmapHeapScanState
 	struct PartitionPruneState *as_prune_state; /* partition dynamic pruning state */
 	Bitmapset  *as_valid_subplans; /* used to determine partitions during dynamic pruning*/
 	bool 		did_pruning; /* flag that is set once dynamic pruning is performed */
+
+	/*
+	 * The tuple table of the partition being scanned; its slots are released
+	 * together with partitionMemoryContext.
+	 */
+	List	   *tuptable;
 } DynamicBitmapHeapScanState;
 
 /* ----------------
@@ -2176,6 +2182,12 @@ typedef struct DynamicSeqScanState
 	struct PartitionPruneState *as_prune_state; /* partition dynamic pruning state */
 	Bitmapset  *as_valid_subplans; /* used to determine partitions during dynamic pruning*/
 	bool 		did_pruning; /* flag that is set once dynamic pruning is performed */
+
+	/*
+	 * The tuple table of the partition being scanned; its slots are released
+	 * together with partitionMemoryContext.
+	 */
+	List	   *tuptable;
 } DynamicSeqScanState;
 
 /*
@@ -2219,6 +2231,11 @@ typedef struct DynamicForeignScanState
 	bool 		did_pruning; /* flag that is set once dynamic pruning is performed */
 	void 	**fdw_private_array; /* array of fdw_privates for each partition's foreign scan */
 
+	/*
+	 * The tuple table of the partition being scanned; its slots are released
+	 * together with partitionMemoryContext.
+	 */
+	List	   *tuptable;
 } DynamicForeignScanState;
 
 /* ----------------
