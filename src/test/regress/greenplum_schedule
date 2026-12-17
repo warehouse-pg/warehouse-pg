@@ -239,6 +239,7 @@ test: coordinator_only
 
 # Tests for replicated tables
 test: rpt rpt_joins rpt_tpch rpt_returning
+test: rpt_dml_shapes
 
 # NOTE: The bfv_temp test assumes that there are no temporary tables in
 # other sessions. Therefore the other tests in this group mustn't create

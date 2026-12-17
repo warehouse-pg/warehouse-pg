@@ -1365,6 +1365,24 @@ broadcast_outer_query_rel(PlannerInfo *root, CdbpathMfjRel *rel, int numsegments
 }
 
 /*
+ * Does a rel that has OuterQuery locus take its parameters from 'target', the
+ * target of an UPDATE/DELETE on a replicated table?
+ *
+ * Such a rel cannot be evaluated once and broadcast: it has a different
+ * result for each row of the target.  It does not have to move either.  It
+ * runs below the target's scan on every segment, like a correlated SubPlan,
+ * and the Motions inside it deliver its rows to that segment.
+ */
+static bool
+outer_query_rel_runs_below_target(CdbpathMfjRel *rel, CdbpathMfjRel *target)
+{
+	Relids		required_outer = PATH_REQ_OUTER(rel->path);
+
+	return !bms_is_empty(required_outer) &&
+		bms_is_subset(required_outer, target->path->parent->relids);
+}
+
+/*
  * cdbpath_motion_for_join
  *
  * Decides where a join should be done.  Adds Motion operators atop
@@ -1623,7 +1641,9 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		 * Except the target of an UPDATE/DELETE on a replicated table: the
 		 * copies of a replicated table do not share ctids, so every segment
 		 * has to scan its own copy.  The OuterQuery side is evaluated once
-		 * and broadcast to the target instead.
+		 * and broadcast to the target instead, unless it is the inner side
+		 * and takes its parameters from the target: then it stays where it
+		 * is and runs for each row of the target.
 		 */
 		if (CdbPathLocus_IsOuterQuery(outer.locus))
 		{
@@ -1640,6 +1660,9 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		{
 			if (is_upd_del_replicated_target(root, &outer))
 			{
+				if (outer_query_rel_runs_below_target(&inner, &outer))
+					return outer.locus;
+
 				if (!broadcast_outer_query_rel(root, &inner,
 											   CdbPathLocus_NumSegments(outer.locus)))
 					goto fail;
