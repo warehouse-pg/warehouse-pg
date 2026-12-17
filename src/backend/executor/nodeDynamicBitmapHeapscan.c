@@ -128,6 +128,8 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 	AttrNumber *attMap;
 	Oid		   pid;
 	Relation	currentRelation;
+	List	   *save_tupletable;
+	MemoryContext oldcxt;
 
 	if (++node->whichPart < node->nOids)
 		pid = node->partOids[node->whichPart];
@@ -176,8 +178,22 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 		pfree(attMap);
 	}
 
+	/*
+	 * The partition's scan is built in its own memory context, with its own
+	 * tuple table, so that all of it can be freed when the scan leaves the
+	 * partition (CleanupOnePartition()).  A dynamic scan can be rescanned any
+	 * number of times, and goes through its partitions each time.
+	 */
+	save_tupletable = estate->es_tupleTable;
+	estate->es_tupleTable = NIL;
+	oldcxt = MemoryContextSwitchTo(node->partitionMemoryContext);
+
 	node->bhsState = ExecInitBitmapHeapScanForPartition(&plan->bitmapheapscan, estate, node->eflags,
 													 currentRelation);
+
+	MemoryContextSwitchTo(oldcxt);
+	node->tuptable = estate->es_tupleTable;
+	estate->es_tupleTable = save_tupletable;
 
 	/*
 	 * Rescan the child node, and attach it to the sidecar BitmapHeapScan.
@@ -257,6 +273,8 @@ CleanupOnePartition(DynamicBitmapHeapScanState *scanState)
 
 	if (scanState->bhsState)
 	{
+		ExprContext *econtext = scanState->bhsState->ss.ps.ps_ExprContext;
+
 		/*
 		 * Detach the child node, so that we end just the bitmap heap scan,
 		 * not the children.
@@ -267,6 +285,16 @@ CleanupOnePartition(DynamicBitmapHeapScanState *scanState)
 		Assert(scanState->ss.ss_currentRelation != NULL);
 		table_close(scanState->ss.ss_currentRelation, NoLock);
 		scanState->ss.ss_currentRelation = NULL;
+
+		/*
+		 * Free the partition's scan.  Ending it only unlinks its expression
+		 * context, which belongs to the query as a whole.
+		 */
+		if (econtext)
+			FreeExprContext(econtext, true);
+		ExecResetTupleTable(scanState->tuptable, true);
+		scanState->tuptable = NIL;
+		MemoryContextReset(scanState->partitionMemoryContext);
 	}
 }
 

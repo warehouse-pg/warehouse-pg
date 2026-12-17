@@ -117,6 +117,8 @@ initNextTableToScan(DynamicSeqScanState *node)
 	int			attMapLen;
 	Oid		   *pid;
 	Relation	currentRelation;
+	List	   *save_tupletable;
+	MemoryContext oldcxt;
 
 	if (++node->whichPart < node->nOids)
 		pid = &node->partOids[node->whichPart];
@@ -190,6 +192,23 @@ initNextTableToScan(DynamicSeqScanState *node)
 	}
 
 	/*
+	 * The partition's scan is built in its own memory context, with its own
+	 * tuple table, so that all of it can be freed when the scan leaves the
+	 * partition (CleanupOnePartition()).  A dynamic scan can be rescanned any
+	 * number of times, and goes through its partitions each time.
+	 */
+	save_tupletable = estate->es_tupleTable;
+	estate->es_tupleTable = NIL;
+	oldcxt = MemoryContextSwitchTo(node->partitionMemoryContext);
+
+	node->seqScanState = ExecInitSeqScanForPartition(&plan->seqscan, estate,
+													 currentRelation);
+
+	MemoryContextSwitchTo(oldcxt);
+	node->tuptable = estate->es_tupleTable;
+	estate->es_tupleTable = save_tupletable;
+
+	/*
 	 * WHPG: the partition's scan is initialized outside ExecInitNode() and
 	 * gets no instrumentation of its own; it counts into this node's. A
 	 * staged scan reports its counts through
@@ -200,8 +219,6 @@ initNextTableToScan(DynamicSeqScanState *node)
 	 * not the instrumented wrapper, so its tuples and time are still counted
 	 * once, by this node.
 	 */
-	node->seqScanState = ExecInitSeqScanForPartition(&plan->seqscan, estate,
-													 currentRelation);
 	node->seqScanState->staged_instr = scanState->ps.instrument;
 	node->seqScanState->ss.ps.instrument = scanState->ps.instrument;
 	return true;
@@ -277,11 +294,23 @@ CleanupOnePartition(DynamicSeqScanState *scanState)
 
 	if (scanState->seqScanState)
 	{
+		ExprContext *econtext = scanState->seqScanState->ss.ps.ps_ExprContext;
+
 		ExecEndSeqScan(scanState->seqScanState);
 		scanState->seqScanState = NULL;
 		Assert(scanState->ss.ss_currentRelation != NULL);
 		table_close(scanState->ss.ss_currentRelation, NoLock);
 		scanState->ss.ss_currentRelation = NULL;
+
+		/*
+		 * Free the partition's scan.  Ending it only unlinks its expression
+		 * context, which belongs to the query as a whole.
+		 */
+		if (econtext)
+			FreeExprContext(econtext, true);
+		ExecResetTupleTable(scanState->tuptable, true);
+		scanState->tuptable = NIL;
+		MemoryContextReset(scanState->partitionMemoryContext);
 	}
 }
 
