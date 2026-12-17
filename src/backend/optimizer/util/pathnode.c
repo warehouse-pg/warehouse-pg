@@ -4119,6 +4119,34 @@ create_hashjoin_path(PlannerInfo *root,
 		return NULL;
 
 	/*
+	 * If this join path takes parameters from a rel above it, it is rescanned
+	 * with each new set of them, and both inputs with it: a Hash Join rescans
+	 * its outer side and builds its hash table again.  A Motion cannot be
+	 * rescanned, so keep the rows of an input that is not rescannable in a
+	 * Material, as create_nestloop_path() does.  An input that takes
+	 * parameters itself has to be computed again anyway.
+	 */
+	if (!bms_is_empty(required_outer))
+	{
+		if (!outer_path->rescannable &&
+			bms_is_empty(PATH_REQ_OUTER(outer_path)))
+		{
+			MaterialPath *matouter = create_material_path(root, outer_path->parent, outer_path);
+
+			matouter->cdb_shield_child_from_rescans = true;
+			outer_path = (Path *) matouter;
+		}
+		if (!inner_path->rescannable &&
+			bms_is_empty(PATH_REQ_OUTER(inner_path)))
+		{
+			MaterialPath *matinner = create_material_path(root, inner_path->parent, inner_path);
+
+			matinner->cdb_shield_child_from_rescans = true;
+			inner_path = (Path *) matinner;
+		}
+	}
+
+	/*
 	 * CDB: If gp_enable_hashjoin_size_heuristic is set, disallow inner
 	 * joins where the inner rel is the larger of the two inputs.
 	 *

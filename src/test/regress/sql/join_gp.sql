@@ -1324,3 +1324,36 @@ CREATE TABLE inverse (cidr inet);
 INSERT INTO inverse values ('192.168.100.199');
 explain SELECT 1 FROM inverse WHERE NOT (cidr <<= ANY(SELECT * FROM inverse));
 SELECT 1 FROM inverse WHERE NOT (cidr <<= ANY(SELECT * FROM inverse));
+
+-- A hash join that takes parameters from a rel above it is rescanned, and a
+-- Motion below it cannot be: its unparameterized inputs have to be kept in a
+-- Material.
+create table hjrescan_t (id int) distributed replicated;
+create table hjrescan_r (k int) distributed replicated;
+create table hjrescan_o (id int, z int) distributed by (id);
+insert into hjrescan_t select g from generate_series(1, 10) g;
+insert into hjrescan_r select g from generate_series(1, 10) g;
+insert into hjrescan_o select g, g from generate_series(1, 10) g;
+analyze hjrescan_t;
+analyze hjrescan_r;
+analyze hjrescan_o;
+explain (costs off)
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k;
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k order by 1;
+-- the outer side of the hash join is the one with the Motion
+explain (costs off)
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id);
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id) order by 1;
+drop table hjrescan_t, hjrescan_r, hjrescan_o;
