@@ -218,8 +218,47 @@ create table t2933 (col1 varchar(3) NULL , col2 char(1) NULL, col3 varchar(4) NU
 Distributed By (col1, col2, col3, col4);
 COPY t2933 FROM STDIN DELIMITER '|' SEGMENT REJECT LIMIT 10;
 NOTICE:  found 1 data formatting errors (1 or more input rows), rejected related input data
+--
+-- A skipped row must not leave its column in the error context. An error in
+-- a later row that is raised before any of its columns is processed belongs
+-- to the line, not to the column in which the skipped row failed.
+--
+-- Replicated table: all fields are processed on the segments.
+CREATE TABLE sreh_stale_repl(a int, b text) DISTRIBUTED REPLICATED;
+COPY sreh_stale_repl FROM STDIN DELIMITER '|' LOG ERRORS SEGMENT REJECT LIMIT 10;
+NOTICE:  found 2 data formatting errors (2 or more input rows), rejected related input data
+SELECT DISTINCT linenum, errmsg, rawdata FROM gp_read_error_log('sreh_stale_repl') ORDER BY linenum;
+ linenum |                         errmsg                         |  rawdata  
+---------+--------------------------------------------------------+-----------
+       1 | invalid input syntax for type integer: "bad", column a | bad|x
+       2 | extra data after last expected column                  | 1|y|extra
+(2 rows)
+
+-- the second bad row reaches the reject limit
+COPY sreh_stale_repl FROM STDIN DELIMITER '|' SEGMENT REJECT LIMIT 2;
+ERROR:  segment reject limit reached, aborting operation
+DETAIL:  Last error was: extra data after last expected column
+CONTEXT:  COPY sreh_stale_repl, line 2: "1|y|extra"
+-- Hash distributed table: the distribution key is processed on the coordinator.
+CREATE TABLE sreh_stale_hash(a int, b text) DISTRIBUTED BY (a);
+COPY sreh_stale_hash FROM STDIN DELIMITER '|' FILL MISSING FIELDS LOG ERRORS SEGMENT REJECT LIMIT 10;
+NOTICE:  found 2 data formatting errors (2 or more input rows), rejected related input data
+SELECT linenum, errmsg FROM gp_read_error_log('sreh_stale_hash') ORDER BY linenum;
+ linenum |                         errmsg                         
+---------+--------------------------------------------------------
+       1 | invalid input syntax for type integer: "bad", column a
+       2 | missing data for column "b", found empty data line
+(2 rows)
+
+-- the second bad row reaches the reject limit
+COPY sreh_stale_hash FROM STDIN DELIMITER '|' FILL MISSING FIELDS SEGMENT REJECT LIMIT 2;
+ERROR:  segment reject limit reached, aborting operation
+DETAIL:  Last error was: missing data for column "b", found empty data line
+CONTEXT:  COPY sreh_stale_hash, line 2: ""
 -- cleanup
 DROP TABLE sreh_copy;
+DROP TABLE sreh_stale_repl;
+DROP TABLE sreh_stale_hash;
 DROP TABLE sreh_constr;
 -- ###########################################################
 -- External Tables 
@@ -327,11 +366,11 @@ WITH error_log AS (SELECT * FROM gp_read_error_log('sreh_ext_err_tbl'))
 ------------------+-------------+---------+------------------------------------------------------------
  sreh_ext_err_tbl | t           |       2 | missing data for column "b"
  sreh_ext_err_tbl | t           |       3 | invalid input syntax for type integer: "", column b
- sreh_ext_err_tbl | t           |       4 | extra data after last expected column, column b
+ sreh_ext_err_tbl | t           |       4 | extra data after last expected column
  sreh_ext_err_tbl | t           |       7 | invalid input syntax for type integer: "bad", column c
  sreh_ext_err_tbl | t           |       8 | invalid input syntax for type integer: "bad", column a
  sreh_ext_err_tbl | t           |      11 | invalid input syntax for type integer: "eleven", column a
- sreh_ext_err_tbl | t           |      12 | extra data after last expected column, column a
+ sreh_ext_err_tbl | t           |      12 | extra data after last expected column
  sreh_ext_err_tbl | t           |      13 | invalid input syntax for type integer: ",13,", column b
  sreh_ext_err_tbl | t           |      15 | missing data for column "b"
  sreh_ext_err_tbl | t           |      16 | invalid input syntax for type integer: "sixteen", column a
