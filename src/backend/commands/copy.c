@@ -5437,6 +5437,16 @@ HandleCopyError(CopyState cstate)
 
 		ErrorIfRejectLimitReached(cstate->cdbsreh);
 
+		/*
+		 * The row is skipped, so forget the column it failed in.  Otherwise
+		 * an error in a later row, raised before any of its columns is
+		 * processed, would be reported for that column.  Besides, cur_attval
+		 * points into attribute_buf, which is reset for the next row and
+		 * re-allocated if that row is longer.
+		 */
+		cstate->cur_attname = NULL;
+		cstate->cur_attval = NULL;
+
 		MemoryContextSwitchTo(oldcontext);
 		MemoryContextReset(cstate->cdbsreh->badrowcontext);
 	}
