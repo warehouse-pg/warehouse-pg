@@ -592,6 +592,9 @@ void CheckRTPermissions(List *rtable);
 // throw an error if table has update triggers.
 bool HasUpdateTriggers(Oid relid);
 
+// does a table, or any of its partitions, have INSERT or DELETE triggers?
+bool HasInsertOrDeleteTriggers(Oid relid);
+
 // sort the rows to insert into a partitioned table by partition, if the
 // table calls for it
 Plan *MakeSortPlanForPartitionedInsert(Oid relid, Plan *subplan, double rows,

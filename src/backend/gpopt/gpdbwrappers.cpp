@@ -2258,6 +2258,18 @@ gpdb::HasUpdateTriggers(Oid relid)
 	return false;
 }
 
+// does a table, or any of its partitions, have INSERT or DELETE triggers?
+bool
+gpdb::HasInsertOrDeleteTriggers(Oid relid)
+{
+	GP_WRAP_START;
+	{
+		return has_insert_or_delete_triggers(relid, true);
+	}
+	GP_WRAP_END;
+	return false;
+}
+
 // sort the rows to insert into a partitioned table by partition, if the
 // table calls for it
 Plan *
