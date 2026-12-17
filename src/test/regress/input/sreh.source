@@ -119,8 +119,42 @@ COPY t2933 FROM STDIN DELIMITER '|' SEGMENT REJECT LIMIT 10;
 MANDT|SPRAS|BSART|BSTYP|BATXT
 \.
 
+--
+-- A skipped row must not leave its column in the error context. An error in
+-- a later row that is raised before any of its columns is processed belongs
+-- to the line, not to the column in which the skipped row failed.
+--
+-- Replicated table: all fields are processed on the segments.
+CREATE TABLE sreh_stale_repl(a int, b text) DISTRIBUTED REPLICATED;
+COPY sreh_stale_repl FROM STDIN DELIMITER '|' LOG ERRORS SEGMENT REJECT LIMIT 10;
+bad|x
+1|y|extra
+2|ok
+\.
+SELECT DISTINCT linenum, errmsg, rawdata FROM gp_read_error_log('sreh_stale_repl') ORDER BY linenum;
+-- the second bad row reaches the reject limit
+COPY sreh_stale_repl FROM STDIN DELIMITER '|' SEGMENT REJECT LIMIT 2;
+bad|x
+1|y|extra
+\.
+-- Hash distributed table: the distribution key is processed on the master.
+CREATE TABLE sreh_stale_hash(a int, b text) DISTRIBUTED BY (a);
+COPY sreh_stale_hash FROM STDIN DELIMITER '|' FILL MISSING FIELDS LOG ERRORS SEGMENT REJECT LIMIT 10;
+bad|x
+
+2|ok
+\.
+SELECT linenum, errmsg FROM gp_read_error_log('sreh_stale_hash') ORDER BY linenum;
+-- the second bad row reaches the reject limit
+COPY sreh_stale_hash FROM STDIN DELIMITER '|' FILL MISSING FIELDS SEGMENT REJECT LIMIT 2;
+bad|x
+
+\.
+
 -- cleanup
 DROP TABLE sreh_copy;
+DROP TABLE sreh_stale_repl;
+DROP TABLE sreh_stale_hash;
 DROP TABLE sreh_constr;
 
 -- ###########################################################
