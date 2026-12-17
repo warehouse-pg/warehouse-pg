@@ -3657,3 +3657,145 @@ select * from generate_series(1,2) t1, lateral (select t3.i from lat_oq_t2 t2 jo
 
 drop table lat_oq_t2;
 drop table lat_oq_t3;
+-- A hash join that takes parameters from a rel above it is rescanned, and a
+-- Motion below it cannot be: its unparameterized inputs have to be kept in a
+-- Material.
+create table hjrescan_t (id int) distributed replicated;
+create table hjrescan_r (k int) distributed replicated;
+create table hjrescan_o (id int, z int) distributed by (id);
+insert into hjrescan_t select g from generate_series(1, 10) g;
+insert into hjrescan_r select g from generate_series(1, 10) g;
+insert into hjrescan_o select g, g from generate_series(1, 10) g;
+analyze hjrescan_t;
+analyze hjrescan_r;
+analyze hjrescan_o;
+explain (costs off)
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k;
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
+ Nested Loop
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on hjrescan_o o
+   ->  Materialize
+         ->  Hash Join
+               Hash Cond: (t.id = s.k)
+               Join Filter: (o.id = t.id)
+               ->  Materialize
+                     ->  Gather Motion 1:1  (slice2; segments: 1)
+                           ->  Seq Scan on hjrescan_t t
+               ->  Hash
+                     ->  Subquery Scan on s
+                           Filter: (o.id = s.k)
+                           ->  Limit
+                                 ->  Sort
+                                       Sort Key: r.k
+                                       ->  Result
+                                             Filter: (r.k >= o.z)
+                                             ->  Materialize
+                                                   ->  Gather Motion 1:1  (slice3; segments: 1)
+                                                         ->  Seq Scan on hjrescan_r r
+ Optimizer: Postgres-based planner
+(22 rows)
+
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k order by 1;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+ 10
+(10 rows)
+
+-- the parameters come from a sublink that is pulled up, and the Motion
+-- gathers a distributed table
+explain (costs off)
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id);
+                                     QUERY PLAN                                     
+------------------------------------------------------------------------------------
+ Nested Loop Semi Join
+   Join Filter: (o.z = COALESCE((count(*)), '99'::bigint))
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on hjrescan_o o
+   ->  Materialize
+         ->  Hash Left Join
+               Hash Cond: (o2.id = o3.id)
+               ->  Materialize
+                     ->  Gather Motion 3:1  (slice2; segments: 3)
+                           ->  Seq Scan on hjrescan_o o2
+               ->  Hash
+                     ->  HashAggregate
+                           Group Key: o3.id
+                           ->  Result
+                                 Filter: (o3.z = o.z)
+                                 ->  Materialize
+                                       ->  Gather Motion 3:1  (slice3; segments: 3)
+                                             ->  Seq Scan on hjrescan_o o3
+ Optimizer: Postgres-based planner
+(19 rows)
+
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id) order by 1;
+ id | z 
+----+---
+  1 | 1
+(1 row)
+
+-- the input with the Motions is the hashed one.  Its hash table is built
+-- again for each row of hjrescan_t, because nothing above the hash join
+-- asks to keep it.
+set join_collapse_limit = 1;
+explain (costs off)
+select count(*) from hjrescan_t t,
+       (generate_series(1, t.id) g
+        join (hjrescan_o o1 join hjrescan_o o2 on o1.z = o2.z) on o1.z = g);
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Nested Loop
+                     ->  Seq Scan on hjrescan_t t
+                     ->  Hash Join
+                           Hash Cond: (g.g = o1.z)
+                           ->  Function Scan on generate_series g
+                           ->  Hash
+                                 ->  Materialize
+                                       ->  Hash Join
+                                             Hash Cond: (o1.z = o2.z)
+                                             ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                                   Hash Key: o1.z
+                                                   ->  Seq Scan on hjrescan_o o1
+                                             ->  Hash
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                         Hash Key: o2.z
+                                                         ->  Seq Scan on hjrescan_o o2
+ Optimizer: Postgres-based planner
+(20 rows)
+
+select count(*) from hjrescan_t t,
+       (generate_series(1, t.id) g
+        join (hjrescan_o o1 join hjrescan_o o2 on o1.z = o2.z) on o1.z = g);
+ count 
+-------
+    55
+(1 row)
+
+reset join_collapse_limit;
+drop table hjrescan_t, hjrescan_r, hjrescan_o;

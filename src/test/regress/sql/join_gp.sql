@@ -1339,3 +1339,49 @@ select * from generate_series(1,2) t1, lateral (select t3.i from lat_oq_t2 t2 jo
 
 drop table lat_oq_t2;
 drop table lat_oq_t3;
+
+-- A hash join that takes parameters from a rel above it is rescanned, and a
+-- Motion below it cannot be: its unparameterized inputs have to be kept in a
+-- Material.
+create table hjrescan_t (id int) distributed replicated;
+create table hjrescan_r (k int) distributed replicated;
+create table hjrescan_o (id int, z int) distributed by (id);
+insert into hjrescan_t select g from generate_series(1, 10) g;
+insert into hjrescan_r select g from generate_series(1, 10) g;
+insert into hjrescan_o select g, g from generate_series(1, 10) g;
+analyze hjrescan_t;
+analyze hjrescan_r;
+analyze hjrescan_o;
+explain (costs off)
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k;
+select t.id from hjrescan_t t, hjrescan_o o,
+       lateral (select k from hjrescan_r r where r.k >= o.z order by k limit 1) s
+ where t.id = o.id and t.id = s.k order by 1;
+-- the parameters come from a sublink that is pulled up, and the Motion
+-- gathers a distributed table
+explain (costs off)
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id);
+select * from hjrescan_o o
+ where o.z in (select coalesce(d.c, 99)
+                 from hjrescan_o o2 left join (select id, count(*) as c from hjrescan_o o3
+                                                where o3.z = o.z group by id) d
+                      on o2.id = d.id) order by 1;
+-- the input with the Motions is the hashed one.  Its hash table is built
+-- again for each row of hjrescan_t, because nothing above the hash join
+-- asks to keep it.
+set join_collapse_limit = 1;
+explain (costs off)
+select count(*) from hjrescan_t t,
+       (generate_series(1, t.id) g
+        join (hjrescan_o o1 join hjrescan_o o2 on o1.z = o2.z) on o1.z = g);
+select count(*) from hjrescan_t t,
+       (generate_series(1, t.id) g
+        join (hjrescan_o o1 join hjrescan_o o2 on o1.z = o2.z) on o1.z = g);
+reset join_collapse_limit;
+drop table hjrescan_t, hjrescan_r, hjrescan_o;
