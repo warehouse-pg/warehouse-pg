@@ -5540,6 +5540,22 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 				   GPOS_WSZ_LIT("UPDATE on a table with UPDATE triggers"));
 	}
 
+	// WHPG: a split update fires no INSERT or DELETE triggers for its
+	// halves.  On a partitioned table the Postgres planner runs a
+	// partition-key UPDATE as a cross-partition update, which fires the
+	// source leaf's DELETE and the destination leaf's INSERT triggers, so
+	// leave such an UPDATE to the planner.  If it also changes the
+	// distribution key, the planner runs a split update too and fires none
+	// of them, so falling back changes nothing there.
+	if (CMD_UPDATE == m_cmd_type && isSplit && md_rel->IsPartitioned() &&
+		gpdb::HasInsertOrDeleteTriggers(
+			CMDIdGPDB::CastMdid(mdid_target_table)->Oid()))
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiQuery2DXLUnsupportedFeature,
+				   GPOS_WSZ_LIT("split UPDATE on a partitioned table with "
+								"INSERT or DELETE triggers"));
+	}
+
 	// translation context for column mappings in the base relation
 	CDXLTranslateContextBaseTable base_table_context(m_mp);
 
