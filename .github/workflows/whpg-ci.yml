@@ -179,6 +179,12 @@ jobs:
             fi
           fi
 
+      # pg_hint_plan plans a hinted query with its own copies of the
+      # planner's join search; a copy that falls behind the planner makes
+      # the hinted query plan differently.
+      - name: Check pg_hint_plan planner copies
+        run: python3 gpcontrib/pg_hint_plan/check_copied_funcs.py
+
       - name: Configure ccache
         run: |
           ccache --set-config=max_size=1G
