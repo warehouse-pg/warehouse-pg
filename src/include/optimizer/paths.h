@@ -52,6 +52,8 @@ extern RelOptInfo *make_one_rel(PlannerInfo *root, List *joinlist);
 extern RelOptInfo *standard_join_search(PlannerInfo *root, int levels_needed,
 										List *initial_rels);
 
+extern void bring_to_outer_query(PlannerInfo *root, RelOptInfo *rel,
+								 List *outer_quals);
 extern void generate_gather_paths(PlannerInfo *root, RelOptInfo *rel,
 								  bool override_rows);
 extern int	compute_parallel_worker(RelOptInfo *rel, double heap_pages,

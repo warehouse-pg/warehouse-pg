@@ -1084,3 +1084,34 @@ SELECT * FROM (SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a ORDER BY 1 LIMIT 42
 
 RESET client_min_messages;
 RESET pg_hint_plan.debug_print;
+
+--
+-- A hint that has nothing to do with joins must not change how the joins of
+-- a query are planned.  This DELETE on a replicated table, with a subquery
+-- that refers to another table of the join, is planned by the same join
+-- search with and without the hint.
+--
+CREATE TABLE hint_tr (id int, c int) DISTRIBUTED REPLICATED;
+CREATE TABLE hint_a (id int, k int) DISTRIBUTED BY (id);
+CREATE TABLE hint_s (k int, v int) DISTRIBUTED BY (k);
+INSERT INTO hint_tr SELECT g, g % 4 FROM generate_series(1, 12) g;
+INSERT INTO hint_a SELECT g, g % 4 FROM generate_series(1, 12) g;
+INSERT INTO hint_s SELECT g, g % 4 FROM generate_series(1, 12) g;
+ANALYZE hint_tr;
+ANALYZE hint_a;
+ANALYZE hint_s;
+
+BEGIN;
+DELETE FROM hint_tr USING hint_a a WHERE hint_tr.id = a.id AND hint_tr.id IN
+  (SELECT s.k FROM (SELECT max(k) AS k FROM hint_s s0 WHERE s0.v = a.k) s);
+SELECT count(*) FROM hint_tr;
+ROLLBACK;
+
+BEGIN;
+/*+
+    Set(application_name "hinted")
+*/
+DELETE FROM hint_tr USING hint_a a WHERE hint_tr.id = a.id AND hint_tr.id IN
+  (SELECT s.k FROM (SELECT max(k) AS k FROM hint_s s0 WHERE s0.v = a.k) s);
+SELECT count(*) FROM hint_tr;
+ROLLBACK;
