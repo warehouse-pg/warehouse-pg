@@ -72,10 +72,9 @@ set_plain_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	if (rel->consider_parallel && required_outer == NULL)
 		create_plain_partial_paths(root, rel);
 
-	/* Consider index scans */
+	/* Consider index and bitmap scans */
 	create_index_paths(root, rel);
 
-	/* Consider TID scans */
 	create_tidscan_paths(root, rel);
 }
 
@@ -240,6 +239,11 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 			if (lev < levels_needed)
 				generate_gather_paths(root, rel, false);
 
+			if (bms_equal(rel->relids, root->all_baserels) && root->is_correlated_subplan)
+			{
+				bring_to_outer_query(root, rel, NIL);
+			}
+
 			/* Find and save the cheapest paths for this rel */
 			set_cheapest(rel);
 
@@ -305,6 +309,11 @@ join_search_one_level(PlannerInfo *root, int level)
 	ListCell   *r;
 	int			k;
 
+	/*
+	 * There should not be any joins on this level yet, unless we're retrying
+	 * with all plan types enabled, after failing to find any joins that
+	 * satisfy the current enable_*=false restrictions.
+	 */
 	Assert(joinrels[level] == NIL);
 
 	/* Set join_cur_level so that new joinrels are added to proper list */
@@ -743,7 +752,7 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 			/*
 			 * The proposed join could still be legal, but only if we're
 			 * allowed to associate it into the RHS of this SJ.  That means
-			 * this SJ must be a LEFT join (not SEMI or ANTI, and certainly
+			 * this SJ must be a LEFT join (not SEMI, ANTI or LASJ, and certainly
 			 * not FULL) and the proposed join must not overlap the LHS.
 			 */
 			if (sjinfo->jointype != JOIN_LEFT ||
@@ -877,6 +886,27 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 			if (bms_overlap(join_plus_rhs, join_lateral_rels))
 				return false;	/* will not be able to join to some RHS rel */
 		}
+	}
+
+	/*
+	 * The target of an UPDATE/DELETE on a replicated table is scanned on
+	 * every segment, and the rels it joins are brought to it with a Motion.
+	 * A LATERAL item cannot take its parameters across that Motion.  So the
+	 * target joins only a rel whose LATERAL references are all satisfied
+	 * inside that rel; a LATERAL item is joined with the rels it refers to
+	 * first.
+	 */
+	if (root->upd_del_replicated_table > 0)
+	{
+		RelOptInfo *other = NULL;
+
+		if (bms_is_member(root->upd_del_replicated_table, rel1->relids))
+			other = rel2;
+		else if (bms_is_member(root->upd_del_replicated_table, rel2->relids))
+			other = rel1;
+
+		if (other != NULL && other->lateral_relids != NULL)
+			return false;
 	}
 
 	/* Otherwise, it's a valid join */

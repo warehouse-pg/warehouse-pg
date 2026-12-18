@@ -20,11 +20,6 @@
  */
 
 /*
- * GPDB: API differs here...
- */
-#define mark_dummy_rel(joinrel) mark_dummy_rel(root, joinrel)
-
-/*
  * adjust_rows: tweak estimated row numbers according to the hint.
  */
 static double
@@ -76,6 +71,14 @@ make_join_rel(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2)
 	SpecialJoinInfo sjinfo_data;
 	RelOptInfo *joinrel;
 	List	   *restrictlist;
+
+	/* This is a convenient place to check for query cancel. */
+	CHECK_FOR_INTERRUPTS();
+
+    Assert(rel1 &&
+           rel2 &&
+           rel1->cheapest_total_path &&
+           rel2->cheapest_total_path);
 
 	/* We should never try to join two overlapping sets of rels. */
 	Assert(!bms_overlap(rel1->relids, rel2->relids));
@@ -265,7 +268,7 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 			if (is_dummy_rel(rel1) || is_dummy_rel(rel2) ||
 				restriction_is_constant_false(restrictlist, joinrel, false))
 			{
-				mark_dummy_rel(joinrel);
+				mark_dummy_rel(root, joinrel);
 				break;
 			}
 			add_paths_to_joinrel(root, joinrel, rel1, rel2,
@@ -279,12 +282,12 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 			if (is_dummy_rel(rel1) ||
 				restriction_is_constant_false(restrictlist, joinrel, true))
 			{
-				mark_dummy_rel(joinrel);
+				mark_dummy_rel(root, joinrel);
 				break;
 			}
 			if (restriction_is_constant_false(restrictlist, joinrel, false) &&
 				bms_is_subset(rel2->relids, sjinfo->syn_righthand))
-				mark_dummy_rel(rel2);
+				mark_dummy_rel(root, rel2);
 			add_paths_to_joinrel(root, joinrel, rel1, rel2,
 								 JOIN_LEFT, sjinfo,
 								 restrictlist);
@@ -296,7 +299,7 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 			if ((is_dummy_rel(rel1) && is_dummy_rel(rel2)) ||
 				restriction_is_constant_false(restrictlist, joinrel, true))
 			{
-				mark_dummy_rel(joinrel);
+				mark_dummy_rel(root, joinrel);
 				break;
 			}
 			add_paths_to_joinrel(root, joinrel, rel1, rel2,
@@ -332,12 +335,46 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 				if (is_dummy_rel(rel1) || is_dummy_rel(rel2) ||
 					restriction_is_constant_false(restrictlist, joinrel, false))
 				{
-					mark_dummy_rel(joinrel);
+					mark_dummy_rel(root, joinrel);
 					break;
 				}
 				add_paths_to_joinrel(root, joinrel, rel1, rel2,
 									 JOIN_SEMI, sjinfo,
 									 restrictlist);
+
+				if (root->upd_del_replicated_table > 0 &&
+					(bms_is_member(root->upd_del_replicated_table, rel1->relids) ||
+					 bms_is_member(root->upd_del_replicated_table, rel2->relids)))
+				{
+					/*
+					 * Blank clause for pure comments.
+					 * A case might reach here can be found in Github Issue 17460:
+					 *   - DML like update or delete
+					 *   - result relation is replicated table
+					 *   - Postgres-based planner pull up sublink to SEMI-JOIN or ANTI-SEMI-JOIN
+					 *   - delete from t_replicate where a in (select a from t_hash_dist_table);
+					 *
+					 * Unique RowId Path will change the replicated table's locus to single QE (read
+					 * more in the comments of cdbpath_motion_for_join) which is not a good thing
+					 * for planning DML(update|delete) for replicated table because:
+					 *   - replicated table's CTID might not be consistent among all the segments
+					 *   - update|delete on replicated has to dispatch to each segment and the scan
+					 *     of result relation has to be locally
+					 */
+				}
+				else
+				{
+					/*
+					 * In GPDB, also try a path, where we perform a normal inner
+					 * join, and eliminate duplicates afterwards.
+					 */
+					add_paths_to_joinrel(root, joinrel, rel1, rel2,
+										 JOIN_DEDUP_SEMI, sjinfo,
+										 restrictlist);
+					add_paths_to_joinrel(root, joinrel, rel2, rel1,
+										 JOIN_DEDUP_SEMI_REVERSE, sjinfo,
+										 restrictlist);
+				}
 			}
 
 			/*
@@ -355,7 +392,7 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 				if (is_dummy_rel(rel1) || is_dummy_rel(rel2) ||
 					restriction_is_constant_false(restrictlist, joinrel, false))
 				{
-					mark_dummy_rel(joinrel);
+					mark_dummy_rel(root, joinrel);
 					break;
 				}
 				add_paths_to_joinrel(root, joinrel, rel1, rel2,
@@ -371,14 +408,14 @@ populate_joinrel_with_paths(PlannerInfo *root, RelOptInfo *rel1,
 			if (is_dummy_rel(rel1) ||
 				restriction_is_constant_false(restrictlist, joinrel, true))
 			{
-				mark_dummy_rel(joinrel);
+				mark_dummy_rel(root, joinrel);
 				break;
 			}
 			if (restriction_is_constant_false(restrictlist, joinrel, false) &&
 				bms_is_subset(rel2->relids, sjinfo->syn_righthand))
-				mark_dummy_rel(rel2);
+				mark_dummy_rel(root, rel2);
 			add_paths_to_joinrel(root, joinrel, rel1, rel2,
-								 JOIN_ANTI, sjinfo,
+								 sjinfo->jointype, sjinfo,
 								 restrictlist);
 			break;
 		default:

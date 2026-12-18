@@ -1886,8 +1886,8 @@ error hint:
                           QUERY PLAN                           
 ---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop Anti Join
-         Join Filter: ((t1.a = t2.a) IS NOT FALSE)
+   ->  Nested Loop Left Anti Semi (Not-In) Join
+         Join Filter: (t1.a = t2.a)
          ->  Seq Scan on t1
          ->  Materialize
                ->  Broadcast Motion 3:3  (slice2; segments: 3)
@@ -5052,3 +5052,45 @@ not used hint:
 RESET client_min_messages;
 LOG:  statement: RESET client_min_messages;
 RESET pg_hint_plan.debug_print;
+--
+-- A hint that has nothing to do with joins must not change how the joins of
+-- a query are planned.  This DELETE on a replicated table, with a subquery
+-- that refers to another table of the join, is planned by the same join
+-- search with and without the hint.
+--
+CREATE TABLE hint_tr (id int, c int) DISTRIBUTED REPLICATED;
+CREATE TABLE hint_a (id int, k int) DISTRIBUTED BY (id);
+CREATE TABLE hint_s (k int, v int) DISTRIBUTED BY (k);
+INSERT INTO hint_tr SELECT g, g % 4 FROM generate_series(1, 12) g;
+INSERT INTO hint_a SELECT g, g % 4 FROM generate_series(1, 12) g;
+INSERT INTO hint_s SELECT g, g % 4 FROM generate_series(1, 12) g;
+ANALYZE hint_tr;
+ANALYZE hint_a;
+ANALYZE hint_s;
+BEGIN;
+DELETE FROM hint_tr USING hint_a a WHERE hint_tr.id = a.id AND hint_tr.id IN
+  (SELECT s.k FROM (SELECT max(k) AS k FROM hint_s s0 WHERE s0.v = a.k) s);
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Operator Delete on replicated tables not supported
+SELECT count(*) FROM hint_tr;
+ count 
+-------
+     8
+(1 row)
+
+ROLLBACK;
+BEGIN;
+/*+
+    Set(application_name "hinted")
+*/
+DELETE FROM hint_tr USING hint_a a WHERE hint_tr.id = a.id AND hint_tr.id IN
+  (SELECT s.k FROM (SELECT max(k) AS k FROM hint_s s0 WHERE s0.v = a.k) s);
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Operator Delete on replicated tables not supported
+SELECT count(*) FROM hint_tr;
+ count 
+-------
+     8
+(1 row)
+
+ROLLBACK;

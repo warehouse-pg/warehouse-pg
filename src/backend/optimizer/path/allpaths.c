@@ -166,7 +166,6 @@ static List *find_window_prefilters(PlannerInfo *root, RelOptInfo *rel,
 static bool window_clause_prefilter_safe(Query *subquery, Index winref,
 										 bool row_number_filter);
 
-static void bring_to_outer_query(PlannerInfo *root, RelOptInfo *rel, List *outer_quals);
 static void bring_to_singleQE(PlannerInfo *root, RelOptInfo *rel);
 static void bring_to_entry(PlannerInfo *root, RelOptInfo *rel);
 static bool is_query_contain_limit_groupby(Query *parse);
@@ -511,7 +510,7 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
  *                           \
  *                            \_SeqScan (with quals from 'baserestrictinfo')
  */
-static void
+void
 bring_to_outer_query(PlannerInfo *root, RelOptInfo *rel, List *outer_quals)
 {
 	List	   *origpathlist;
