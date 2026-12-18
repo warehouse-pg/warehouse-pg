@@ -33,7 +33,11 @@ XERCES_CPP_NAMESPACE_USE
 CParseHandlerLogicalDelete::CParseHandlerLogicalDelete(
 	CMemoryPool *mp, CParseHandlerManager *parse_handler_mgr,
 	CParseHandlerBase *parse_handler_root)
-	: CParseHandlerLogicalOp(mp, parse_handler_mgr, parse_handler_root)
+	: CParseHandlerLogicalOp(mp, parse_handler_mgr, parse_handler_root),
+	  m_ctid_colid(0),
+	  m_segid_colid(0),
+	  m_tableoid_colid(gpos::ulong_max),
+	  m_deletion_colid_array(nullptr)
 {
 }
 
@@ -67,6 +71,12 @@ CParseHandlerLogicalDelete::StartElement(const XMLCh *const,  // element_uri,
 	m_segid_colid = CDXLOperatorFactory::ExtractConvertAttrValueToUlong(
 		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
 		EdxltokenGpSegmentIdColId, EdxltokenLogicalDelete);
+
+	// WHPG: optional; absent for non-partitioned targets
+	m_tableoid_colid = CDXLOperatorFactory::ExtractConvertAttrValueToUlong(
+		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+		EdxltokenTableOidColId, EdxltokenLogicalDelete, true /* is_optional */,
+		gpos::ulong_max);
 
 	const XMLCh *deletion_colids = CDXLOperatorFactory::ExtractAttrValue(
 		attrs, EdxltokenDeleteCols, EdxltokenLogicalDelete);
@@ -133,7 +143,7 @@ CParseHandlerLogicalDelete::EndElement(const XMLCh *const,	// element_uri,
 	m_dxl_node = GPOS_NEW(m_mp)
 		CDXLNode(m_mp, GPOS_NEW(m_mp) CDXLLogicalDelete(
 						   m_mp, table_descr, m_ctid_colid, m_segid_colid,
-						   m_deletion_colid_array));
+						   m_deletion_colid_array, m_tableoid_colid));
 
 	AddChildFromParseHandler(logical_op_parse_handler);
 

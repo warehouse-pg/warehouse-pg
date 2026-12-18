@@ -60,6 +60,11 @@ private:
 	// segmentid column id
 	ULONG m_segid_colid;
 
+	// WHPG: colid of the target's "tableoid" column, i.e. the
+	// leaf partition each row came from; gpos::ulong_max if the target is
+	// not partitioned
+	ULONG m_tableoid_colid;
+
 	// direct dispatch info for insert statements
 	CDXLDirectDispatchInfo *m_direct_dispatch_info;
 
@@ -75,7 +80,7 @@ public:
 					ULongPtrArray *src_colids_array, ULONG action_colid,
 					ULONG ctid_colid, ULONG segid_colid,
 					CDXLDirectDispatchInfo *dxl_direct_dispatch_info,
-					BOOL fSplit);
+					BOOL fSplit, ULONG tableoid_colid = gpos::ulong_max);
 
 	// dtor
 	~CDXLPhysicalDML() override;
@@ -126,6 +131,13 @@ public:
 	GetSegmentIdColId() const
 	{
 		return m_segid_colid;
+	}
+
+	// WHPG: tableoid column id (gpos::ulong_max if none)
+	ULONG
+	GetTableOidColId() const
+	{
+		return m_tableoid_colid;
 	}
 
 	// direct dispatch info
