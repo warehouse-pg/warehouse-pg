@@ -156,6 +156,53 @@ SELECT b FROM alter_type_aoco_delete2;
 SELECT * FROM alter_type_aoco_delete2;
 
 --------------------------------------------------------------------------------
+-- Test if column rewrite keeps every row's row number when a segfile has more
+-- than one hole in its row numbers
+
+-- Each INSERT starts its rows at a new gp_fastsequence chunk, leaving a hole
+-- after the rows of the INSERT before it. All rows go to one segfile on one
+-- segment (constant distribution key), and each INSERT's rows fill one block
+-- that holds more rows than the next hole is wide. The rewritten columns must
+-- keep the same row numbers as the other columns: a fetch by row number (index
+-- scan, bitmap heap scan, the Phase B of a Staged Scan) must find the row's
+-- own values.
+--------------------------------------------------------------------------------
+CREATE TABLE alter_type_aoco_holes(k int, id int, f int, v int, w int) USING ao_column DISTRIBUTED BY (k);
+CREATE INDEX at_aoco_holes_idx ON alter_type_aoco_holes(id);
+INSERT INTO alter_type_aoco_holes SELECT 1, i, i % 50, i, i FROM generate_series(1, 150) i;
+INSERT INTO alter_type_aoco_holes SELECT 1, i, i % 50, i, i FROM generate_series(151, 300) i;
+INSERT INTO alter_type_aoco_holes SELECT 1, i, i % 50, i, i FROM generate_series(301, 450) i;
+-- three blocks per column, with a hole before the second and the third
+SELECT columngroup_no, array_agg(first_row_no || '+' || row_count ORDER BY first_row_no) AS entries FROM (SELECT (gp_toolkit.__gp_aoblkdir('alter_type_aoco_holes')).* FROM gp_dist_random('gp_id')) b GROUP BY columngroup_no ORDER BY columngroup_no;
+
+ALTER TABLE alter_type_aoco_holes ALTER COLUMN v TYPE bigint, ALTER COLUMN w SET ENCODING (compresstype=zlib, compresslevel=1);
+ANALYZE alter_type_aoco_holes;
+
+-- the rewritten columns' blocks start at the same row numbers as the others'
+SELECT columngroup_no, array_agg(first_row_no || '+' || row_count ORDER BY first_row_no) AS entries FROM (SELECT (gp_toolkit.__gp_aoblkdir('alter_type_aoco_holes')).* FROM gp_dist_random('gp_id')) b GROUP BY columngroup_no ORDER BY columngroup_no;
+-- data is intact
+SELECT count(*), count(*) FILTER (WHERE v <> id OR w <> id) AS mismatched FROM alter_type_aoco_holes;
+SET optimizer = off;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+-- index scan fetches the rewritten columns by row number
+SELECT id, v, w FROM alter_type_aoco_holes WHERE id BETWEEN 398 AND 403 ORDER BY id;
+SET enable_indexscan = off;
+SET enable_bitmapscan = on;
+-- so does the bitmap heap scan
+SELECT id, v, w FROM alter_type_aoco_holes WHERE id BETWEEN 398 AND 403 ORDER BY id;
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+-- and the Staged Scan's Phase B, after filtering on a column not rewritten
+SET whpg_enable_staged_scan = on;
+EXPLAIN (COSTS OFF) SELECT id, v, w FROM alter_type_aoco_holes WHERE f = 3;
+SELECT id, v, w FROM alter_type_aoco_holes WHERE f = 3 ORDER BY id;
+RESET whpg_enable_staged_scan;
+RESET optimizer;
+DROP TABLE alter_type_aoco_holes;
+
+--------------------------------------------------------------------------------
 -- Test if AT ALTER COLUMN TYPE works fine when we need a full table rewrite.
 
 -- We perform a AT subcmd which requires a full table rewrite, and check results

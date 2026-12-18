@@ -4587,8 +4587,16 @@ aocs_writecol_rewritesegfiles(
 			}
 			else
 			{
-				/* row number grows monotonically */
-				/* we have switched to the next block, so end the current block */
+				/*
+				 * Row numbers grow monotonically and expectedFRN is advanced
+				 * once per row below, so it equals the current row's number
+				 * except on the first row of a block that starts past the end
+				 * of the previous one: a hole in the row numbering, where it
+				 * falls short of the block's firstRowNum.
+				 */
+				Assert(expectedFRN <=
+					   scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum +
+					   datumstreamread_nth(scanDesc->columnScanInfo.ds[colno]));
 				if (expectedFRN <
 					scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum)
 				{
@@ -4597,15 +4605,16 @@ aocs_writecol_rewritesegfiles(
 							   INT64_FORMAT, scanDesc->columnScanInfo.ds[colno]->ao_read.segmentFileName,
 						   expectedFRN, scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum);
 					/*
-					 * We encountered a break in sequence of row
-					 * numbers (hole), replicate it in the new
-					 * segfiles.
+					 * Replicate the hole in the new segfiles: end the block
+					 * being written and start the next one at the current
+					 * row's number.  expectedFRN must track that row, not the
+					 * end of its block, because the per-row increment below
+					 * also covers every row of this block; running ahead here
+					 * would hide every later hole narrower than this block.
 					 */
 					expectedFRN =
 						scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum;
-					aocs_writecol_endblock(idesc,
-										   scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum);
-					expectedFRN = scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum + scanDesc->columnScanInfo.ds[colno]->ao_read.current.rowCount;
+					aocs_writecol_endblock(idesc, expectedFRN);
 				}
 			}
 		}

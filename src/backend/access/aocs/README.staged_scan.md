@@ -559,19 +559,22 @@ text `LIKE` ran a third faster through Phase A's row-at-a-time path, and a
 predicate dense enough to fall back after the first batch was no slower than
 the ordinary scan.
 
-One limit comes from outside the scan. An AOCO column rewritten in place by
-`ALTER COLUMN ... TYPE` or `SET ENCODING`, on a table whose segment files were
-written by more than one insert session, can come out with row numbers that
-disagree with the other columns' (a bug in the column-only rewrite). The
-ordinary scan reads every column in lockstep and takes the row number from
-the first projected column, so it never notices. A Staged Scan reads the
-filter column and the fetched columns independently and is the first reader
-to compare them. Depending on where the shifted rows fall, the scan stops
-with an error (a stage cursor asked for a row its file has already passed, or
-a column file ending before a survivor's row) or, with the rewritten column
-fetched in Phase B, pairs a survivor with another row's value and nothing
-reports it. Until the rewrite is fixed, queries over such a column should run
-with `whpg_enable_staged_scan` off.
+The scan relies on every column of a segment file numbering its rows the same
+way. The column-only rewrite of `ALTER COLUMN ... TYPE` and `SET ENCODING`
+used to break that: it could lose track of a row-number hole that came after an
+earlier one (every INSERT starts at a new `gp_fastsequence` chunk, so a
+segment file written by three INSERTs has two holes) and wrote the rows after
+it under row numbers that disagree with the other columns'. The ordinary scan
+reads every column in lockstep and takes the row number from the first
+projected column, so it never noticed; a Staged Scan, which reads the filter
+column and the fetched columns independently, stopped with an error (a column
+file ending before a survivor's row) or paired a survivor with another row's
+value, and an index or bitmap heap scan fetched the wrong value or lost the
+row; a row deleted through another column also stayed visible through the
+rewritten one. `aocs_writecol_rewritesegfiles()` now keeps the hole;
+`isolation2/sql/aoco_column_rewrite.sql` and `regress/sql/alter_table_aocs2.sql`
+cover it. A column rewritten that way by an older build keeps its shifted row
+numbers until the table is rewritten.
 
 ### GPORCA
 
