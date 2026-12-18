@@ -578,6 +578,42 @@ CREATE TABLE example_out AS SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hell
 SELECT * FROM example_out;
 DROP TABLE example_out;
 
+-- The arguments of a table function cannot refer to other FROM items, because
+-- a TableFunctionScan cannot be rescanned.
+SELECT count(*) FROM example e, multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+SELECT count(*) FROM example e, LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) m;
+SELECT count(*) FROM example e,
+       LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text),
+                           (SELECT max(a) FROM example WHERE a <= e.a)) m;
+-- LATERAL without such a reference is accepted
+SELECT count(*) FROM example e, LATERAL multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) m;
+-- A reference to an outer query is accepted, in a LATERAL subquery as in a
+-- correlated one.  The function is evaluated once per row of the outer query:
+-- that works for one row, and a TableFunctionScan cannot be rescanned for
+-- more.
+CREATE TABLE example_one (a int) DISTRIBUTED BY (a);
+INSERT INTO example_one VALUES (1);
+SELECT count(*) FROM example_one e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) m;
+SELECT (SELECT count(*) FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) FROM example_one e;
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a)) m;
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), e.a) OFFSET 0) m;
+DROP TABLE example_one;
+-- A LATERAL subquery without such a reference is accepted, pulled up or not
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2)) m;
+SELECT count(*) FROM example e,
+       LATERAL (SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) OFFSET 0) m;
+-- A table function is planned as a scan of its own and cannot be one of the
+-- functions of ROWS FROM
+SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2), generate_series(1, 2)) r;
+SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2)) r;
+-- and it has no column for an ordinality
+SELECT * FROM multi_args( TABLE(SELECT 1::int, 'hello'::text), 2) WITH ORDINALITY;
+
+
 -- ===============
 -- Dropped Columns
 -- ===============

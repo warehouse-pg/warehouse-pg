@@ -1369,10 +1369,17 @@ pull_up_simple_subquery(PlannerInfo *root, Node *jtnode, RangeTblEntry *rte,
 					break;
 				case RTE_SUBQUERY:
 				case RTE_FUNCTION:
-				case RTE_TABLEFUNCTION:
 				case RTE_VALUES:
 				case RTE_TABLEFUNC:
 					child_rte->lateral = true;
+					break;
+				case RTE_TABLEFUNCTION:
+
+					/*
+					 * A table function with a reference to the outer
+					 * query is not pulled up (is_simple_subquery), and
+					 * nothing can plan a lateral one.
+					 */
 					break;
 				case RTE_JOIN:
 				case RTE_CTE:
@@ -1732,6 +1739,7 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 	{
 		bool		restricted;
 		Relids		safe_upper_varnos;
+		ListCell   *lc;
 
 		/*
 		 * The subquery's WHERE and JOIN/ON quals mustn't contain any lateral
@@ -1758,6 +1766,20 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 												 (Node *) subquery->jointree,
 												 restricted, safe_upper_varnos))
 			return false;
+
+		/*
+		 * A table function that refers to the outer query stays in its
+		 * subquery.  Pulled up, it would be a lateral table function, which
+		 * the parser rejects because nothing after it can plan one.
+		 */
+		foreach(lc, subquery->rtable)
+		{
+			RangeTblEntry *child_rte = (RangeTblEntry *) lfirst(lc);
+
+			if (child_rte->rtekind == RTE_TABLEFUNCTION &&
+				contain_vars_of_level((Node *) child_rte->functions, 1))
+				return false;
+		}
 
 		/*
 		 * If there's an outer join above the LATERAL subquery, also disallow
