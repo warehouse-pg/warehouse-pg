@@ -17,6 +17,7 @@
 #include "postgres.h"
 
 #include "miscadmin.h"
+#include "nodes/nodeFuncs.h"
 #include "optimizer/appendinfo.h"
 #include "optimizer/joininfo.h"
 #include "optimizer/pathnode.h"
@@ -34,6 +35,7 @@ static void make_rels_by_clauseless_joins(PlannerInfo *root,
 										  ListCell *other_rels);
 static bool has_join_restriction(PlannerInfo *root, RelOptInfo *rel);
 static bool has_legal_joinclause(PlannerInfo *root, RelOptInfo *rel);
+static bool rel_depends_on_row_order(PlannerInfo *root, RelOptInfo *rel);
 static bool restriction_is_constant_false(List *restrictlist,
 										  RelOptInfo *joinrel,
 										  bool only_pushed_down);
@@ -651,22 +653,78 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 	/*
 	 * The target of an UPDATE/DELETE on a replicated table is scanned on
 	 * every segment, and the rels it joins are brought to it with a Motion.
-	 * A LATERAL item cannot take its parameters across that Motion.  So the
-	 * target joins only a rel whose LATERAL references are all satisfied
-	 * inside that rel; a LATERAL item is joined with the rels it refers to
-	 * first.
+	 * A LATERAL item cannot take its parameters across that Motion.  So a
+	 * LATERAL item is joined with the rels it refers to first, and the
+	 * result, evaluated once, is brought to the target: the target does not
+	 * join a rel that still has LATERAL references to satisfy.
+	 *
+	 * The exception is a rel that cannot be evaluated before the target is
+	 * joined:
+	 *
+	 * - one that refers to the target itself;
+	 * - one on the nullable or inner side of an outer join or semi-join
+	 *   whose other side needs the target;
+	 * - one that refers to a rel which, in this join search, only comes
+	 *   joined with the target already, because the join order is fixed
+	 *   (join_collapse_limit).
+	 *
+	 * Such a rel runs on every segment below the join that holds the target,
+	 * so its parameters cross no Motion.  It joins once everything it refers
+	 * to has been joined to the target.
+	 *
+	 * Every segment then computes the rel for itself, from rows that reach
+	 * it in an order of its own.  A subquery whose result depends on that
+	 * order would give the segments different rows and leave the copies of
+	 * the target different, so it is not let through.
 	 */
 	if (root->upd_del_replicated_table > 0)
 	{
+		Index		target_relid = root->upd_del_replicated_table;
+		RelOptInfo *target = NULL;
 		RelOptInfo *other = NULL;
 
-		if (bms_is_member(root->upd_del_replicated_table, rel1->relids))
+		if (bms_is_member(target_relid, rel1->relids))
+		{
+			target = rel1;
 			other = rel2;
-		else if (bms_is_member(root->upd_del_replicated_table, rel2->relids))
+		}
+		else if (bms_is_member(target_relid, rel2->relids))
+		{
+			target = rel2;
 			other = rel1;
+		}
 
 		if (other != NULL && other->lateral_relids != NULL)
-			return false;
+		{
+			bool		after_target;
+
+			after_target = bms_is_member(target_relid, other->lateral_relids);
+			foreach(l, root->join_info_list)
+			{
+				SpecialJoinInfo *sjinfo = (SpecialJoinInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_subset(other->relids, sjinfo->syn_righthand) &&
+					bms_is_member(target_relid, sjinfo->min_lefthand))
+					after_target = true;
+			}
+			foreach(l, root->initial_rels)
+			{
+				RelOptInfo *initial = (RelOptInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_member(target_relid, initial->relids) &&
+					bms_overlap(initial->relids, other->lateral_relids))
+					after_target = true;
+			}
+
+			if (!after_target ||
+				!bms_is_subset(other->lateral_relids, target->relids) ||
+				rel_depends_on_row_order(root, other))
+				return false;
+		}
 	}
 
 	/* Otherwise, it's a valid join */
@@ -1112,6 +1170,58 @@ have_join_order_restriction(PlannerInfo *root,
 	return result;
 }
 
+
+/*
+ * query_depends_on_row_order
+ *		Does the result of this query, or of a query inside it, depend on the
+ *		order in which its rows arrive?
+ *
+ * That is so for LIMIT or OFFSET without ORDER BY, for DISTINCT ON and for
+ * window functions.  LIMIT with ORDER BY is taken as determined, although
+ * rows that compare equal can still come out in either order: that cannot be
+ * seen from the query.
+ */
+static bool
+query_depends_on_row_order(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Query))
+	{
+		Query	   *query = (Query *) node;
+
+		if ((query->limitCount != NULL || query->limitOffset != NULL) &&
+			query->sortClause == NIL)
+			return true;
+		if (query->hasDistinctOn || query->hasWindowFuncs)
+			return true;
+		return query_tree_walker(query, query_depends_on_row_order,
+								 context, 0);
+	}
+	return expression_tree_walker(node, query_depends_on_row_order, context);
+}
+
+/*
+ * rel_depends_on_row_order
+ *		Is one of the rels a subquery whose result depends on the order of
+ *		its rows?
+ */
+static bool
+rel_depends_on_row_order(PlannerInfo *root, RelOptInfo *rel)
+{
+	int			relid = -1;
+
+	while ((relid = bms_next_member(rel->relids, relid)) > 0)
+	{
+		RangeTblEntry *rte;
+
+		rte = root->simple_rte_array[relid];
+		if (rte != NULL && rte->rtekind == RTE_SUBQUERY &&
+			query_depends_on_row_order((Node *) rte->subquery, NULL))
+			return true;
+	}
+	return false;
+}
 
 /*
  * has_join_restriction
