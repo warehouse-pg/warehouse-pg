@@ -986,6 +986,28 @@ repairDependencyLoop(DumpableObject **loop,
 		return;
 	}
 
+	/*
+	 * Table and its own row type.  An expression of the table, such as a
+	 * partition key, can hold a constant of that type.  The type is created
+	 * together with the table, so the table does not have to wait for it.
+	 */
+	if (nLoop == 2 &&
+		loop[0]->objType == DO_TABLE &&
+		loop[1]->objType == DO_DUMMY_TYPE &&
+		((TypeInfo *) loop[1])->typrelid == loop[0]->catId.oid)
+	{
+		removeObjectDependency(loop[0], loop[1]->dumpId);
+		return;
+	}
+	if (nLoop == 2 &&
+		loop[1]->objType == DO_TABLE &&
+		loop[0]->objType == DO_DUMMY_TYPE &&
+		((TypeInfo *) loop[0])->typrelid == loop[1]->catId.oid)
+	{
+		removeObjectDependency(loop[1], loop[0]->dumpId);
+		return;
+	}
+
 	/* View (including matview) and its ON SELECT rule */
 	if (nLoop == 2 &&
 		loop[0]->objType == DO_TABLE &&

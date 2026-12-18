@@ -392,6 +392,8 @@ SELECT * FROM rowself_def;
  1 | 5
 (1 row)
 
+-- pg_dump can order such a table and its row type
+\! pg_dump -s -t rowself_tbl -t rowself_def regression 2>&1 | grep 'dependency loop'
 --
 -- The cache of SQL functions is keyed on the result rowtype, compared with
 -- equalRowTypes().  Altering a column to the type it already has changes only
