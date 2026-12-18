@@ -211,11 +211,25 @@ cdbpath_create_motion_path(PlannerInfo *root,
 		 * If target locus is replicated
 		 * adjust locus of subpath to CdbLocusType_Replicated
 		 * and there is no need to add a motion between them.
+		 *
+		 * That runs the subpath on every segment, which gives every
+		 * segment the same rows only if the subpath has no volatile
+		 * function.  If it has one, run it in a single process, as for a
+		 * partitioned target, and broadcast the result.
 		 */
 		if (CdbPathLocus_IsReplicated(locus))
 		{
-			subpath->locus.locustype = CdbLocusType_Replicated;
-			subpath->locus.numsegments = locus.numsegments;
+			if (contain_volatile_functions((Node *) subpath->pathtarget->exprs) ||
+				contain_volatile_functions(root->parse->havingQual))
+			{
+				subpath->locus.locustype = CdbLocusType_SingleQE;
+				subpath->locus.numsegments = 1;
+			}
+			else
+			{
+				subpath->locus.locustype = CdbLocusType_Replicated;
+				subpath->locus.numsegments = locus.numsegments;
+			}
 		}
 		/*
 		 * If target locus is partitioned
@@ -2406,6 +2420,24 @@ try_redistribute(PlannerInfo *root, CdbpathMfjRel *g, CdbpathMfjRel *o,
 }
 
 /*
+ * Does 'path' scan a subquery that has a volatile function in its target
+ * list or HAVING clause?
+ */
+static bool
+subquery_path_is_volatile(Path *path)
+{
+	Query	   *subquery;
+
+	if (!IsA(path, SubqueryScanPath) || path->parent->subroot == NULL)
+		return false;
+
+	subquery = path->parent->subroot->parse;
+
+	return contain_volatile_functions((Node *) subquery->targetList) ||
+		contain_volatile_functions(subquery->havingQual);
+}
+
+/*
  * Add a suitable Motion Path so that the input tuples from 'subpath' are
  * distributed correctly for insertion into target table.
  */
@@ -3173,8 +3205,15 @@ create_motion_path_for_insert(PlannerInfo *root, GpPolicy *policy,
 				return subpath;
 			}
 
-			/* plan's data can be available on all segment, no motion needed */
-			if(CdbPathLocus_IsOuterQuery(subpath->locus))
+			/*
+			 * plan's data can be available on all segment, no motion needed
+			 *
+			 * Unless it is a subquery with a volatile function: its target
+			 * list is not visible in the scan above it, and every segment
+			 * would compute rows of its own.
+			 */
+			if (CdbPathLocus_IsOuterQuery(subpath->locus) &&
+				!subquery_path_is_volatile(subpath))
 			{
 				/*
 				 * A query to reach here:
@@ -3210,6 +3249,18 @@ create_motion_path_for_insert(PlannerInfo *root, GpPolicy *policy,
 		if (CdbPathLocus_IsReplicated(subpath->locus) &&
 			subpath->locus.numsegments == policy->numsegments)
 			return subpath;
+
+		/*
+		 * A path with OuterQuery locus gets here if it has a volatile
+		 * function.  Run it in a single process, as
+		 * cdbpath_create_motion_path() does, so that the Broadcast Motion
+		 * sends the same rows to every segment.
+		 */
+		if (CdbPathLocus_IsOuterQuery(subpath->locus))
+		{
+			subpath->locus.locustype = CdbLocusType_SingleQE;
+			subpath->locus.numsegments = 1;
+		}
 
 		subpath = cdbpath_create_broadcast_motion_path(root, subpath, policy->numsegments);
 	}

@@ -437,6 +437,47 @@ explain (costs off) update t_replicate_volatile set a = random();
 explain (costs off) insert into t_replicate_volatile select * from t_replicate_volatile limit random();
 explain (costs off) select * from t_hashdist cross join (select * from t_replicate_volatile limit random()) x;
 
+-- A LATERAL subquery with LIMIT has OuterQuery locus. With a volatile function
+-- the rows have to be computed in one process and broadcast, or every segment
+-- computes rows of its own.
+create table rpt_vol_o (a int, b int) distributed by (a);
+create table rpt_vol_i (a int, b int) distributed by (a);
+insert into rpt_vol_o select g, g % 5 from generate_series(1, 20) g;
+insert into rpt_vol_i select g, g % 5 from generate_series(1, 20) g;
+analyze rpt_vol_o;
+analyze rpt_vol_i;
+create table rpt_vol_ins (a int, b int, r float8) distributed replicated;
+explain (costs off)
+insert into rpt_vol_ins
+select o.a, s.b, random()
+  from rpt_vol_o o join lateral (select * from rpt_vol_i i where i.b = o.b limit 1) s on true;
+insert into rpt_vol_ins
+select o.a, s.b, random()
+  from rpt_vol_o o join lateral (select * from rpt_vol_i i where i.b = o.b limit 1) s on true;
+explain (costs off)
+create table rpt_vol_ctas as
+select o.a, s.b, random() r
+  from rpt_vol_o o join lateral (select * from rpt_vol_i i where i.b = o.b limit 1) s on true
+distributed replicated;
+create table rpt_vol_ctas as
+select o.a, s.b, random() r
+  from rpt_vol_o o join lateral (select * from rpt_vol_i i where i.b = o.b limit 1) s on true
+distributed replicated;
+create materialized view rpt_vol_mv as
+select o.a, s.b, random() r
+  from rpt_vol_o o join lateral (select * from rpt_vol_i i where i.b = o.b limit 1) s on true
+distributed replicated;
+refresh materialized view rpt_vol_mv;
+-- The copies on the three segments are the same: 60 rows, 20 values of r.
+select 'insert' t, count(*), count(distinct r) from gp_dist_random('rpt_vol_ins')
+union all
+select 'ctas', count(*), count(distinct r) from gp_dist_random('rpt_vol_ctas')
+union all
+select 'matview', count(*), count(distinct r) from gp_dist_random('rpt_vol_mv')
+order by 1;
+drop materialized view rpt_vol_mv;
+drop table rpt_vol_o, rpt_vol_i, rpt_vol_ins, rpt_vol_ctas;
+
 -- ORCA
 -- verify that JOIN derives the inner child distribution if the outer is tainted replicated (in this
 -- case, the inner child is the hash distributed table, but the distribution is random because the
