@@ -547,26 +547,79 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation(
 	return CDouble(dependency_scale_factor);
 }
 
+// attribute sets of the statistics objects that match the grouping columns
+using CMatchedAttrsArray = CDynamicPtrArray<CBitSet, CleanupRelease>;
+
 //---------------------------------------------------------------------------
 //	@function:
-//		CExtendedStatsProcessor::ApplyCorrelatedStatsToNDistinctCalculation
+//		LookupNDistinct
+//
+//	@doc:
+//		Find the distinct count that the ndistinct statistics object stat_oid
+//		holds for exactly the attributes in attrs. Returns false when the
+//		object cannot be retrieved or has no item for that combination.
+//
+//---------------------------------------------------------------------------
+static bool
+LookupNDistinct(CMemoryPool *mp, OID stat_oid, const CBitSet *attrs,
+				DOUBLE *ndistinct)
+{
+	CMDAccessor *md_accessor = COptCtxt::PoctxtFromTLS()->Pmda();
+
+	CMDIdGPDB *pmdid = GPOS_NEW(mp) CMDIdGPDB(IMDId::EmdidExtStats, stat_oid);
+	const IMDExtStats *stats = md_accessor->RetrieveExtStats(pmdid);
+	pmdid->Release();
+
+	if (nullptr == stats)
+	{
+		return false;
+	}
+
+	/* Find the specific item that exactly matches the combination */
+	CMDNDistinctArray *items = stats->GetNDistinctList();
+	for (ULONG i = 0; i < items->Size(); i++)
+	{
+		CMDNDistinct *item = (*items)[i];
+		if (item->GetAttrs()->Equals(attrs))
+		{
+			*ndistinct = item->GetNDistinct().Get();
+			return true;
+		}
+	}
+
+	/* there should be an item for every attribute combination */
+	return false;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CExtendedStatsProcessor::GetNDistinctCandidates
 //
 //	@doc:
 //		This function is essentially an ORCA version of the selfuncs.c
-//		function estimate_multivariate_ndistinct(). It determines the most
-//		suitable extended statistic to apply and calculate ndistinct.
+//		function estimate_multivariate_ndistinct(). It looks for the
+//		multivariate ndistinct statistics objects of the grouping columns'
+//		relation that cover the most of them. Where that function keeps the
+//		first of several objects that cover equally many columns, this one
+//		returns all of them, in the relation's order, so that the caller can
+//		compare the estimates they lead to. For each object it appends the
+//		distinct count for the covered columns to 'ndistincts' and the
+//		grouping columns it does not cover to 'leftovers'. Returns false when
+//		no statistics object applies.
+//
 //---------------------------------------------------------------------------
 bool
-CExtendedStatsProcessor::ApplyCorrelatedStatsToNDistinctCalculation(
+CExtendedStatsProcessor::GetNDistinctCandidates(
 	CMemoryPool *mp, const IMDExtStatsInfo *md_statsinfo,
 	const UlongToIntMap *colid_to_attno_mapping,
-	ULongPtrArray *&src_grouping_cols, DOUBLE *ndistinct)
+	const ULongPtrArray *src_grouping_cols, CDoubleArray *ndistincts,
+	ULongPtr2dArray *leftovers)
 {
+	GPOS_ASSERT(nullptr != ndistincts && 0 == ndistincts->Size());
+	GPOS_ASSERT(nullptr != leftovers && 0 == leftovers->Size());
+
 	int nmatches;
-	OID statOid = InvalidOid;
-	const IMDExtStats *stats;
 	CBitSet *attnums = nullptr;
-	CBitSet *matched = nullptr;
 
 	/* bail out immediately if the table has no extended statistics */
 	if (!md_statsinfo || !colid_to_attno_mapping)
@@ -599,8 +652,13 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToNDistinctCalculation(
 		attnums->ExchangeSet(*attnum);
 	}
 
-	/* look for the ndistinct statistics matching the most vars */
+	/*
+	 * Look for the ndistinct statistics matching the most vars, keeping all
+	 * the objects that match that many.
+	 */
 	nmatches = 1; /* we require at least two matches */
+	ULongPtrArray *best_oids = GPOS_NEW(mp) ULongPtrArray(mp);
+	CMatchedAttrsArray *best_matched = GPOS_NEW(mp) CMatchedAttrsArray(mp);
 
 	CMDExtStatsInfoArray *md_statsinfo_array =
 		md_statsinfo->GetExtStatInfoArray();
@@ -621,95 +679,58 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToNDistinctCalculation(
 		shared->Intersection(info->GetStatKeys());
 		nshared = shared->Size();
 
+		/* fewer columns than the best objects so far, or fewer than two */
+		if (nshared < nmatches || nshared < 2)
+		{
+			shared->Release();
+			continue;
+		}
+
 		/*
 		 * Does this statistics object match more columns than the currently
-		 * best object?  If so, use this one instead.
-		 *
-		 * XXX This should break ties using name of the object, or something
-		 * like that, to make the outcome stable.
+		 * best objects?  If so, it replaces them.
 		 */
 		if (nshared > nmatches)
 		{
-			CRefCount::SafeRelease(matched);
-
-			statOid = info->GetStatOid();
+			best_oids->Clear();
+			best_matched->Clear();
 			nmatches = nshared;
-			matched = shared;
 		}
-		else
-		{
-			shared->Release();
-		}
+		best_oids->Append(GPOS_NEW(mp) ULONG(info->GetStatOid()));
+		best_matched->Append(shared);
 	}
 
-	/* No match? */
-	if (statOid == InvalidOid)
+	for (ULONG ul = 0; ul < best_oids->Size(); ul++)
 	{
-		CRefCount::SafeRelease(matched);
-		attnums->Release();
-		return false;
-	}
+		ULONG stat_oid = *(*best_oids)[ul];
+		CBitSet *matched = (*best_matched)[ul];
+		DOUBLE ndistinct;
 
-	const COptCtxt *poctxt = COptCtxt::PoctxtFromTLS();
-	CMDAccessor *md_accessor = poctxt->Pmda();
-
-	CMDIdGPDB *pmdid = GPOS_NEW(mp) CMDIdGPDB(IMDId::EmdidExtStats, statOid);
-	stats = md_accessor->RetrieveExtStats(pmdid);
-	pmdid->Release();
-
-	/*
-	 * If we have a match, search it for the specific item that matches (there
-	 * must be one), and construct the output values.
-	 */
-	if (stats)
-	{
-		CMDNDistinct *item = nullptr;
-
-		/* Find the specific item that exactly matches the combination */
-		for (ULONG i = 0; i < stats->GetNDistinctList()->Size(); i++)
+		if (!LookupNDistinct(mp, stat_oid, matched, &ndistinct))
 		{
-			CMDNDistinct *tmpitem = (*stats->GetNDistinctList())[i];
-
-			if (tmpitem->GetAttrs()->Equals(matched))
-			{
-				item = tmpitem;
-				break;
-			}
-		}
-
-		if (nullptr == item)
-		{
-			/* there should be an item for every attribute combination */
-			matched->Release();
-			attnums->Release();
-			return false;
+			continue;
 		}
 
 		/* Form the output varinfo list, keeping only unmatched ones */
-		ULongPtrArray *new_src_grouping_cols = GPOS_NEW(mp) ULongPtrArray(mp);
-		for (ULONG ul = 0; ul < src_grouping_cols->Size(); ul++)
+		ULongPtrArray *leftover = GPOS_NEW(mp) ULongPtrArray(mp);
+		for (ULONG col = 0; col < src_grouping_cols->Size(); col++)
 		{
-			ULONG colid = *(*src_grouping_cols)[ul];
+			ULONG colid = *(*src_grouping_cols)[col];
 
 			INT *attnum = colid_to_attno_mapping->Find(&colid);
 			/* a system column never entered 'attnums', so it stays unmatched */
 			if (!FUsableAttno(attnum) || !matched->Get(*attnum))
 			{
-				new_src_grouping_cols->Append(GPOS_NEW(mp) ULONG(colid));
+				leftover->Append(GPOS_NEW(mp) ULONG(colid));
 			}
 		}
-		src_grouping_cols->Release();
-		src_grouping_cols = new_src_grouping_cols;
-
-		matched->Release();
-		attnums->Release();
-
-		*ndistinct = item->GetNDistinct().Get();
-		return true;
+		ndistincts->Append(GPOS_NEW(mp) CDouble(ndistinct));
+		leftovers->Append(leftover);
 	}
 
-	matched->Release();
-
+	best_oids->Release();
+	best_matched->Release();
 	attnums->Release();
-	return false;
+
+	return 0 < ndistincts->Size();
 }

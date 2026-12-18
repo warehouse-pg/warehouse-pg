@@ -112,6 +112,53 @@ private:
 		CDoubleArray *output_ndvs  // output array of NDV
 	);
 
+	// an estimate of the number of groups of a set of grouping columns
+	struct SGroupsEstimate
+	{
+		// number of groups
+		CDouble m_groups;
+
+		// number of columns the estimate damped, as no statistics object
+		// covers them
+		ULONG m_damped_cols;
+
+		SGroupsEstimate(CDouble groups, ULONG damped_cols)
+			: m_groups(groups), m_damped_cols(damped_cols)
+		{
+		}
+	};
+
+	// hash and equality of a set of column ids
+	static ULONG
+	HashColIdSet(const CBitSet *colids)
+	{
+		return colids->HashValue();
+	}
+
+	static BOOL
+	EqualColIdSets(const CBitSet *first, const CBitSet *second)
+	{
+		return first->Equals(second);
+	}
+
+	// the estimates already made for sets of grouping columns
+	using ColIdSetToGroupsEstimateMap =
+		CHashMap<CBitSet, SGroupsEstimate, HashColIdSet, EqualColIdSets,
+				 CleanupRelease<CBitSet>, CleanupDelete<SGroupsEstimate>>;
+
+	// number of groups of grouping columns from one source, using the
+	// multivariate ndistinct statistics that cover them
+	static CDouble GroupsUsingNDistinctStats(
+		CMemoryPool *mp, const CStatisticsConfig *stats_config,
+		const CStatistics *input_stats, const ULongPtrArray *grouping_cols);
+
+	// the estimate for one set of grouping columns; 'estimates' holds the
+	// sets estimated so far
+	static SGroupsEstimate GroupsUsingNDistinctStats(
+		CMemoryPool *mp, const CStatisticsConfig *stats_config,
+		const CStatistics *input_stats, const ULongPtrArray *grouping_cols,
+		ColIdSetToGroupsEstimateMap *estimates);
+
 	// compute max number of groups when grouping on columns from the given source
 	static CDouble MaxNumGroupsForGivenSrcGprCols(
 		CMemoryPool *mp, const CStatisticsConfig *stats_config,
@@ -230,9 +277,11 @@ public:
 		IStatisticsArray *stats_contexts);
 
 	// compute the cumulative number of distinct values (NDV) of the group by operator
-	// from the array of NDV of the individual grouping columns
+	// from the array of NDV of the individual grouping columns; if damped_cols
+	// is given, it receives the number of NDVs the damping lowered
 	static CDouble GetCumulativeNDVs(const CStatisticsConfig *stats_config,
-									 CDoubleArray *ndv_array);
+									 CDoubleArray *ndv_array,
+									 ULONG *damped_cols = nullptr);
 
 	// return the mapping between the table column used for grouping to the logical operator id where it was defined.
 	// If the grouping column is not a table column then the logical op id is initialized to gpos::ulong_max
