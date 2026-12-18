@@ -69,6 +69,9 @@ private:
 	// is column statistics missing in the database
 	BOOL m_is_col_stats_missing;
 
+	// correlation between the column's values and the physical row order
+	CDouble m_correlation;
+
 	// DXL string for object
 	CWStringDynamic *m_dxl_str = nullptr;
 
@@ -80,7 +83,8 @@ public:
 				 CMDName *mdname, CDouble width, CDouble null_freq,
 				 CDouble distinct_remaining, CDouble freq_remaining,
 				 CDXLBucketArray *dxl_stats_bucket_array,
-				 BOOL is_col_stats_missing);
+				 BOOL is_col_stats_missing,
+				 CDouble correlation = CDouble(0.0));
 
 	// dtor
 	~CDXLColStats() override;
@@ -123,6 +127,13 @@ public:
 	GetFreqRemain() const override
 	{
 		return m_freq_remaining;
+	}
+
+	// correlation with the physical row order; 0 when unknown
+	CDouble
+	Correlation() const override
+	{
+		return m_correlation;
 	}
 
 	// is the column statistics missing in the database

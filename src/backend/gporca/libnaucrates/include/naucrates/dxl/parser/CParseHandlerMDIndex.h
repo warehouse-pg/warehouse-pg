@@ -45,6 +45,9 @@ private:
 	// is the index clustered
 	BOOL m_clustered;
 
+	// table pages per BRIN block range
+	ULONG m_pages_per_range;
+
 	// Does Index AM support ordering
 	BOOL m_amcanorder;
 
