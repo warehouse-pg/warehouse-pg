@@ -1477,6 +1477,9 @@ typedef struct SnapBuildOnDisk
 #define SNAPBUILD_MAGIC 0x51A1E001
 #define SNAPBUILD_VERSION 2
 
+/* WHPG: largest snapshot file we are willing to put in WAL */
+#define SNAPBUILD_MAX_LOGGED_SIZE (16 * 1024 * 1024)
+
 /*
  * Store/Load a snapshot from disk, depending on the snapshot builder's state.
  *
@@ -1702,6 +1705,113 @@ out:
 	/* be tidy */
 	if (ondisk)
 		pfree(ondisk);
+}
+
+/*
+ * WHPG: read the serialized snapshot for 'lsn' verbatim, to log it for a
+ * mirror.  False if there is none or it is too large; never throws.
+ */
+bool
+SnapBuildReadSerialized(XLogRecPtr lsn, char **buf, Size *len)
+{
+	char		path[MAXPGPATH];
+	struct stat st;
+	int			fd;
+	char	   *data;
+
+	sprintf(path, "pg_logical/snapshots/%X-%X.snap",
+			(uint32) (lsn >> 32), (uint32) lsn);
+
+	fd = OpenTransientFile(path, O_RDONLY | PG_BINARY);
+	if (fd < 0)
+	{
+		if (errno != ENOENT)
+			ereport(LOG,
+					(errcode_for_file_access(),
+					 errmsg("could not open file \"%s\": %m", path)));
+		return false;
+	}
+
+	if (fstat(fd, &st) < 0 || st.st_size < SnapBuildOnDiskConstantSize ||
+		st.st_size > SNAPBUILD_MAX_LOGGED_SIZE)
+	{
+		CloseTransientFile(fd);
+		ereport(LOG,
+				(errmsg("not logging snapbuild snapshot \"%s\": unexpected size", path)));
+		return false;
+	}
+
+	data = palloc(st.st_size);
+	pgstat_report_wait_start(WAIT_EVENT_SNAPBUILD_READ);
+	if (read(fd, data, st.st_size) != st.st_size)
+	{
+		pgstat_report_wait_end();
+		CloseTransientFile(fd);
+		pfree(data);
+		ereport(LOG,
+				(errmsg("could not read file \"%s\"", path)));
+		return false;
+	}
+	pgstat_report_wait_end();
+	CloseTransientFile(fd);
+
+	*buf = data;
+	*len = st.st_size;
+	return true;
+}
+
+/*
+ * WHPG: install a snapshot logged by the primary, unless one is there.
+ */
+void
+SnapBuildWriteSerialized(XLogRecPtr lsn, const char *buf, Size len)
+{
+	char		path[MAXPGPATH];
+	char		tmppath[MAXPGPATH];
+	struct stat st;
+	const SnapBuildOnDisk *ondisk = (const SnapBuildOnDisk *) buf;
+	int			fd;
+
+	if (len < SnapBuildOnDiskConstantSize ||
+		ondisk->magic != SNAPBUILD_MAGIC ||
+		ondisk->version != SNAPBUILD_VERSION)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("invalid snapbuild snapshot in WAL record")));
+
+	sprintf(path, "pg_logical/snapshots/%X-%X.snap",
+			(uint32) (lsn >> 32), (uint32) lsn);
+	if (stat(path, &st) == 0)
+		return;
+
+	sprintf(tmppath, "pg_logical/snapshots/%X-%X.snap.%u.tmp",
+			(uint32) (lsn >> 32), (uint32) lsn, MyProcPid);
+
+	fd = OpenTransientFile(tmppath, O_CREAT | O_TRUNC | O_WRONLY | PG_BINARY);
+	if (fd < 0)
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg("could not open file \"%s\": %m", tmppath)));
+
+	errno = 0;
+	pgstat_report_wait_start(WAIT_EVENT_SNAPBUILD_WRITE);
+	if (write(fd, buf, len) != len)
+	{
+		int			save_errno = errno;
+
+		pgstat_report_wait_end();
+		CloseTransientFile(fd);
+		unlink(tmppath);
+		errno = save_errno ? save_errno : ENOSPC;
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg("could not write to file \"%s\": %m", tmppath)));
+	}
+	pgstat_report_wait_end();
+	CloseTransientFile(fd);
+
+	/* fsyncs the file and the directory */
+	(void) durable_rename(tmppath, path, ERROR);
 }
 
 /*
