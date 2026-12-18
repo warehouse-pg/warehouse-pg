@@ -42,6 +42,26 @@ class TestUnitPgReplicationSlot(GpTestCase):
                          self.mock_logger.debug.call_args_list)
         self.assertTrue('Failed to query pg_replication_slots for' in str(ex.exception))
 
+    @patch('gppylib.db.dbconn.connect', side_effect=Exception('no route'))
+    def test_wal_is_lost_conn_exception(self, mock1):
+        with self.assertRaises(Exception) as ex:
+            self.pg_replication_slot.wal_is_lost()
+
+        self.assertEqual('Failed to query pg_replication_slots for host:bar, port:1234: no route', str(ex.exception))
+
+    @patch('gppylib.db.dbconn.connect', autospec=True)
+    @patch('gppylib.db.dbconn.querySingleton', return_value=1)
+    def test_wal_is_lost_true(self, mock_query, mock_connect):
+        self.assertTrue(self.pg_replication_slot.wal_is_lost())
+        self.assertEqual("SELECT count(*) FROM pg_catalog.pg_replication_slots "
+                         "WHERE slot_name = 'internal_wal_replication_slot' AND wal_status = 'lost'",
+                         mock_query.call_args[0][1])
+
+    @patch('gppylib.db.dbconn.connect', autospec=True)
+    @patch('gppylib.db.dbconn.querySingleton', return_value=0)
+    def test_wal_is_lost_false(self, mock1, mock2):
+        self.assertFalse(self.pg_replication_slot.wal_is_lost())
+
     @patch('gppylib.db.dbconn.connect', autospec=True)
     @patch('gppylib.db.dbconn.querySingleton', return_value=1)
     def test_slot_exist_query_true(self, mock1, mock2):
