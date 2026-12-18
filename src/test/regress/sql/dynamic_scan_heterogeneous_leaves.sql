@@ -140,6 +140,71 @@ reset optimizer_enable_dynamictablescan;
 reset optimizer_enable_dynamicindexscan;
 reset optimizer_enable_dynamicbitmapscan;
 
+-- A dynamic scan on the inner side of a nested loop is rescanned for every
+-- outer row and goes through its partitions again each time. The scan it
+-- builds for a partition is freed when it leaves the partition, so the
+-- executor memory of a segment must not grow with the number of rescans:
+-- ten times the outer rows may cost a few megabytes, not tens of them.
+create table t_rescan_outer (a int, b int) distributed by (a);
+insert into t_rescan_outer select i, i from generate_series(1, 2000) i;
+create table t_rescan (id int, k int, pk int)
+  distributed by (id) partition by range (pk);
+create table t_rescan_p0 partition of t_rescan for values from (0) to (1);
+create table t_rescan_p1 partition of t_rescan for values from (1) to (2);
+create table t_rescan_p2 partition of t_rescan for values from (2) to (3);
+create table t_rescan_p3 partition of t_rescan for values from (3) to (4);
+insert into t_rescan select i, i % 500, i % 4 from generate_series(1, 4000) i;
+create index t_rescan_k on t_rescan using bitmap (k);
+analyze t_rescan_outer;
+analyze t_rescan;
+
+-- The largest executor memory any slice reports for a segment, in kB.
+create function max_segment_executor_kb(query text) returns bigint
+language plpgsql as $$
+declare
+  line text;
+  m text[];
+  kb bigint;
+begin
+  for line in execute 'explain (analyze, costs off, timing off) ' || query
+  loop
+    m := regexp_match(line, 'Executor memory: \d+K bytes avg x \d+ workers, (\d+)K bytes max');
+    if m is not null then
+      kb := greatest(coalesce(kb, 0), m[1]::bigint);
+    end if;
+  end loop;
+  if kb is null then
+    raise exception 'no "Executor memory" of a segment in the EXPLAIN ANALYZE output';
+  end if;
+  return kb;
+end
+$$;
+
+\set rescan_join 'select count(*) from t_rescan_outer o join t_rescan t on t.k = o.b where o.b <= %s'
+set optimizer_enable_hashjoin = off;
+set optimizer_enable_mergejoin = off;
+
+-- Dynamic Bitmap Heap Scan
+set optimizer_enable_dynamictablescan = off;
+explain (costs off)
+select count(*) from t_rescan_outer o join t_rescan t on t.k = o.b where o.b <= 200;
+select count(*) from t_rescan_outer o join t_rescan t on t.k = o.b where o.b <= 200;
+select max_segment_executor_kb(format(:'rescan_join', 2000))
+     - max_segment_executor_kb(format(:'rescan_join', 200)) < 10000 as bounded;
+reset optimizer_enable_dynamictablescan;
+
+-- Dynamic Seq Scan
+drop index t_rescan_k;
+set optimizer_enable_materialize = off;
+explain (costs off)
+select count(*) from t_rescan_outer o join t_rescan t on t.k = o.b where o.b <= 200;
+select count(*) from t_rescan_outer o join t_rescan t on t.k = o.b where o.b <= 200;
+select max_segment_executor_kb(format(:'rescan_join', 2000))
+     - max_segment_executor_kb(format(:'rescan_join', 200)) < 10000 as bounded;
+reset optimizer_enable_materialize;
+reset optimizer_enable_hashjoin;
+reset optimizer_enable_mergejoin;
+
 reset optimizer_trace_fallback;
 reset search_path;
 reset optimizer;
