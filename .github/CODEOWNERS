@@ -1,0 +1,24 @@
+# Everything not listed below
+*                               @warehouse-pg/warehouse-pg
+
+# Lint configuration and workflows need admin review
+/.github/                       @warehouse-pg/warehouse-pg-admins
+/.githooks/                     @warehouse-pg/warehouse-pg-admins
+/hooks/                         @warehouse-pg/warehouse-pg-admins
+/LICENSE                        @warehouse-pg/warehouse-pg-admins
+/HISTORY                        @warehouse-pg/warehouse-pg-admins
+/COPYRIGHT                      @warehouse-pg/warehouse-pg-admins
+/CONTRIBUTING.md                @warehouse-pg/warehouse-pg-admins
+/CODE-OF-CONDUCT.md             @warehouse-pg/warehouse-pg-admins
+/SECURITY.md                    @warehouse-pg/warehouse-pg-admins
+/PROVENANCE.md                  @warehouse-pg/warehouse-pg-admins
+/NOTICE                         @warehouse-pg/warehouse-pg-admins
+/.well-known/security.txt       @warehouse-pg/warehouse-pg-admins
+/.gitmodules                    @warehouse-pg/warehouse-pg-admins
+/dockerfiles/                   @warehouse-pg/warehouse-pg-admins
+/python-dependencies.txt        @warehouse-pg/warehouse-pg-admins
+/.abi-check/                    @warehouse-pg/warehouse-pg-admins
+/getversion                     @warehouse-pg/warehouse-pg-admins
+/putversion                     @warehouse-pg/warehouse-pg-admins
+/configure.in                   @warehouse-pg/warehouse-pg-admins
+/configure                      @warehouse-pg/warehouse-pg-admins
