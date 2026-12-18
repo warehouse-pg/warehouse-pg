@@ -986,6 +986,30 @@ repairDependencyLoop(DumpableObject **loop,
 		return;
 	}
 
+	/*
+	 * Table and its own row type, or the array type of that row type.  An
+	 * expression of the table, such as a partition key, can hold a constant
+	 * of either type.  Both types are created together with the table, so
+	 * the table does not have to wait for them.  With the array type the
+	 * loop has three members, as the array type depends on the row type.
+	 */
+	for (i = 0; i < nLoop; i++)
+	{
+		DumpableObject *next = loop[(i + 1) % nLoop];
+		TypeInfo   *ty;
+
+		if (loop[i]->objType != DO_TABLE || next->objType != DO_DUMMY_TYPE)
+			continue;
+		ty = (TypeInfo *) next;
+		if (ty->isArray)
+			ty = findTypeByOid(ty->typelem);
+		if (ty && ty->typrelid == loop[i]->catId.oid)
+		{
+			removeObjectDependency(loop[i], next->dumpId);
+			return;
+		}
+	}
+
 	/* View (including matview) and its ON SELECT rule */
 	if (nLoop == 2 &&
 		loop[0]->objType == DO_TABLE &&
