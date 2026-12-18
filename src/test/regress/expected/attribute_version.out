@@ -392,6 +392,24 @@ SELECT * FROM rowself_def;
  1 | 5
 (1 row)
 
+-- the same through the array type of the row type
+CREATE TABLE rowself_arr (a int, b int, k int)
+  PARTITION BY LIST ((CASE WHEN k > 0 THEN '{"(1,2,0)"}'::rowself_arr[]
+                                       ELSE '{"(3,4,0)"}'::rowself_arr[] END));
+CREATE TABLE rowself_arr_1 PARTITION OF rowself_arr FOR VALUES IN ('{"(1,2,0)"}');
+INSERT INTO rowself_arr VALUES (7, 8, 1);
+SELECT tableoid::regclass, * FROM rowself_arr;
+   tableoid    | a | b | k 
+---------------+---+---+---
+ rowself_arr_1 | 7 | 8 | 1
+(1 row)
+
+-- pg_dump can order such a table and its row type: it prints the tables
+-- and no dependency loop warning
+\! pg_dump -s -t rowself_tbl -t rowself_def -t rowself_arr regression 2>&1 | grep -E 'dependency loop|^CREATE TABLE'
+CREATE TABLE public.rowself_arr (
+CREATE TABLE public.rowself_def (
+CREATE TABLE public.rowself_tbl (
 --
 -- The cache of SQL functions is keyed on the result rowtype, compared with
 -- equalRowTypes().  Altering a column to the type it already has changes only
@@ -443,7 +461,7 @@ DROP TYPE IF EXISTS rowdirect_ver_comp;
 DROP TYPE IF EXISTS rowignore_comp;
 DROP FUNCTION IF EXISTS rowfunc();
 DROP TABLE IF EXISTS rowfunc_tbl;
-DROP TABLE IF EXISTS rowself_tbl, rowself_def;
+DROP TABLE IF EXISTS rowself_tbl, rowself_def, rowself_arr;
 DROP FUNCTION IF EXISTS make_type_unversioned(p_rt regtype);
 DROP FUNCTION IF EXISTS type_versions(p_rt regtype);
 DROP ROLE regress_av_nosuper;
