@@ -507,8 +507,8 @@ plan_tree_mutator(Node *node,
 				FunctionScan *newfnscan;
 
 				FLATCOPY(newfnscan, fnscan, FunctionScan);
+				MUTATE(newfnscan->functions, fnscan->functions, List *);
 				SCANMUTATE(newfnscan, fnscan);
-				/* A FunctionScan is really just a Scan, so we're done. */
 				return (Node *) newfnscan;
 			}
 			break;
@@ -929,6 +929,7 @@ plan_tree_mutator(Node *node,
 				 * TODO is this right? //newrte->coldeflist = (List *)
 				 * copyObject(rte->coldeflist);
 				 */
+				return (Node *) newrtfunc;
 			}
 			break;
 

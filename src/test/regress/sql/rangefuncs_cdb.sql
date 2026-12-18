@@ -510,3 +510,24 @@ CREATE TEMPORARY TABLE srfdest (t text) DISTRIBUTED RANDOMLY;
 INSERT INTO srfdest select * FROM notice_srf();
 
 reset optimizer_segments;
+
+-- A LATERAL function whose argument is a scalar subquery that refers to the
+-- outer rel and reads a distributed table. The SubPlan in the function's
+-- arguments needs a Motion.
+CREATE TABLE lat_fn_o (id int, x int) DISTRIBUTED BY (id);
+CREATE TABLE lat_fn_k (id int, v int) DISTRIBUTED BY (id);
+INSERT INTO lat_fn_o SELECT g, g % 50 + 1 FROM generate_series(1, 100) g;
+INSERT INTO lat_fn_k SELECT g, g FROM generate_series(1, 100) g;
+ANALYZE lat_fn_o;
+ANALYZE lat_fn_k;
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(c)
+  FROM lat_fn_o o,
+       LATERAL generate_series(1, (SELECT max(id) FROM lat_fn_k WHERE id <= o.x)) c;
+SELECT count(*), sum(c)
+  FROM lat_fn_o o,
+       LATERAL generate_series(1, (SELECT max(id) FROM lat_fn_k WHERE id <= o.x)) c;
+SELECT count(*)
+  FROM lat_fn_o o,
+       LATERAL generate_series(1, (SELECT count(*) FROM lat_fn_k WHERE id <= o.x)::int) c;
+DROP TABLE lat_fn_o, lat_fn_k;
