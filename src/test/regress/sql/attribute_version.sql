@@ -298,6 +298,8 @@ SELECT tableoid::regclass, * FROM rowself_tbl ORDER BY a;
 CREATE TABLE rowself_def (a int, b int DEFAULT ('(5,6)'::rowself_def).a);
 INSERT INTO rowself_def (a) VALUES (1);
 SELECT * FROM rowself_def;
+-- pg_dump can order such a table and its row type
+\! pg_dump -s -t rowself_tbl -t rowself_def regression 2>&1 | grep 'dependency loop'
 
 
 --
