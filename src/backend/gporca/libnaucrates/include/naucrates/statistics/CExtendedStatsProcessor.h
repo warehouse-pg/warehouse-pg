@@ -28,10 +28,15 @@ public:
 		UlongToIntMap *colid_to_attno_mapping, CMemoryPool *mp,
 		UlongToHistogramMap *result_histograms);
 
-	static bool ApplyCorrelatedStatsToNDistinctCalculation(
+	// Find the ndistinct statistics objects that cover the most of the
+	// grouping columns of one source (at least two). For each, append its
+	// distinct count of the covered columns to 'ndistincts' and the grouping
+	// columns it leaves over to 'leftovers'; returns false if none applies
+	static bool GetNDistinctCandidates(
 		CMemoryPool *mp, const IMDExtStatsInfo *md_statsinfo,
 		const UlongToIntMap *colid_to_attno_mapping,
-		ULongPtrArray *&src_grouping_cols, DOUBLE *ndistinct);
+		const ULongPtrArray *src_grouping_cols, CDoubleArray *ndistincts,
+		ULongPtr2dArray *leftovers);
 };
 }  // namespace gpnaucrates
 

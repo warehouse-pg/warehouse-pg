@@ -1536,62 +1536,170 @@ CStatisticsUtils::MaxNumGroupsForGivenSrcGprCols(
 	CColRef *first_colref = col_factory->LookupColRef(*(*src_grouping_cols)[0]);
 	CDouble upper_bound_ndvs = input_stats->GetColUpperBoundNDVs(first_colref);
 
-	DOUBLE mvndistinct;
-	ULongPtrArray *updated_src_grouping_cols = GPOS_NEW(mp) ULongPtrArray(mp);
-	for (ULONG ul = 0; ul < src_grouping_cols->Size(); ul++)
-	{
-		updated_src_grouping_cols->Append(GPOS_NEW(mp)
-											  ULONG(*(*src_grouping_cols)[ul]));
-	}
-
-	CDoubleArray *ndvs = GPOS_NEW(mp) CDoubleArray(mp);
-
-	// Use all applicable multivariate n-distinct correlated stats. A joint
-	// distinct count from a statistics object is the measured number of
-	// groups of the columns it covers, correlation included. The joint
-	// counts and the per-column counts of the uncovered columns combine
-	// without damping between them, as the planner's estimate_num_groups()
-	// does: the object says nothing about how the uncovered columns
-	// correlate with the covered ones, and the estimate assumes
-	// independence there. Damping applies only among the uncovered
-	// columns, where it stands in for the correlation among columns no
-	// object describes.
-	CDouble joint_groups(1.0);
-	while (true)
-	{
-		if (CExtendedStatsProcessor::ApplyCorrelatedStatsToNDistinctCalculation(
-				mp, input_stats->GetExtStatsInfo(),
-				input_stats->GetColidToAttnoMapping(),
-				updated_src_grouping_cols, &mvndistinct))
-		{
-			joint_groups = joint_groups * CDouble(mvndistinct);
-		}
-		else
-		{
-			// No more relevant multivariate n-distinct stats
-			break;
-		}
-	}
-
-	// add any remaining columns not covered by multivariate n-distinct
-	// correlated stats; only these per-column counts are damped against
-	// each other
-	AddNdvForAllGrpCols(mp, input_stats, updated_src_grouping_cols, ndvs);
-	updated_src_grouping_cols->Release();
-
-	// The groups of this source are the product of the joint counts and the
-	// damped product of the uncovered per-column counts (GetCumulativeNDVs
-	// damps every entry after the first). When the GROUP BY spans several
-	// sources, the caller damps the per-source results against each other
-	// the same way. Bound the result by the input rows and by the
-	// cardinality upper bound of this source in the input statistics.
-	CDouble groups = std::min(
-		std::max(CStatistics::MinRows.Get(),
-				 (joint_groups * GetCumulativeNDVs(stats_config, ndvs)).Get()),
-		std::min(input_rows.Get(), upper_bound_ndvs.Get()));
-	ndvs->Release();
+	// When the GROUP BY spans several sources, the caller damps the
+	// per-source results against each other. Bound the result by the input
+	// rows and by the cardinality upper bound of this source in the input
+	// statistics.
+	CDouble groups =
+		std::min(std::max(CStatistics::MinRows.Get(),
+						  GroupsUsingNDistinctStats(
+							  mp, stats_config, input_stats, src_grouping_cols)
+							  .Get()),
+				 std::min(input_rows.Get(), upper_bound_ndvs.Get()));
 
 	return groups;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CStatisticsUtils::GroupsUsingNDistinctStats
+//
+//	@doc:
+//		Number of groups of grouping columns from one source. A joint
+//		distinct count from a multivariate ndistinct statistics object is
+//		the measured number of groups of the columns it covers, correlation
+//		included. The joint counts and the per-column counts of the
+//		uncovered columns combine without damping between them, as the
+//		planner's estimate_num_groups() does: the object says nothing about
+//		how the uncovered columns correlate with the covered ones, and the
+//		estimate assumes independence there. Damping applies only among the
+//		uncovered columns, where it stands in for the correlation among
+//		columns no object describes (GetCumulativeNDVs damps every entry
+//		after the first).
+//
+//		The object that covers the most grouping columns is used first,
+//		then the one that covers the most of the remaining columns, and so
+//		on. When several objects cover equally many, each is tried, and the
+//		estimates are compared in two steps.
+//
+//		First, the estimate that damps the fewest columns is preferred.
+//		An estimate that damps no column is a product of measured counts
+//		of sets of columns that together make up the grouping columns, and
+//		the number of groups cannot exceed such a product. Damping lowers
+//		the product, so an estimate that leaves several columns to no
+//		object can fall below the actual number of groups while another
+//		sequence of objects covers those columns and measures them.
+//
+//		Second, among estimates that damp equally many columns, the
+//		smallest is taken: of several products that the number of groups
+//		cannot exceed, the smallest is the closest. On equal estimates the
+//		first object in the relation's order stays.
+//
+//		Without a tie the estimate is the one of a single sequence of
+//		objects.
+//
+//---------------------------------------------------------------------------
+CDouble
+CStatisticsUtils::GroupsUsingNDistinctStats(
+	CMemoryPool *mp, const CStatisticsConfig *stats_config,
+	const CStatistics *input_stats, const ULongPtrArray *grouping_cols)
+{
+	ColIdSetToGroupsEstimateMap *estimates =
+		GPOS_NEW(mp) ColIdSetToGroupsEstimateMap(mp);
+
+	CDouble groups = GroupsUsingNDistinctStats(mp, stats_config, input_stats,
+											   grouping_cols, estimates)
+						 .m_groups;
+
+	estimates->Release();
+
+	return groups;
+}
+
+// Once the estimates of this many sets of grouping columns have been worked
+// out for one GROUP BY, only the first of several tied objects is followed.
+#define GPNAUCRATES_MAX_NDISTINCT_COLUMN_SETS 256
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CStatisticsUtils::GroupsUsingNDistinctStats
+//
+//	@doc:
+//		The estimate for one set of grouping columns. Trying each of several
+//		tied objects leads to the same set of remaining columns along many
+//		sequences of objects: with objects on (a, b), (c, d) and (e, f),
+//		the columns e and f remain after (a, b), (c, d) and after (c, d),
+//		(a, b). 'estimates' keeps the estimate of every set, so that each
+//		is worked out once, and m tied objects on separate columns take 2^m
+//		sets where they would take m! sequences.
+//
+//		The number of sets can still grow with the number of statistics
+//		objects and grouping columns. Once the limit above is reached, no
+//		further tied object is tried, neither for the sets that follow nor
+//		for the ones whose objects are being tried at that moment; for
+//		each of them the first object, or the best one tried so far, stays.
+//		The estimate then depends on the order of the objects again, as it
+//		does when only the first object is used.
+//
+//---------------------------------------------------------------------------
+CStatisticsUtils::SGroupsEstimate
+CStatisticsUtils::GroupsUsingNDistinctStats(
+	CMemoryPool *mp, const CStatisticsConfig *stats_config,
+	const CStatistics *input_stats, const ULongPtrArray *grouping_cols,
+	ColIdSetToGroupsEstimateMap *estimates)
+{
+	CBitSet *colids = GPOS_NEW(mp) CBitSet(mp);
+	for (ULONG ul = 0; ul < grouping_cols->Size(); ul++)
+	{
+		colids->ExchangeSet(*(*grouping_cols)[ul]);
+	}
+
+	const SGroupsEstimate *known = estimates->Find(colids);
+	if (nullptr != known)
+	{
+		colids->Release();
+		return *known;
+	}
+
+	CDoubleArray *ndistincts = GPOS_NEW(mp) CDoubleArray(mp);
+	ULongPtr2dArray *leftovers = GPOS_NEW(mp) ULongPtr2dArray(mp);
+	SGroupsEstimate best(CDouble(0.0), 0);
+
+	if (CExtendedStatsProcessor::GetNDistinctCandidates(
+			mp, input_stats->GetExtStatsInfo(),
+			input_stats->GetColidToAttnoMapping(), grouping_cols, ndistincts,
+			leftovers))
+	{
+		for (ULONG ul = 0; ul < ndistincts->Size(); ul++)
+		{
+			if (0 < ul &&
+				GPNAUCRATES_MAX_NDISTINCT_COLUMN_SETS <= estimates->Size())
+			{
+				break;
+			}
+
+			SGroupsEstimate rest = GroupsUsingNDistinctStats(
+				mp, stats_config, input_stats, (*leftovers)[ul], estimates);
+			CDouble groups = *(*ndistincts)[ul] * rest.m_groups;
+
+			if (0 == ul || rest.m_damped_cols < best.m_damped_cols ||
+				(rest.m_damped_cols == best.m_damped_cols &&
+				 groups < best.m_groups))
+			{
+				best = SGroupsEstimate(groups, rest.m_damped_cols);
+			}
+		}
+	}
+	else
+	{
+		// no statistics object covers two of the columns: damp their
+		// per-column counts against each other
+		CDoubleArray *ndvs = GPOS_NEW(mp) CDoubleArray(mp);
+		AddNdvForAllGrpCols(mp, input_stats, grouping_cols, ndvs);
+		ULONG damped_cols = 0;
+		CDouble groups = GetCumulativeNDVs(stats_config, ndvs, &damped_cols);
+		best = SGroupsEstimate(groups, damped_cols);
+		ndvs->Release();
+	}
+
+	ndistincts->Release();
+	leftovers->Release();
+
+	BOOL inserted GPOS_ASSERTS_ONLY =
+		estimates->Insert(colids, GPOS_NEW(mp) SGroupsEstimate(best));
+	GPOS_ASSERT(inserted);
+
+	return best;
 }
 
 //---------------------------------------------------------------------------
@@ -1640,16 +1748,27 @@ CStatisticsUtils::Groups(CMemoryPool *mp, IStatistics *stats,
 //	@doc:
 //		Compute the total number of groups of the group by operator
 //		from the array of NDVs of the individual grouping columns
+//
+//		The NDVs are sorted, and every NDV after the first is damped. If
+//		damped_cols is given, it receives the number of NDVs the damping
+//		lowered: an NDV of one distinct value, as of a column the query
+//		compares to a constant, stays as it is, and so does every NDV when
+//		the damping factor is 1.
 //---------------------------------------------------------------------------
 CDouble
 CStatisticsUtils::GetCumulativeNDVs(const CStatisticsConfig *stats_config,
-									CDoubleArray *ndvs)
+									CDoubleArray *ndvs, ULONG *damped_cols)
 {
 	GPOS_ASSERT(nullptr != stats_config);
 	GPOS_ASSERT(nullptr != ndvs);
 
 	CScaleFactorUtils::SortScalingFactor(ndvs, true /* fDescending */);
 	const ULONG ndv_size = ndvs->Size();
+
+	if (nullptr != damped_cols)
+	{
+		*damped_cols = 0;
+	}
 
 	if (0 == ndv_size)
 	{
@@ -1665,6 +1784,10 @@ CStatisticsUtils::GetCumulativeNDVs(const CStatisticsConfig *stats_config,
 					 (ndv * CScaleFactorUtils::DampedGroupByScaleFactor(
 								stats_config, idx))
 						 .Get());
+		if (nullptr != damped_cols && ndv_damped < ndv)
+		{
+			(*damped_cols)++;
+		}
 		cumulative_ndv = cumulative_ndv * ndv_damped;
 	}
 
