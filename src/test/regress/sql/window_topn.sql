@@ -390,4 +390,20 @@ select * from (select p, k, v, rank() over (partition by p order by k) rk from w
 where rk <= 3;
 reset whpg_enable_window_topn;
 
+--
+-- No key to sort on: a window with neither PARTITION BY nor ORDER BY, or one
+-- ordered by a column that has a single value, over rows that are already in
+-- one process
+--
+explain (costs off)
+select * from (select k, row_number() over () rn
+                 from (select * from wtp_t limit 50) x) s
+where rn <= 3;
+select count(*), max(rn) from (select k, row_number() over () rn
+                                 from (select * from wtp_t limit 50) x) s
+where rn <= 3;
+select count(*), max(rn) from (select p, row_number() over (order by p) rn
+                                 from (select * from wtp_t where p = 1 limit 50) x) s
+where rn <= 3;
+
 drop schema window_topn cascade;

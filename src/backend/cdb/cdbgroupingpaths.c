@@ -3244,7 +3244,12 @@ cdb_prepare_path_for_sorted_agg(PlannerInfo *root,
 	}
 	if (!need_redistribute)
 	{
-		if (!is_sorted)
+		/*
+		 * Without pathkeys there is nothing to sort on, whatever the caller
+		 * says about the order of the input: a window with neither PARTITION
+		 * BY nor ORDER BY, or with keys that are all constants.
+		 */
+		if (!is_sorted && group_pathkeys != NIL)
 		{
 			subpath = (Path *) create_sort_path(root,
 												rel,
