@@ -626,6 +626,33 @@ select * from rpt_lat_diff;
 drop view rpt_lat_diff;
 drop table rpt_lat_o, rpt_lat_x, rpt_lat_h, rpt_lat_z, rpt_lat_r1, rpt_lat_tgt;
 
+-- WHPG: Planning a semi join as an inner join plus dedup puts the
+-- replicated side on a single QE.  It must not relabel the table's shared
+-- scan path as SingleQE: the joins built on that path afterwards would then
+-- run the scan in the coordinator slice of the coordinator-only function,
+-- where the table has no rows.
+create table rep_dedup (id int, k int) distributed replicated;
+insert into rep_dedup select i, i % 200 from generate_series(1, 20000) i;
+create table rand_dedup (k int) distributed randomly;
+insert into rand_dedup select g from generate_series(0, 20) g;
+create table dist_dedup (id int, k int) distributed by (id);
+insert into dist_dedup select i, i % 200 from generate_series(1, 20000) i;
+analyze rep_dedup;
+analyze rand_dedup;
+analyze dist_dedup;
+create function coord_ints_dedup(n int) returns setof int
+  as $$ select generate_series(1, n) $$ language sql execute on coordinator;
+explain (costs off)
+select count(*) from rep_dedup r, coord_ints_dedup(100) g
+  where r.id = g and r.k in (select k from rand_dedup);
+select count(*) from rep_dedup r, coord_ints_dedup(100) g
+  where r.id = g and r.k in (select k from rand_dedup);
+select count(*) from dist_dedup x, coord_ints_dedup(100) g
+  where x.id = g and x.k in (select k from rep_dedup where id < 50);
+explain (costs off)
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+
 -- start_ignore
 drop schema rpt cascade;
 -- end_ignore
