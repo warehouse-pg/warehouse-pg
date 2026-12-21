@@ -2006,9 +2006,10 @@ select * from dedup_reptab r where r.a in (select t.a/10 from dedup_tab t);
                                  ->  Seq Scan on dedup_tab t
                                  ->  Hash
                                        ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                                             ->  Seq Scan on dedup_reptab r
+                                             ->  Result
+                                                   ->  Seq Scan on dedup_reptab r
  Optimizer: Postgres query optimizer
-(15 rows)
+(16 rows)
 
 select * from dedup_reptab r where r.a in (select t.a/10 from dedup_tab t);
  a 
