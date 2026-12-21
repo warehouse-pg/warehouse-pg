@@ -1610,6 +1610,46 @@ where rk <= 3;
 (12 rows)
 
 reset whpg_enable_window_topn;
+--
+-- No key to sort on: a window with neither PARTITION BY nor ORDER BY, or one
+-- ordered by a column that has a single value, over rows that are already in
+-- one process
+--
+explain (costs off)
+select * from (select k, row_number() over () rn
+                 from (select * from wtp_t limit 50) x) s
+where rn <= 3;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Subquery Scan on s
+   Filter: (s.rn <= 3)
+   ->  WindowAgg
+         ->  WindowTopN
+               Top N: row_number() <= 3
+               ->  Subquery Scan on x
+                     ->  Limit
+                           ->  Gather Motion 3:1  (slice1; segments: 3)
+                                 ->  Limit
+                                       ->  Seq Scan on wtp_t
+ Optimizer: Postgres-based planner
+(11 rows)
+
+select count(*), max(rn) from (select k, row_number() over () rn
+                                 from (select * from wtp_t limit 50) x) s
+where rn <= 3;
+ count | max 
+-------+-----
+     3 |   3
+(1 row)
+
+select count(*), max(rn) from (select p, row_number() over (order by p) rn
+                                 from (select * from wtp_t where p = 1 limit 50) x) s
+where rn <= 3;
+ count | max 
+-------+-----
+     3 |   3
+(1 row)
+
 drop schema window_topn cascade;
 NOTICE:  drop cascades to 3 other objects
 DETAIL:  drop cascades to table wtp_t
