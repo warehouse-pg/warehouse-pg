@@ -218,6 +218,7 @@ typedef struct CdbExplain_SendStatCtx
 {
 	StringInfoData *notebuf;
 	StringInfoData buf;
+	Bitmapset  *seen_subplans;	/* see cdbexplain_subplanSeen() */
 	CdbExplain_StatHdr hdr;
 } CdbExplain_SendStatCtx;
 
@@ -277,6 +278,8 @@ typedef struct CdbExplain_RecvStatCtx
 	/* Rollup of per-node stats over all of the slice's workers and nodes */
 	double		workmemused_max;
 	double		workmemwanted_max;
+
+	Bitmapset  *seen_subplans;	/* see cdbexplain_subplanSeen() */
 } CdbExplain_RecvStatCtx;
 
 
@@ -380,12 +383,45 @@ cdbexplain_localExecStats(struct PlanState *planstate,
 
 
 /*
+ * WHPG: has the walk already met this subplan?
+ *
+ * Several SubPlans can share one subplan, and with it one PlanState tree
+ * (es_subplanstates[plan_id - 1]), which planstate_walk_node() then visits
+ * once per SubPlan.  The stat walkers must visit it once: the receiving
+ * side would otherwise collect the stats of a slice below it once per
+ * SubPlan.  The sending and the receiving side skip the same visits, so
+ * their StatInst arrays stay in step.
+ */
+static bool
+cdbexplain_subplanSeen(PlanState *planstate, Bitmapset **seen_subplans)
+{
+	ListCell   *lc;
+	int			plan_id = 0;
+
+	foreach(lc, planstate->state->es_subplanstates)
+	{
+		plan_id++;
+		if (lfirst(lc) == planstate)
+		{
+			if (bms_is_member(plan_id, *seen_subplans))
+				return true;
+			*seen_subplans = bms_add_member(*seen_subplans, plan_id);
+			return false;
+		}
+	}
+	return false;
+}
+
+/*
  * cdbexplain_localStatWalker
  */
 static CdbVisitOpt
 cdbexplain_localStatWalker(PlanState *planstate, void *context)
 {
 	CdbExplain_LocalStatCtx *ctx = (CdbExplain_LocalStatCtx *) context;
+
+	if (cdbexplain_subplanSeen(planstate, &ctx->send.seen_subplans))
+		return CdbVisit_Skip;
 
 	/* Collect stats into our temporary StatInst and caller's extratextbuf. */
 	cdbexplain_collectStatsFromNode(planstate, &ctx->send);
@@ -508,6 +544,9 @@ cdbexplain_sendStatWalker(PlanState *planstate, void *context)
 {
 	CdbExplain_SendStatCtx *ctx = (CdbExplain_SendStatCtx *) context;
 	CdbExplain_StatInst *si = &ctx->hdr.inst[0];
+
+	if (cdbexplain_subplanSeen(planstate, &ctx->seen_subplans))
+		return CdbVisit_Skip;
 
 	/* Stuff stats into our temporary StatInst.  Add extra text to notebuf. */
 	cdbexplain_collectStatsFromNode(planstate, ctx);
@@ -706,6 +745,9 @@ static CdbVisitOpt
 cdbexplain_recvStatWalker(PlanState *planstate, void *context)
 {
 	CdbExplain_RecvStatCtx *ctx = (CdbExplain_RecvStatCtx *) context;
+
+	if (cdbexplain_subplanSeen(planstate, &ctx->seen_subplans))
+		return CdbVisit_Skip;
 
 	/* If slice was dispatched to qExecs, and stats came back, grab 'em. */
 	if (ctx->nmsgptr > 0)

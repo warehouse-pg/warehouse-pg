@@ -501,32 +501,25 @@ set session authorization new_user;
 explain (costs off ) select * from foo_part_rls where foo_part_rls.b <15;
 INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
 DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: Query has row level security enabled and security quals contain sublinks
-                                       QUERY PLAN                                        
------------------------------------------------------------------------------------------
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Append
          ->  Seq Scan on foo_part_rls_1_prt_2
                Filter: ((hashed SubPlan 1 (copy 2)) AND (b < 15))
                SubPlan 1 (copy 2)
-                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                       ->  Append
-                             ->  Seq Scan on bar_part_rls_1_prt_1
-                             ->  Seq Scan on bar_part_rls_1_prt_2
-                             ->  Seq Scan on bar_part_rls_1_prt_3
-                             ->  Seq Scan on bar_part_rls_1_prt_4
-                             ->  Seq Scan on bar_part_rls_1_prt_5
+                 ->  Materialize
+                       ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                             ->  Append
+                                   ->  Seq Scan on bar_part_rls_1_prt_1
+                                   ->  Seq Scan on bar_part_rls_1_prt_2
+                                   ->  Seq Scan on bar_part_rls_1_prt_3
+                                   ->  Seq Scan on bar_part_rls_1_prt_4
+                                   ->  Seq Scan on bar_part_rls_1_prt_5
          ->  Seq Scan on foo_part_rls_1_prt_other_part
-               Filter: ((hashed SubPlan 1 (copy 3)) AND (b < 15))
-               SubPlan 1 (copy 3)
-                 ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                       ->  Append
-                             ->  Seq Scan on bar_part_rls_1_prt_1 bar_part_rls_1_prt_1_1
-                             ->  Seq Scan on bar_part_rls_1_prt_2 bar_part_rls_1_prt_2_1
-                             ->  Seq Scan on bar_part_rls_1_prt_3 bar_part_rls_1_prt_3_1
-                             ->  Seq Scan on bar_part_rls_1_prt_4 bar_part_rls_1_prt_4_1
-                             ->  Seq Scan on bar_part_rls_1_prt_5 bar_part_rls_1_prt_5_1
+               Filter: ((hashed SubPlan 1 (copy 2)) AND (b < 15))
  Optimizer: Postgres-based planner
-(23 rows)
+(16 rows)
 
 reset session authorization;
 drop policy p1 on foo_part_rls;
