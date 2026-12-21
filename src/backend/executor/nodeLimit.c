@@ -251,7 +251,18 @@ ExecLimit(PlanState *node)
 		 * QEs from being starved, tell source QEs not to clog up the
 		 * pipeline with our never-to-be-consumed data.
 		 */
+		EState	   *estate = node->state;
+		bool		save_no_rescan = estate->es_squelch_no_rescan;
+
+		/*
+		 * WHPG: and tell a Material under a SubPlan here that
+		 * it will not be rescanned either, so it stops its Motion rather
+		 * than read it to the end.
+		 */
+		if (((LimitState *) node)->no_rescan)
+			estate->es_squelch_no_rescan = true;
 		ExecSquelchNode(node);
+		estate->es_squelch_no_rescan = save_no_rescan;
 	}
 
 	return result;
@@ -413,6 +424,16 @@ ExecInitLimit(Limit *node, EState *estate, int eflags)
 	limitstate->ps.ps_ProjInfo = NULL;
 
 	limitstate->expect_rescan = ((eflags & EXEC_FLAG_REWIND) != 0);
+	/*
+	 * WHPG: no REWIND alone does not rule out a rescan: a
+	 * nestloop with params clears it for its inner side, and still
+	 * rescans it for each outer row.  Ask the plan above too, which
+	 * ExecInitNode() leaves in es_init_no_rescan while it sets us up.
+	 */
+	limitstate->no_rescan = estate->es_init_no_rescan &&
+		((eflags & (EXEC_FLAG_REWIND |
+					EXEC_FLAG_BACKWARD |
+					EXEC_FLAG_MARK)) == 0);
 
 	return limitstate;
 }

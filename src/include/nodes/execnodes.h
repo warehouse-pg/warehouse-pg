@@ -681,6 +681,16 @@ typedef struct EState
 	 */
 	bool		gp_bypass_unique_check;
 
+	/*
+	 * WHPG: set while a Limit squelches a subtree that will not be
+	 * rescanned, so a Material may stop its Motion, not read it.
+	 */
+	bool		es_squelch_no_rescan;
+	/*
+	 * WHPG: set by ExecInitNode() while it sets up a node that no node
+	 * above will rescan.
+	 */
+	bool		es_init_no_rescan;
 } EState;
 
 struct PlanState;
@@ -3006,6 +3016,8 @@ typedef struct LimitState
 	TupleTableSlot *subSlot;	/* tuple last obtained from subplan */
 
 	bool		expect_rescan;
+	/* WHPG: no rescan and no backward scan of the subtree */
+	bool		no_rescan;
 } LimitState;
 
 /*

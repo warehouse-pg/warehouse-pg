@@ -186,6 +186,33 @@ static List *find_all_mat_nodes(PlanState *ps);
  *		Returns a PlanState node corresponding to the given Plan node.
  * ------------------------------------------------------------------------
  */
+/*
+ * WHPG: does this node rescan its children only when it is
+ * itself rescanned?  A node not listed here may rescan a child on its own,
+ * as a nestloop does its inner side for each outer row.
+ */
+static bool
+ExecRescansChildrenOnlyWithSelf(Plan *node)
+{
+	switch (nodeTag(node))
+	{
+		case T_Result:
+		case T_ProjectSet:
+		case T_Append:
+		case T_MergeAppend:
+		case T_SubqueryScan:
+		case T_Limit:
+		case T_Sort:
+		case T_Unique:
+		case T_Material:
+		case T_Agg:
+		case T_WindowAgg:
+			return true;
+		default:
+			return false;
+	}
+}
+
 PlanState *
 ExecInitNode(Plan *node, EState *estate, int eflags)
 {
@@ -194,6 +221,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 	ListCell   *l;
 	MemoryContext nodecxt = NULL;
 	MemoryContext oldcxt = NULL;
+	bool		save_init_no_rescan;
 
 	/*
 	 * do nothing when we get to the end of a leaf on tree.
@@ -225,6 +253,16 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 		MemoryContextDeclareAccountingRoot(nodecxt);
 		oldcxt = MemoryContextSwitchTo(nodecxt);
 	}
+
+	/*
+	 * WHPG: es_init_no_rescan says this node is never
+	 * rescanned.  Its children keep that only if it rescans them only when
+	 * it is rescanned itself.  The subtree under a Motion is the sending
+	 * slice, which never runs twice.
+	 */
+	save_init_no_rescan = estate->es_init_no_rescan;
+	estate->es_init_no_rescan = IsA(node, Motion) ||
+		(save_init_no_rescan && ExecRescansChildrenOnlyWithSelf(node));
 
 	switch (nodeTag(node))
 	{
@@ -509,6 +547,8 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			result = NULL;		/* keep compiler quiet */
 			break;
 	}
+
+	estate->es_init_no_rescan = save_init_no_rescan;
 
 	ExecSetExecProcNode(result, result->ExecProcNode);
 

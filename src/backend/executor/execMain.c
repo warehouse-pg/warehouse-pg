@@ -1955,7 +1955,15 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	 * tree.  This opens files, allocates storage and leaves us ready to start
 	 * processing tuples.
 	 */
+	/*
+	 * WHPG: the main plan is not rescanned unless the caller
+	 * may rewind or scroll it.  SubPlans above are always rescannable.
+	 */
+	estate->es_init_no_rescan = ((eflags & (EXEC_FLAG_REWIND |
+											EXEC_FLAG_BACKWARD |
+											EXEC_FLAG_MARK)) == 0);
 	planstate = ExecInitNode(start_plan_node, estate, eflags);
+	estate->es_init_no_rescan = false;
 
 	queryDesc->planstate = planstate;
 
