@@ -109,6 +109,8 @@ test: bitmap_index_inspect
 test: external_table
 test: pqsignal
 
+test: exttable_utility_mode_authz
+
 # This test validates that for AO we delay fsync to checkpointer on mirror.
 test: fsync_ao
 
