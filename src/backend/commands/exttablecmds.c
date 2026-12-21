@@ -130,9 +130,13 @@ DefineExternalRelation(CreateExternalStmt *createExtStmt)
 	 * - Never allow EXECUTE or 'file' exttables if not superuser.
 	 * - Allow http, gpfdist or gpfdists tables if pg_auth has the right
 	 *	 permissions for this role and for this type of table
+	 *
+	 * The session role is a setting that the client chooses when it connects,
+	 * so a utility-mode session is checked like a normal one. Only a QE skips
+	 * the check, because the QD has already run it.
 	 *----------
 	 */
-	if (!superuser() && Gp_role == GP_ROLE_DISPATCH)
+	if (!superuser() && Gp_role != GP_ROLE_EXECUTE)
 	{
 		if (exttypeDesc->exttabletype == EXTTBL_TYPE_EXECUTE)
 		{
