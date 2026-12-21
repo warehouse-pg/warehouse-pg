@@ -1003,6 +1003,19 @@ shareinput_mutator_xslice_2(Node *node, PlannerInfo *root, bool fPop)
 		{
 			Assert(!sisc->cross_slice);
 			sisc->cross_slice = true;
+
+			/*
+			 * WHPG: the slices that take part in a share must run on the
+			 * same segments: a reader waits for the producer of its own
+			 * segment.  A scan below the producer can have narrowed its
+			 * slice to the segments its quals select, while the other
+			 * slices go to all of them, and the readers on the segments
+			 * without a producer would wait forever.  So no participant
+			 * is direct dispatched.
+			 */
+			ctxt->slices[motId].directDispatch.isDirectDispatch = false;
+			ctxt->slices[motId].directDispatch.contentIds = NIL;
+			ctxt->slices[motId].directDispatch.haveProcessedAnyCalculations = true;
 		}
 
 		sisc->producer_slice_id = pershare->producer_slice_id;
