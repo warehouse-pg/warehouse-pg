@@ -3049,6 +3049,35 @@ create_tablefunction_path(PlannerInfo *root, RelOptInfo *rel, Path *subpath,
 }
 
 /*
+ * WHPG: does a VALUES, table function or RESULT scan of 'rel' read a
+ * value of an outer query, in 'exprs' (the RTE's own expressions, or the
+ * target list of a RESULT rel) or in its
+ * restrictions?  Such a scan has to run in the outer query's slice,
+ * where the Params are set: give it OuterQuery locus, as
+ * create_functionscan_path() does, so that a join brings its other side
+ * there.  With General locus a join could run it below a Motion, where
+ * the Params have no value.
+ */
+static bool
+scan_reads_outer_params(PlannerInfo *root, RelOptInfo *rel, Node *exprs)
+{
+	ListCell   *lc;
+
+	if (Gp_role != GP_ROLE_DISPATCH)
+		return false;
+
+	foreach(lc, rel->baserestrictinfo)
+	{
+		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
+
+		if (rinfo->contain_outer_query_references)
+			return true;
+	}
+
+	return contains_outer_params(exprs, root);
+}
+
+/*
  * create_tablefuncscan_path
  *	  Creates a path corresponding to a sequential scan of a table function,
  *	  returning the pathnode.
@@ -3058,6 +3087,7 @@ create_tablefuncscan_path(PlannerInfo *root, RelOptInfo *rel,
 						  Relids required_outer)
 {
 	Path	   *pathnode = makeNode(Path);
+	RangeTblEntry *rte = planner_rt_fetch(rel->relid, root);
 
 	pathnode->pathtype = T_TableFuncScan;
 	pathnode->parent = rel;
@@ -3068,7 +3098,12 @@ create_tablefuncscan_path(PlannerInfo *root, RelOptInfo *rel,
 	pathnode->parallel_safe = rel->consider_parallel;
 	pathnode->parallel_workers = 0;
 	pathnode->pathkeys = NIL;	/* result is always unordered */
-	CdbPathLocus_MakeGeneral(&pathnode->locus);
+
+	Assert(rte->rtekind == RTE_TABLEFUNC);
+	if (scan_reads_outer_params(root, rel, (Node *) rte->tablefunc))
+		CdbPathLocus_MakeOuterQuery(&pathnode->locus);
+	else
+		CdbPathLocus_MakeGeneral(&pathnode->locus);
 
 	cost_tablefuncscan(pathnode, root, rel, pathnode->param_info);
 
@@ -3100,9 +3135,14 @@ create_valuesscan_path(PlannerInfo *root, RelOptInfo *rel,
 	/*
 	 * CDB: If VALUES list contains mutable functions, evaluate it on entry db.
 	 * Otherwise let it be evaluated in the same slice as its parent operator.
+	 *
+	 * WHPG: a VALUES list that reads the outer query must
+	 * run in the outer query's slice, see scan_reads_outer_params().
 	 */
 	Assert(rte->rtekind == RTE_VALUES);
-	if (contain_mutable_functions((Node *)rte->values_lists))
+	if (scan_reads_outer_params(root, rel, (Node *) rte->values_lists))
+		CdbPathLocus_MakeOuterQuery(&pathnode->locus);
+	else if (contain_mutable_functions((Node *)rte->values_lists))
 		CdbPathLocus_MakeEntry(&pathnode->locus);
 	else
 	{
@@ -3250,7 +3290,16 @@ create_resultscan_path(PlannerInfo *root, RelOptInfo *rel,
 		 * functions in tlist can't be pulled up as RTE_RESULT relation.
 		 */
 		Assert(exec_location == PROEXECLOCATION_ANY);
-		CdbPathLocus_MakeGeneral(&pathnode->locus);
+
+		/*
+		 * WHPG: a Result whose target list or restrictions read the outer
+		 * query must run in the outer query's slice, see
+		 * scan_reads_outer_params().
+		 */
+		if (scan_reads_outer_params(root, rel, (Node *) rel->reltarget->exprs))
+			CdbPathLocus_MakeOuterQuery(&pathnode->locus);
+		else
+			CdbPathLocus_MakeGeneral(&pathnode->locus);
 	}
 
 	cost_resultscan(pathnode, root, rel, pathnode->param_info);

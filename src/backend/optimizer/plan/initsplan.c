@@ -2385,6 +2385,14 @@ rel_need_to_separate_outer_query_restrictinfos(PlannerInfo *root, RelOptInfo *re
 		case RTE_VALUES:
 			return false;
 
+		case RTE_TABLEFUNC:
+			/*
+			 * WHPG: XMLTABLE, like VALUES: create_tablefuncscan_path()
+			 * runs a scan with such a restriction in the outer query's
+			 * slice.
+			 */
+			return false;
+
 		case RTE_TABLEFUNCTION:
 			/* no correlated subqueries are allowed in a tablefunctions. So not sure
 			 * if this can happen */
