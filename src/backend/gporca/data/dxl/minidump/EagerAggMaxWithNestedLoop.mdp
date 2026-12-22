@@ -4266,7 +4266,7 @@
         <dxl:Plan Id="0" SpaceSize="1425">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="3875633760.983334" Rows="562499.998313" Width="12"/>
+          <dxl:Cost StartupCost="0" TotalCost="5865512290.708914" Rows="562499.998313" Width="12"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="11" Alias="g1">
@@ -4284,14 +4284,10 @@
           <dxl:SortingColumn ColId="11" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
           <dxl:SortingColumn ColId="1" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
         </dxl:SortingColumnList>
-        <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
+        <dxl:Sort SortDiscardDuplicates="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="3875633735.828334" Rows="562499.998313" Width="12"/>
+            <dxl:Cost StartupCost="0" TotalCost="5865512265.553914" Rows="562499.998313" Width="12"/>
           </dxl:Properties>
-          <dxl:GroupingColumns>
-            <dxl:GroupingColumn ColId="11"/>
-            <dxl:GroupingColumn ColId="1"/>
-          </dxl:GroupingColumns>
           <dxl:ProjList>
             <dxl:ProjElem ColId="11" Alias="g1">
               <dxl:Ident ColId="11" ColName="g1" TypeMdid="0.23.1.0"/>
@@ -4300,42 +4296,46 @@
               <dxl:Ident ColId="1" ColName="g2" TypeMdid="0.23.1.0"/>
             </dxl:ProjElem>
             <dxl:ProjElem ColId="30" Alias="max">
-              <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="23">
-                <dxl:ValuesList ParamType="aggargs">
-                  <dxl:Ident ColId="32" ColName="ColRef_0032" TypeMdid="0.23.1.0"/>
-                </dxl:ValuesList>
-                <dxl:ValuesList ParamType="aggdirectargs"/>
-                <dxl:ValuesList ParamType="aggorder"/>
-                <dxl:ValuesList ParamType="aggdistinct"/>
-              </dxl:AggFunc>
+              <dxl:Ident ColId="30" ColName="max" TypeMdid="0.23.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
           <dxl:Filter/>
-          <dxl:Sort SortDiscardDuplicates="false">
+          <dxl:SortingColumnList>
+            <dxl:SortingColumn ColId="11" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+            <dxl:SortingColumn ColId="1" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+          </dxl:SortingColumnList>
+          <dxl:LimitCount/>
+          <dxl:LimitOffset/>
+          <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="3875633732.316084" Rows="562499.998313" Width="12"/>
+              <dxl:Cost StartupCost="0" TotalCost="5865512042.086770" Rows="562499.998313" Width="12"/>
             </dxl:Properties>
+            <dxl:GroupingColumns>
+              <dxl:GroupingColumn ColId="11"/>
+              <dxl:GroupingColumn ColId="1"/>
+            </dxl:GroupingColumns>
             <dxl:ProjList>
-              <dxl:ProjElem ColId="1" Alias="g2">
-                <dxl:Ident ColId="1" ColName="g2" TypeMdid="0.23.1.0"/>
-              </dxl:ProjElem>
               <dxl:ProjElem ColId="11" Alias="g1">
                 <dxl:Ident ColId="11" ColName="g1" TypeMdid="0.23.1.0"/>
               </dxl:ProjElem>
-              <dxl:ProjElem ColId="32" Alias="ColRef_0032">
-                <dxl:Ident ColId="32" ColName="ColRef_0032" TypeMdid="0.23.1.0"/>
+              <dxl:ProjElem ColId="1" Alias="g2">
+                <dxl:Ident ColId="1" ColName="g2" TypeMdid="0.23.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="30" Alias="max">
+                <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="23">
+                  <dxl:ValuesList ParamType="aggargs">
+                    <dxl:Ident ColId="32" ColName="ColRef_0032" TypeMdid="0.23.1.0"/>
+                  </dxl:ValuesList>
+                  <dxl:ValuesList ParamType="aggdirectargs"/>
+                  <dxl:ValuesList ParamType="aggorder"/>
+                  <dxl:ValuesList ParamType="aggdistinct"/>
+                </dxl:AggFunc>
               </dxl:ProjElem>
             </dxl:ProjList>
             <dxl:Filter/>
-            <dxl:SortingColumnList>
-              <dxl:SortingColumn ColId="11" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
-              <dxl:SortingColumn ColId="1" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
-            </dxl:SortingColumnList>
-            <dxl:LimitCount/>
-            <dxl:LimitOffset/>
             <dxl:RedistributeMotion InputSegments="0,1,2" OutputSegments="0,1,2">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="3875633508.848939" Rows="562499.998313" Width="12"/>
+                <dxl:Cost StartupCost="0" TotalCost="4182747932.537466" Rows="20801573727836.406250" Width="12"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="1" Alias="g2">
@@ -4360,7 +4360,7 @@
               </dxl:HashExprList>
               <dxl:Result>
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="3875633501.806439" Rows="562499.998313" Width="12"/>
+                  <dxl:Cost StartupCost="0" TotalCost="3922312229.464954" Rows="20801573727836.406250" Width="12"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="1" Alias="g2">
@@ -4377,7 +4377,7 @@
                 <dxl:OneTimeFilter/>
                 <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="3875633501.806439" Rows="562499.998313" Width="12"/>
+                    <dxl:Cost StartupCost="0" TotalCost="3922312229.464954" Rows="20801573727836.406250" Width="12"/>
                   </dxl:Properties>
                   <dxl:GroupingColumns>
                     <dxl:GroupingColumn ColId="11"/>
@@ -4543,8 +4543,8 @@
                 </dxl:Aggregate>
               </dxl:Result>
             </dxl:RedistributeMotion>
-          </dxl:Sort>
-        </dxl:Aggregate>
+          </dxl:Aggregate>
+        </dxl:Sort>
       </dxl:GatherMotion>
     </dxl:Plan>
     </dxl:Thread>

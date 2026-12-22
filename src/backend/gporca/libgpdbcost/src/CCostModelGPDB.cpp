@@ -631,23 +631,9 @@ CCostModelGPDB::CostStreamAgg(CMemoryPool *mp, CExpressionHandle &exprhdl,
 	DOUBLE num_input_rows = pci->PdRows()[0];  // estimated input rows
 	DOUBLE dWidthOuter = pci->GetWidth()[0];
 
-	// In order to handle worst-case scenarios where grouping key tuples
-	// are distributed across segments, and to maintain accurate
-	// cardinality for local stream agg, it is crucial to ensure that the
-	// local stream agg's cardinality does not exceed the NDV of the
-	// grouping key in global agg (upper bound for the number of output
-	// rows). This is achieved by multiplying the global agg's cardinality
-	// of the grouping key with the number of segments. It can helps to
-	// maintain the cardinality for local stream agg in both best and
-	// worst-case scenarios.
-
+	// the statistics of a local agg already count the groups each segment
+	// emits (CLogicalGbAgg::PstatsLocalAgg)
 	DOUBLE num_output_rows = pci->Rows();  // estimated output rows
-	CPhysicalStreamAgg *popAgg = CPhysicalStreamAgg::PopConvert(exprhdl.Pop());
-	if ((COperator::EgbaggtypeLocal == popAgg->Egbaggtype()) &&
-		popAgg->FGeneratesDuplicates())
-	{
-		num_output_rows = num_output_rows * pcmgpdb->UlHosts();
-	}
 
 	// streamAgg cost is correlated with num_input_rows and width of input
 	// tuples and num_output_rows and width of output tuples CCost
@@ -873,34 +859,11 @@ CCostModelGPDB::CostHashAgg(CMemoryPool *mp, CExpressionHandle &exprhdl,
 
 	DOUBLE num_input_rows = pci->PdRows()[0];  // estimated input rows
 
-	// A local hash agg may stream partial aggregates to global agg when
-	// it's hash table is full to avoid spilling.  This is dertermined by
-	// the order of tuples received by local agg. In the worst case, the
-	// local hash agg may see a tuple from each different group until its
-	// hash table fills up all available memory, and hence it produces
-	// tuples as many as its input size. On the other hand, in the best
-	// case, the local agg may receive tuples sorted by grouping columns,
-	// which allows it to complete all local aggregation in memory and
-	// produce exactly tuples as the number of groups.
-	//
-	// Considering the tuples of local hash agg fit within memory. To
-	// handle worst-case scenarios where the tuples of the grouping key are
-	// distributed across segments. To maintain accurate cardinality for
-	// local hash agg, its crucial to ensure that the cardinality of the
-	// local hash agg does not exceed the NDV of the grouping key in global
-	// aggs (upper bound for the number of output rows).  So we are
-	// achieving this by multiplying the global agg's cardinality of grouping
-	// key with the number of segments. It can help's to maintain the
-	// cardinality for local hash agg across both best and worst-case
-	// scenarios.
-
+	// A local hash agg emits the groups in its hash table whenever the table
+	// fills up, so it may emit up to as many rows as it reads; its
+	// statistics already count the rows each segment emits
+	// (CLogicalGbAgg::PstatsLocalAgg).
 	DOUBLE num_output_rows = pci->Rows();  // estimated output rows
-	CPhysicalHashAgg *popAgg = CPhysicalHashAgg::PopConvert(exprhdl.Pop());
-	if ((COperator::EgbaggtypeLocal == popAgg->Egbaggtype()) &&
-		popAgg->FGeneratesDuplicates())
-	{
-		num_output_rows = num_output_rows * pcmgpdb->UlHosts();
-	}
 
 	// get the number of grouping columns
 	const ULONG ulGrpCols = CPhysicalHashAgg::PopConvert(exprhdl.Pop())

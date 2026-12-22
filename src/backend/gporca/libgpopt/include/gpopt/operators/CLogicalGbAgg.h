@@ -226,6 +226,13 @@ public:
 	IStatistics *PstatsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl,
 							  IStatisticsArray *stats_ctxt) const override;
 
+	// scale the group-by statistics of a local aggregate to the rows it emits
+	IStatistics *PstatsLocalAgg(CMemoryPool *mp, CExpressionHandle &exprhdl,
+								IStatistics *stats) const;
+
+	// do the rows of each group likely share a segment
+	BOOL FGroupsFollowTableRows(CMemoryPool *mp, IStatistics *input_stats) const;
+
 	// stat promise
 	EStatPromise
 	Esp(CExpressionHandle &) const override

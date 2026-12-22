@@ -1793,7 +1793,7 @@ EXPLAIN CREATE TABLE test AS
     <dxl:Plan Id="0" SpaceSize="11764799510400">
       <dxl:PhysicalCTAS Name="fake ctas rel" IsTemporary="true" StorageType="Heap" DistributionPolicy="Random" InsertColumns="19,20,21" VarTypeModList="-1,-1,-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="2778516240645.427246" Rows="1.000000" Width="24"/>
+          <dxl:Cost StartupCost="0" TotalCost="2778516372605.412598" Rows="1.000000" Width="24"/>
         </dxl:Properties>
         <dxl:DistrOpclasses/>
         <dxl:Columns>
@@ -1815,7 +1815,7 @@ EXPLAIN CREATE TABLE test AS
         </dxl:ProjList>
         <dxl:Result>
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="2778516240645.390625" Rows="1.000000" Width="28"/>
+            <dxl:Cost StartupCost="0" TotalCost="2778516372605.375977" Rows="1.000000" Width="28"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="19" Alias="first_quartile">
@@ -1835,7 +1835,7 @@ EXPLAIN CREATE TABLE test AS
           <dxl:OneTimeFilter/>
           <dxl:Result>
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="2778516240645.390625" Rows="1.000000" Width="24"/>
+              <dxl:Cost StartupCost="0" TotalCost="2778516372605.375977" Rows="1.000000" Width="24"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="19" Alias="first_quartile">
@@ -1864,7 +1864,7 @@ EXPLAIN CREATE TABLE test AS
             <dxl:OneTimeFilter/>
             <dxl:Sequence>
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="2778516240645.390625" Rows="1.000000" Width="72"/>
+                <dxl:Cost StartupCost="0" TotalCost="2778516372605.375977" Rows="1.000000" Width="72"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -1975,7 +1975,7 @@ EXPLAIN CREATE TABLE test AS
               </dxl:CTEProducer>
               <dxl:Sequence>
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="2778516240214.385254" Rows="1.000000" Width="72"/>
+                  <dxl:Cost StartupCost="0" TotalCost="2778516372174.370605" Rows="1.000000" Width="72"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -2103,7 +2103,7 @@ EXPLAIN CREATE TABLE test AS
                 </dxl:CTEProducer>
                 <dxl:Sequence>
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="2778516239783.379395" Rows="1.000000" Width="72"/>
+                    <dxl:Cost StartupCost="0" TotalCost="2778516371743.364746" Rows="1.000000" Width="72"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -2231,7 +2231,7 @@ EXPLAIN CREATE TABLE test AS
                   </dxl:CTEProducer>
                   <dxl:RandomMotion InputSegments="0" OutputSegments="0,1,2">
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="2778516239352.373535" Rows="1.000000" Width="72"/>
+                      <dxl:Cost StartupCost="0" TotalCost="2778516371312.358887" Rows="1.000000" Width="72"/>
                     </dxl:Properties>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -2266,7 +2266,7 @@ EXPLAIN CREATE TABLE test AS
                     <dxl:SortingColumnList/>
                     <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                       <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="2778516239352.373535" Rows="1.000000" Width="72"/>
+                        <dxl:Cost StartupCost="0" TotalCost="2778516371312.358887" Rows="1.000000" Width="72"/>
                       </dxl:Properties>
                       <dxl:ProjList>
                         <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -2303,7 +2303,7 @@ EXPLAIN CREATE TABLE test AS
                       </dxl:JoinFilter>
                       <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                         <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="2712070296.417899" Rows="1.000000" Width="48"/>
+                          <dxl:Cost StartupCost="0" TotalCost="2712070425.222179" Rows="1.000000" Width="48"/>
                         </dxl:Properties>
                         <dxl:ProjList>
                           <dxl:ProjElem ColId="10" Alias="percentile_cont">
@@ -2331,7 +2331,7 @@ EXPLAIN CREATE TABLE test AS
                         </dxl:JoinFilter>
                         <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="1324037.574291" Rows="1.000000" Width="24"/>
+                            <dxl:Cost StartupCost="0" TotalCost="1324037.637183" Rows="1.000000" Width="24"/>
                           </dxl:Properties>
                           <dxl:GroupingColumns/>
                           <dxl:ProjList>
@@ -2384,7 +2384,7 @@ EXPLAIN CREATE TABLE test AS
                           <dxl:Filter/>
                           <dxl:Limit>
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="1324037.572275" Rows="99.999999" Width="20"/>
+                              <dxl:Cost StartupCost="0" TotalCost="1324037.635167" Rows="99.999999" Width="20"/>
                             </dxl:Properties>
                             <dxl:ProjList>
                               <dxl:ProjElem ColId="0" Alias="a">
@@ -2399,7 +2399,7 @@ EXPLAIN CREATE TABLE test AS
                             </dxl:ProjList>
                             <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                               <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="1324037.570275" Rows="99.999999" Width="20"/>
+                                <dxl:Cost StartupCost="0" TotalCost="1324037.633167" Rows="99.999999" Width="20"/>
                               </dxl:Properties>
                               <dxl:ProjList>
                                 <dxl:ProjElem ColId="0" Alias="a">
@@ -2418,7 +2418,7 @@ EXPLAIN CREATE TABLE test AS
                               </dxl:SortingColumnList>
                               <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                                 <dxl:Properties>
-                                  <dxl:Cost StartupCost="0" TotalCost="1324037.562821" Rows="99.999999" Width="20"/>
+                                  <dxl:Cost StartupCost="0" TotalCost="1324037.625714" Rows="99.999999" Width="20"/>
                                 </dxl:Properties>
                                 <dxl:ProjList>
                                   <dxl:ProjElem ColId="0" Alias="a">
@@ -2450,7 +2450,7 @@ EXPLAIN CREATE TABLE test AS
                                 </dxl:CTEConsumer>
                                 <dxl:Materialize Eager="false">
                                   <dxl:Properties>
-                                    <dxl:Cost StartupCost="0" TotalCost="431.001249" Rows="3.000000" Width="8"/>
+                                    <dxl:Cost StartupCost="0" TotalCost="431.001310" Rows="3.000000" Width="8"/>
                                   </dxl:Properties>
                                   <dxl:ProjList>
                                     <dxl:ProjElem ColId="55" Alias="ColRef_0055">
@@ -2460,11 +2460,11 @@ EXPLAIN CREATE TABLE test AS
                                   <dxl:Filter/>
                                   <dxl:Result>
                                     <dxl:Properties>
-                                      <dxl:Cost StartupCost="0" TotalCost="431.001241" Rows="3.000000" Width="8"/>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.001302" Rows="3.000000" Width="8"/>
                                     </dxl:Properties>
                                     <dxl:ProjList>
                                       <dxl:ProjElem ColId="55" Alias="ColRef_0055">
-                                        <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0">
+                                        <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0" FuncVariadic="false">
                                           <dxl:Ident ColId="54" ColName="ColRef_0054" TypeMdid="0.1700.1.0"/>
                                         </dxl:FuncExpr>
                                       </dxl:ProjElem>
@@ -2473,7 +2473,7 @@ EXPLAIN CREATE TABLE test AS
                                     <dxl:OneTimeFilter/>
                                     <dxl:BroadcastMotion InputSegments="0" OutputSegments="0,1,2">
                                       <dxl:Properties>
-                                        <dxl:Cost StartupCost="0" TotalCost="431.001133" Rows="3.000000" Width="8"/>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.001194" Rows="3.000000" Width="8"/>
                                       </dxl:Properties>
                                       <dxl:ProjList>
                                         <dxl:ProjElem ColId="54" Alias="ColRef_0054">
@@ -2484,7 +2484,7 @@ EXPLAIN CREATE TABLE test AS
                                       <dxl:SortingColumnList/>
                                       <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                         <dxl:Properties>
-                                          <dxl:Cost StartupCost="0" TotalCost="431.000703" Rows="1.000000" Width="8"/>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.000765" Rows="1.000000" Width="8"/>
                                         </dxl:Properties>
                                         <dxl:GroupingColumns/>
                                         <dxl:ProjList>
@@ -2502,7 +2502,7 @@ EXPLAIN CREATE TABLE test AS
                                         <dxl:Filter/>
                                         <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                                           <dxl:Properties>
-                                            <dxl:Cost StartupCost="0" TotalCost="431.000702" Rows="1.000000" Width="8"/>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.000762" Rows="3.000000" Width="8"/>
                                           </dxl:Properties>
                                           <dxl:ProjList>
                                             <dxl:ProjElem ColId="126" Alias="ColRef_0126">
@@ -2513,7 +2513,7 @@ EXPLAIN CREATE TABLE test AS
                                           <dxl:SortingColumnList/>
                                           <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                             <dxl:Properties>
-                                              <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="1.000000" Width="8"/>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="3.000000" Width="8"/>
                                             </dxl:Properties>
                                             <dxl:GroupingColumns/>
                                             <dxl:ProjList>
@@ -2560,7 +2560,7 @@ EXPLAIN CREATE TABLE test AS
                         </dxl:Aggregate>
                         <dxl:Materialize Eager="true">
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="1324037.574315" Rows="1.000000" Width="24"/>
+                            <dxl:Cost StartupCost="0" TotalCost="1324037.637207" Rows="1.000000" Width="24"/>
                           </dxl:Properties>
                           <dxl:ProjList>
                             <dxl:ProjElem ColId="12" Alias="percentile_cont">
@@ -2576,7 +2576,7 @@ EXPLAIN CREATE TABLE test AS
                           <dxl:Filter/>
                           <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="1324037.574291" Rows="1.000000" Width="24"/>
+                              <dxl:Cost StartupCost="0" TotalCost="1324037.637183" Rows="1.000000" Width="24"/>
                             </dxl:Properties>
                             <dxl:GroupingColumns/>
                             <dxl:ProjList>
@@ -2629,7 +2629,7 @@ EXPLAIN CREATE TABLE test AS
                             <dxl:Filter/>
                             <dxl:Limit>
                               <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="1324037.572275" Rows="99.999999" Width="20"/>
+                                <dxl:Cost StartupCost="0" TotalCost="1324037.635167" Rows="99.999999" Width="20"/>
                               </dxl:Properties>
                               <dxl:ProjList>
                                 <dxl:ProjElem ColId="2" Alias="c">
@@ -2644,7 +2644,7 @@ EXPLAIN CREATE TABLE test AS
                               </dxl:ProjList>
                               <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                                 <dxl:Properties>
-                                  <dxl:Cost StartupCost="0" TotalCost="1324037.570275" Rows="99.999999" Width="20"/>
+                                  <dxl:Cost StartupCost="0" TotalCost="1324037.633167" Rows="99.999999" Width="20"/>
                                 </dxl:Properties>
                                 <dxl:ProjList>
                                   <dxl:ProjElem ColId="2" Alias="c">
@@ -2663,7 +2663,7 @@ EXPLAIN CREATE TABLE test AS
                                 </dxl:SortingColumnList>
                                 <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                                   <dxl:Properties>
-                                    <dxl:Cost StartupCost="0" TotalCost="1324037.562821" Rows="99.999999" Width="20"/>
+                                    <dxl:Cost StartupCost="0" TotalCost="1324037.625714" Rows="99.999999" Width="20"/>
                                   </dxl:Properties>
                                   <dxl:ProjList>
                                     <dxl:ProjElem ColId="2" Alias="c">
@@ -2695,7 +2695,7 @@ EXPLAIN CREATE TABLE test AS
                                   </dxl:CTEConsumer>
                                   <dxl:Materialize Eager="false">
                                     <dxl:Properties>
-                                      <dxl:Cost StartupCost="0" TotalCost="431.001249" Rows="3.000000" Width="8"/>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.001310" Rows="3.000000" Width="8"/>
                                     </dxl:Properties>
                                     <dxl:ProjList>
                                       <dxl:ProjElem ColId="123" Alias="ColRef_0123">
@@ -2705,11 +2705,11 @@ EXPLAIN CREATE TABLE test AS
                                     <dxl:Filter/>
                                     <dxl:Result>
                                       <dxl:Properties>
-                                        <dxl:Cost StartupCost="0" TotalCost="431.001241" Rows="3.000000" Width="8"/>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.001302" Rows="3.000000" Width="8"/>
                                       </dxl:Properties>
                                       <dxl:ProjList>
                                         <dxl:ProjElem ColId="123" Alias="ColRef_0123">
-                                          <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0">
+                                          <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0" FuncVariadic="false">
                                             <dxl:Ident ColId="122" ColName="ColRef_0122" TypeMdid="0.1700.1.0"/>
                                           </dxl:FuncExpr>
                                         </dxl:ProjElem>
@@ -2718,7 +2718,7 @@ EXPLAIN CREATE TABLE test AS
                                       <dxl:OneTimeFilter/>
                                       <dxl:BroadcastMotion InputSegments="0" OutputSegments="0,1,2">
                                         <dxl:Properties>
-                                          <dxl:Cost StartupCost="0" TotalCost="431.001133" Rows="3.000000" Width="8"/>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.001194" Rows="3.000000" Width="8"/>
                                         </dxl:Properties>
                                         <dxl:ProjList>
                                           <dxl:ProjElem ColId="122" Alias="ColRef_0122">
@@ -2729,7 +2729,7 @@ EXPLAIN CREATE TABLE test AS
                                         <dxl:SortingColumnList/>
                                         <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                           <dxl:Properties>
-                                            <dxl:Cost StartupCost="0" TotalCost="431.000703" Rows="1.000000" Width="8"/>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.000765" Rows="1.000000" Width="8"/>
                                           </dxl:Properties>
                                           <dxl:GroupingColumns/>
                                           <dxl:ProjList>
@@ -2747,7 +2747,7 @@ EXPLAIN CREATE TABLE test AS
                                           <dxl:Filter/>
                                           <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                                             <dxl:Properties>
-                                              <dxl:Cost StartupCost="0" TotalCost="431.000702" Rows="1.000000" Width="8"/>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.000762" Rows="3.000000" Width="8"/>
                                             </dxl:Properties>
                                             <dxl:ProjList>
                                               <dxl:ProjElem ColId="124" Alias="ColRef_0124">
@@ -2758,7 +2758,7 @@ EXPLAIN CREATE TABLE test AS
                                             <dxl:SortingColumnList/>
                                             <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                               <dxl:Properties>
-                                                <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="1.000000" Width="8"/>
+                                                <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="3.000000" Width="8"/>
                                               </dxl:Properties>
                                               <dxl:GroupingColumns/>
                                               <dxl:ProjList>
@@ -2807,7 +2807,7 @@ EXPLAIN CREATE TABLE test AS
                       </dxl:NestedLoopJoin>
                       <dxl:Materialize Eager="true">
                         <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="1324037.574315" Rows="1.000000" Width="24"/>
+                          <dxl:Cost StartupCost="0" TotalCost="1324037.637207" Rows="1.000000" Width="24"/>
                         </dxl:Properties>
                         <dxl:ProjList>
                           <dxl:ProjElem ColId="11" Alias="percentile_cont">
@@ -2823,7 +2823,7 @@ EXPLAIN CREATE TABLE test AS
                         <dxl:Filter/>
                         <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="1324037.574291" Rows="1.000000" Width="24"/>
+                            <dxl:Cost StartupCost="0" TotalCost="1324037.637183" Rows="1.000000" Width="24"/>
                           </dxl:Properties>
                           <dxl:GroupingColumns/>
                           <dxl:ProjList>
@@ -2876,7 +2876,7 @@ EXPLAIN CREATE TABLE test AS
                           <dxl:Filter/>
                           <dxl:Limit>
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="1324037.572275" Rows="99.999999" Width="20"/>
+                              <dxl:Cost StartupCost="0" TotalCost="1324037.635167" Rows="99.999999" Width="20"/>
                             </dxl:Properties>
                             <dxl:ProjList>
                               <dxl:ProjElem ColId="1" Alias="b">
@@ -2891,7 +2891,7 @@ EXPLAIN CREATE TABLE test AS
                             </dxl:ProjList>
                             <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                               <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="1324037.570275" Rows="99.999999" Width="20"/>
+                                <dxl:Cost StartupCost="0" TotalCost="1324037.633167" Rows="99.999999" Width="20"/>
                               </dxl:Properties>
                               <dxl:ProjList>
                                 <dxl:ProjElem ColId="1" Alias="b">
@@ -2910,7 +2910,7 @@ EXPLAIN CREATE TABLE test AS
                               </dxl:SortingColumnList>
                               <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                                 <dxl:Properties>
-                                  <dxl:Cost StartupCost="0" TotalCost="1324037.562821" Rows="99.999999" Width="20"/>
+                                  <dxl:Cost StartupCost="0" TotalCost="1324037.625714" Rows="99.999999" Width="20"/>
                                 </dxl:Properties>
                                 <dxl:ProjList>
                                   <dxl:ProjElem ColId="1" Alias="b">
@@ -2942,7 +2942,7 @@ EXPLAIN CREATE TABLE test AS
                                 </dxl:CTEConsumer>
                                 <dxl:Materialize Eager="false">
                                   <dxl:Properties>
-                                    <dxl:Cost StartupCost="0" TotalCost="431.001249" Rows="3.000000" Width="8"/>
+                                    <dxl:Cost StartupCost="0" TotalCost="431.001310" Rows="3.000000" Width="8"/>
                                   </dxl:Properties>
                                   <dxl:ProjList>
                                     <dxl:ProjElem ColId="89" Alias="ColRef_0089">
@@ -2952,11 +2952,11 @@ EXPLAIN CREATE TABLE test AS
                                   <dxl:Filter/>
                                   <dxl:Result>
                                     <dxl:Properties>
-                                      <dxl:Cost StartupCost="0" TotalCost="431.001241" Rows="3.000000" Width="8"/>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.001302" Rows="3.000000" Width="8"/>
                                     </dxl:Properties>
                                     <dxl:ProjList>
                                       <dxl:ProjElem ColId="89" Alias="ColRef_0089">
-                                        <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0">
+                                        <dxl:FuncExpr FuncId="0.1779.1.0" FuncRetSet="false" TypeMdid="0.20.1.0" FuncVariadic="false">
                                           <dxl:Ident ColId="88" ColName="ColRef_0088" TypeMdid="0.1700.1.0"/>
                                         </dxl:FuncExpr>
                                       </dxl:ProjElem>
@@ -2965,7 +2965,7 @@ EXPLAIN CREATE TABLE test AS
                                     <dxl:OneTimeFilter/>
                                     <dxl:BroadcastMotion InputSegments="0" OutputSegments="0,1,2">
                                       <dxl:Properties>
-                                        <dxl:Cost StartupCost="0" TotalCost="431.001133" Rows="3.000000" Width="8"/>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.001194" Rows="3.000000" Width="8"/>
                                       </dxl:Properties>
                                       <dxl:ProjList>
                                         <dxl:ProjElem ColId="88" Alias="ColRef_0088">
@@ -2976,7 +2976,7 @@ EXPLAIN CREATE TABLE test AS
                                       <dxl:SortingColumnList/>
                                       <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                         <dxl:Properties>
-                                          <dxl:Cost StartupCost="0" TotalCost="431.000703" Rows="1.000000" Width="8"/>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.000765" Rows="1.000000" Width="8"/>
                                         </dxl:Properties>
                                         <dxl:GroupingColumns/>
                                         <dxl:ProjList>
@@ -2994,7 +2994,7 @@ EXPLAIN CREATE TABLE test AS
                                         <dxl:Filter/>
                                         <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="0">
                                           <dxl:Properties>
-                                            <dxl:Cost StartupCost="0" TotalCost="431.000702" Rows="1.000000" Width="8"/>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.000762" Rows="3.000000" Width="8"/>
                                           </dxl:Properties>
                                           <dxl:ProjList>
                                             <dxl:ProjElem ColId="125" Alias="ColRef_0125">
@@ -3005,7 +3005,7 @@ EXPLAIN CREATE TABLE test AS
                                           <dxl:SortingColumnList/>
                                           <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                             <dxl:Properties>
-                                              <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="1.000000" Width="8"/>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.000673" Rows="3.000000" Width="8"/>
                                             </dxl:Properties>
                                             <dxl:GroupingColumns/>
                                             <dxl:ProjList>

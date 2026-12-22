@@ -108,6 +108,7 @@ public:
 		EcpIndexOnlyScanTupCostUnit,  // index only scan cost per tuple retrieving
 
 		EcpIndexCostConversionFactor,  // Cost conversion factor for Index & Index only scans
+		EcpHashAggMemLimit,	 // bytes a local hash aggregate can hold its groups in
 		EcpSentinel
 	};
 
@@ -286,6 +287,9 @@ private:
 
 	// Cost conversion factor for Index & Index only scan
 	static const CDouble DIndexCostConversionFactor;
+
+	// default bytes a local hash aggregate can hold its groups in
+	static const CDouble DHashAggMemLimitVal;
 
 public:
 	CCostModelParamsGPDB(CCostModelParamsGPDB &) = delete;

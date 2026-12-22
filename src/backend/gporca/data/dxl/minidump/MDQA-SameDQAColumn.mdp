@@ -346,7 +346,7 @@
     <dxl:Plan Id="0" SpaceSize="121">
       <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="583.692435" Rows="5.000000" Width="28"/>
+          <dxl:Cost StartupCost="0" TotalCost="583.695099" Rows="5.000000" Width="28"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="2" Alias="c">
@@ -368,7 +368,7 @@
         </dxl:SortingColumnList>
         <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="583.691806" Rows="5.000000" Width="28"/>
+            <dxl:Cost StartupCost="0" TotalCost="583.694470" Rows="5.000000" Width="28"/>
           </dxl:Properties>
           <dxl:GroupingColumns>
             <dxl:GroupingColumn ColId="2"/>
@@ -411,7 +411,7 @@
           <dxl:Filter/>
           <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="583.691677" Rows="11.250000" Width="16"/>
+              <dxl:Cost StartupCost="0" TotalCost="583.694341" Rows="11.250000" Width="16"/>
             </dxl:Properties>
             <dxl:GroupingColumns>
               <dxl:GroupingColumn ColId="2"/>
@@ -438,7 +438,7 @@
             <dxl:Filter/>
             <dxl:Sort SortDiscardDuplicates="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="583.691537" Rows="11.250000" Width="16"/>
+                <dxl:Cost StartupCost="0" TotalCost="583.694111" Rows="22.500000" Width="16"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="2" Alias="c">
@@ -460,7 +460,7 @@
               <dxl:LimitOffset/>
               <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="583.690265" Rows="11.250000" Width="16"/>
+                  <dxl:Cost StartupCost="0" TotalCost="583.690547" Rows="22.500000" Width="16"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="2" Alias="c">
@@ -482,7 +482,7 @@
                 </dxl:HashExprList>
                 <dxl:Result>
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="583.689983" Rows="11.250000" Width="16"/>
+                    <dxl:Cost StartupCost="0" TotalCost="583.689983" Rows="22.500000" Width="16"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="2" Alias="c">
@@ -499,7 +499,7 @@
                   <dxl:OneTimeFilter/>
                   <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="583.689983" Rows="11.250000" Width="16"/>
+                      <dxl:Cost StartupCost="0" TotalCost="583.689983" Rows="22.500000" Width="16"/>
                     </dxl:Properties>
                     <dxl:GroupingColumns>
                       <dxl:GroupingColumn ColId="2"/>

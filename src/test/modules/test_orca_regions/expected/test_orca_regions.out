@@ -1026,24 +1026,23 @@ SELECT * FROM e WHERE b = 1 ORDER BY a;
 
 -- randomly distributed: a join on its distribution key moves it
 EXPLAIN (COSTS OFF) SELECT count(*) FROM e JOIN t ON e.a = t.a;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Finalize Aggregate
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Hash Join
-                     Hash Cond: ((NULL::integer) = (NULL::integer))
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                           Hash Key: (NULL::integer)
-                           ->  Custom Scan (TestOrcaRegion)
-                                 Region: pass
-                                 ->  Seq Scan on e
-                     ->  Hash
-                           ->  Custom Scan (TestOrcaRegion)
-                                 Region: pass
-                                 ->  Seq Scan on t
+         ->  Hash Join
+               Hash Cond: ((NULL::integer) = (NULL::integer))
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (NULL::integer)
+                     ->  Custom Scan (TestOrcaRegion)
+                           Region: pass
+                           ->  Seq Scan on e
+               ->  Hash
+                     ->  Custom Scan (TestOrcaRegion)
+                           Region: pass
+                           ->  Seq Scan on t
  Optimizer: GPORCA
-(15 rows)
+(14 rows)
 
 SELECT count(*) FROM e JOIN t ON e.a = t.a;
  count 
@@ -1222,21 +1221,19 @@ SELECT a + 1 FROM e WHERE b = 1 ORDER BY 1;
 SET plan_cache_mode = force_generic_plan;
 PREPARE e_by_b(int) AS SELECT count(*), sum(a) FROM e WHERE b = $1;
 EXPLAIN (COSTS OFF, VERBOSE) EXECUTE e_by_b(1);
-                      QUERY PLAN                       
--------------------------------------------------------
- Finalize Aggregate
+                    QUERY PLAN                    
+--------------------------------------------------
+ Aggregate
    Output: count(), sum(a)
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         Output: (PARTIAL count()), (PARTIAL sum(a))
-         ->  Partial Aggregate
-               Output: PARTIAL count(), PARTIAL sum(a)
-               ->  Custom Scan (TestOrcaRegion)
-                     Output: a
-                     Filter: (e.b = $1)
-                     Region: read
+         Output: a
+         ->  Custom Scan (TestOrcaRegion)
+               Output: a
+               Filter: (e.b = $1)
+               Region: read
  Optimizer: GPORCA
  Settings: plan_cache_mode = 'force_generic_plan'
-(12 rows)
+(10 rows)
 
 EXECUTE e_by_b(1);
  count | sum 
@@ -1253,21 +1250,20 @@ EXECUTE e_by_b(2);
 DEALLOCATE e_by_b;
 RESET plan_cache_mode;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM e JOIN t ON e.a = t.a;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Finalize Aggregate
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Hash Join
-                     Hash Cond: (a = t.a)
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                           Hash Key: a
-                           ->  Custom Scan (TestOrcaRegion)
-                                 Region: read
-                     ->  Hash
-                           ->  Seq Scan on t
+         ->  Hash Join
+               Hash Cond: (a = t.a)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: a
+                     ->  Custom Scan (TestOrcaRegion)
+                           Region: read
+               ->  Hash
+                     ->  Seq Scan on t
  Optimizer: GPORCA
-(12 rows)
+(11 rows)
 
 SELECT count(*) FROM e JOIN t ON e.a = t.a;
  count 
@@ -1327,23 +1323,22 @@ SELECT count(*) FROM e WHERE b IN (SELECT d FROM u);
 -- (a subplan for a larger e)
 SET test_orca_regions.ext_rows = 1000;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM t WHERE a = 7 OR a IN (SELECT a FROM e WHERE b = 1);
-                                    QUERY PLAN                                     
------------------------------------------------------------------------------------
- Finalize Aggregate
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Result
-                     Filter: ((t.a = 7) OR (hashed SubPlan 1))
-                     ->  Seq Scan on t
-                     SubPlan 1
-                       ->  Result
-                             ->  Materialize
-                                   ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                                         ->  Custom Scan (TestOrcaRegion)
-                                               Filter: (b = 1)
-                                               Region: read
+         ->  Result
+               Filter: ((t.a = 7) OR (hashed SubPlan 1))
+               ->  Seq Scan on t
+               SubPlan 1
+                 ->  Result
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Custom Scan (TestOrcaRegion)
+                                         Filter: (b = 1)
+                                         Region: read
  Optimizer: GPORCA
-(14 rows)
+(13 rows)
 
 SELECT count(*) FROM t WHERE a = 7 OR a IN (SELECT a FROM e WHERE b = 1);
  count 
