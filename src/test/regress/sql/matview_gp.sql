@@ -149,3 +149,16 @@ SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM g
 REFRESH MATERIALIZED VIEW CONCURRENTLY mv_vol_dist;
 SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM gp_dist_random('mv_vol_dist');
 DROP MATERIALIZED VIEW mv_vol_dist;
+
+-- REFRESH ... CONCURRENTLY fills a table whose columns carry the matview's
+-- column names with a prefix; the matview itself keeps its column names.
+-- The matview is created in the transaction that refreshes it, so that its
+-- relcache entry stays until the commit in every build.
+BEGIN;
+CREATE MATERIALIZED VIEW mv_colname AS SELECT a, b FROM base WHERE a > 4 DISTRIBUTED BY (a);
+CREATE UNIQUE INDEX ON mv_colname (a);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_colname;
+SELECT * FROM mv_colname ORDER BY a;
+SELECT a, b FROM mv_colname ORDER BY a;
+COMMIT;
+DROP MATERIALIZED VIEW mv_colname;
