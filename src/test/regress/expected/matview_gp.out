@@ -271,3 +271,28 @@ SELECT count(*) = :nsegs * count(DISTINCT (a, r)) AS same_on_all_segments FROM g
 (1 row)
 
 DROP MATERIALIZED VIEW mv_vol_dist;
+-- REFRESH ... CONCURRENTLY fills a table whose columns carry the matview's
+-- column names with a prefix; the matview itself keeps its column names.
+-- The matview is created in the transaction that refreshes it, so that its
+-- relcache entry stays until the commit in every build.
+BEGIN;
+CREATE MATERIALIZED VIEW mv_colname AS SELECT a, b FROM base WHERE a > 4 DISTRIBUTED BY (a);
+CREATE UNIQUE INDEX ON mv_colname (a);
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_colname;
+NOTICE:  table doesn't have 'DISTRIBUTED BY' clause, defaulting to distribution columns from LIKE table
+SELECT * FROM mv_colname ORDER BY a;
+ a | b  
+---+----
+ 5 | 50
+ 6 | 60
+(2 rows)
+
+SELECT a, b FROM mv_colname ORDER BY a;
+ a | b  
+---+----
+ 5 | 50
+ 6 | 60
+(2 rows)
+
+COMMIT;
+DROP MATERIALIZED VIEW mv_colname;

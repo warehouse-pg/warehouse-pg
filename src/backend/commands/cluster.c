@@ -756,6 +756,13 @@ make_new_heap_with_colname(Oid OIDOldHeap, Oid NewTableSpace, Oid NewAccessMetho
 
 	if (colprefix != NULL)
 	{
+		/*
+		 * Name the new heap's columns in a copy.  OldHeapDesc is the old
+		 * heap's relcache descriptor, and the old heap keeps its column
+		 * names.
+		 */
+		OldHeapDesc = CreateTupleDescCopyConstr(OldHeapDesc);
+
 		for (int i = 0; i < OldHeapDesc->natts; i++)
 		{
 			Form_pg_attribute attr = TupleDescAttr(OldHeapDesc, i);
