@@ -161,6 +161,23 @@ cdbpath_cost_motion(PlannerInfo *root, CdbMotionPath *motionpath)
 
 
 /*
+ * Is 'root' the planner of an UPDATE or DELETE on a replicated table, or of
+ * a subquery of one?
+ */
+bool
+cdbpath_in_replicated_upd_del(PlannerInfo *root)
+{
+	PlannerInfo *r;
+
+	for (r = root; r != NULL; r = r->parent_root)
+	{
+		if (r->upd_del_replicated_table > 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * cdbpath_create_motion_path
  *    Returns a Path that delivers the subpath result to the
  *    given locus, or NULL if it can't be done.
