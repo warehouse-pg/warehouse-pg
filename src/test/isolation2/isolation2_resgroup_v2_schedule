@@ -34,6 +34,7 @@ test: resgroup/resgroup_io_limit
 # regression tests
 test: resgroup/resgroup_recreate
 test: resgroup/resgroup_functions
+test: resgroup/resgroup_idle_session
 
 # parallel tests
 #test: resgroup/restore_default_resgroup

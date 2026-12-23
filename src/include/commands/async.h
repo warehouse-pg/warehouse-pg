@@ -23,6 +23,7 @@
 #define NUM_NOTIFY_BUFFERS	8
 
 extern bool Trace_notify;
+extern bool in_process_notifies;
 extern volatile sig_atomic_t notifyInterruptPending;
 
 extern Size AsyncShmemSize(void);

@@ -32,6 +32,7 @@
 #include "cdb/cdbdispatchresult.h"
 #include "cdb/cdbdisp_query.h"
 #include "cdb/memquota.h"
+#include "commands/async.h"
 #include "commands/resgroupcmds.h"
 #include "commands/tablespace.h"
 #include "common/hashfn.h"
@@ -48,6 +49,7 @@
 #include "storage/proc.h"
 #include "storage/procarray.h"
 #include "storage/procsignal.h"
+#include "storage/sinval.h"
 #include "tcop/utility.h"
 #include "utils/builtins.h"
 #include "utils/memutils.h"
@@ -1519,13 +1521,23 @@ ShouldAssignResGroupOnCoordinator(void)
 	 *
 	 * Also bypass resource group when it's exiting.
 	 * Also bypass resource group when it's vacuum worker process.
+	 *
+	 * Also bypass resource group for the transactions a backend runs on its
+	 * own between client commands: to catch up on shared invalidation
+	 * messages, to send or deliver notifications, or to drop the temporary
+	 * tables of a session that was reset.  They do no work for a client
+	 * command, and a backend that waited for a slot there would not read the
+	 * next command of its client.
 	 */
 	return IsResGroupActivated() &&
 		IsNormalProcessingMode() &&
 		Gp_role == GP_ROLE_DISPATCH &&
 		!proc_exit_inprogress &&
 		!procIsWaiting(MyProc) &&
-		!IsAutoVacuumWorkerProcess();
+		!IsAutoVacuumWorkerProcess() &&
+		!in_process_catchup_event &&
+		!in_process_notifies &&
+		!in_drop_temp_tables_for_reset;
 }
 
 /*
