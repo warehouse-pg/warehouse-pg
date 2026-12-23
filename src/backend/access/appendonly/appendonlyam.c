@@ -2954,7 +2954,7 @@ appendonly_delete(AppendOnlyDeleteDesc aoDeleteDesc,
  * appendonly_insert_init
  *
  * 'segno' must be a segment that has been previously locked for this
- * transaction, by calling ChooseSegnoForWrite().
+ * transaction, by calling LockSegnoForWrite() or ChooseSegnoForWrite().
  *
  * before using appendonly_insert() to insert tuples we need to call
  * this function to initialize our varblock and bufferedAppend structures

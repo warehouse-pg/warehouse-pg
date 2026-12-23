@@ -306,6 +306,18 @@ lock_segno_for_write(Relation rel, int segno, bool unusable_ok)
 	return usable;
 }
 
+/*
+ * Lock an existing segfile for writing, or error out if it cannot be
+ * written to.
+ *
+ * Nothing in the server calls this; it is kept for extensions.
+ */
+void
+LockSegnoForWrite(Relation rel, int segno)
+{
+	(void) lock_segno_for_write(rel, segno, false);
+}
+
 int
 ChooseSegnoForWrite(Relation rel)
 {
