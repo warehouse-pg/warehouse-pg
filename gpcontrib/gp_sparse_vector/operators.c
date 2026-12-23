@@ -1163,6 +1163,48 @@ float8arr_hash(PG_FUNCTION_ARGS) {
  *
  * Note that the first time this is called, the state variable should be null.
  */
+/*
+ * svec_pivot() appends to a vector at its last run length, which it finds
+ * with the cursor of the index.  It leaves the cursor there itself, but a
+ * vector made elsewhere has the cursor at the start of the index, and may
+ * have no run lengths at all.  Return the vector with run lengths, and with
+ * the cursor on the last of them.
+ */
+static SvecType *
+svec_with_cursor_on_last_run(SvecType *svec)
+{
+	SparseData sdata = sdata_from_svec(svec);
+	char *i_ptr = sdata->index->data;
+	int cursor = sdata->index->cursor;
+
+	/* A vector that has no elements yet has no last run length either */
+	if (sdata->unique_value_count < 1)
+		return(svec);
+
+	if (i_ptr == NULL)
+	{
+		SparseData withindex = makeSparseDataCopy(sdata);
+
+		withindex->index = makeStringInfo();
+		for (int j=0;j<sdata->unique_value_count;j++)
+			append_to_rle_index(withindex->index,1);
+		/* A run length of one takes one byte */
+		withindex->index->cursor = withindex->index->len-1;
+		return(svec_from_sparsedata(withindex,true));
+	}
+
+	/* The last run length ends where the index ends */
+	if (cursor >= 0 && cursor < sdata->index->len &&
+		cursor + int8compstoragesize(i_ptr+cursor) == sdata->index->len)
+		return(svec);
+
+	cursor = 0;
+	for (int j=0;j<sdata->unique_value_count-1;j++)
+		cursor += int8compstoragesize(i_ptr+cursor);
+	sdata->index->cursor = cursor;
+	return(svec);
+}
+
 PG_FUNCTION_INFO_V1( svec_pivot );
 Datum
 svec_pivot(PG_FUNCTION_ARGS)
@@ -1181,7 +1223,16 @@ svec_pivot(PG_FUNCTION_ARGS)
 
 	if (! PG_ARGISNULL(0))
 	{
-		svec = PG_GETARG_SVECTYPE_P(0);
+		/*
+		 * An aggregate hands in its own state, and that is appended to in
+		 * place.  Anything else is somebody else's value, the column of a
+		 * table for one, so work on a copy of it.
+		 */
+		if (AggCheckCallContext(fcinfo, NULL))
+			svec = PG_GETARG_SVECTYPE_P(0);
+		else
+			svec = PG_GETARG_SVECTYPE_P_COPY(0);
+		svec = svec_with_cursor_on_last_run(svec);
 	} else {	//first call, construct a new svec
 		/*
 		 * Allocate space for the unique values and index
@@ -1208,6 +1259,14 @@ svec_pivot(PG_FUNCTION_ARGS)
 	{
 		svec = reallocSvec(svec);
 		sdata = sdata_from_svec(svec);
+	}
+	/* The number of elements is kept in an int */
+	if (sdata->total_value_count == INT_MAX)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("svec cannot have more than %d elements",
+						INT_MAX)));
 	}
 	/*
 	 * Now let's check to see if we're adding a new value or appending to the last
@@ -1442,7 +1501,8 @@ PG_FUNCTION_INFO_V1( float8arr_median);
 
 Datum
 float8arr_median(PG_FUNCTION_ARGS) {
-	ArrayType *array  = PG_GETARG_ARRAYTYPE_P(0);
+	/* The values get moved around, which has to happen in a copy */
+	ArrayType *array  = PG_GETARG_ARRAYTYPE_P_COPY(0);
 	SparseData sdata = sdata_uncompressed_from_float8arr_internal(array);
 	int index,median_index = (sdata->total_value_count-1)/2;
 
@@ -1463,7 +1523,8 @@ PG_FUNCTION_INFO_V1( svec_median);
 
 Datum
 svec_median(PG_FUNCTION_ARGS) {
-	SvecType *svec  = PG_GETARG_SVECTYPE_P(0);
+	/* The values get moved around, which has to happen in a copy */
+	SvecType *svec  = PG_GETARG_SVECTYPE_P_COPY(0);
 	SparseData sdata = sdata_from_svec(svec);
 	int index,median_index = (sdata->total_value_count-1)/2;
 	char *i_ptr;

@@ -174,5 +174,24 @@ SELECT '{}'::float8[] + '{5}'::float8[];
 SELECT vec_median('{}'::float8[]);
 SELECT gp_extract_feature_histogram('{}', '{one}');
 
+-- The median leaves the stored values the way they are
+CREATE TABLE svec_stored (a int, v svec, f float8[]) DISTRIBUTED BY (a);
+INSERT INTO svec_stored VALUES (1, '{1,2,3,4,5,6,7,8,9,10}:{9,1,5,3,8,2,7,4,6,0}',
+	'{39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20}');
+SELECT vec_median(v), vec_median(f) FROM svec_stored;
+SELECT v, f FROM svec_stored;
+-- and so does vec_pivot() outside of an aggregate
+SELECT vec_pivot(v, 0), vec_pivot(v, 1) FROM svec_stored;
+SELECT v FROM svec_stored;
+DROP TABLE svec_stored;
+-- vec_pivot() appends behind the last run length of a vector it did not
+-- build itself, also when that vector has no run lengths
+SELECT vec_pivot('{3,2}:{5,6}'::svec, 6), vec_pivot('{3,2}:{5,6}'::svec, 7);
+SELECT vec_pivot('{127,1,1}:{5,6,5}'::svec, 5), vec_sum(vec_pivot('{127,1,1}:{5,6,5}'::svec, 5));
+SELECT vec_pivot('{5}'::float8[] + '{1,2,3}'::float8[], 8), vec_pivot('{5}'::float8[] + '{1,2,3}'::float8[], 9);
+CREATE AGGREGATE svec_append (float8) (SFUNC = vec_pivot, STYPE = svec, INITCOND = '{127,1,1}:{5,6,5}');
+SELECT svec_append(a) FROM (VALUES (5::float8), (5), (6)) t(a);
+DROP AGGREGATE svec_append (float8);
+
 DROP EXTENSION gp_sparse_vector;
 RESET search_path;
