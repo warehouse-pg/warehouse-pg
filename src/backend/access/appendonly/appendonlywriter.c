@@ -72,6 +72,7 @@ typedef enum
 /*
  * local functions
  */
+static bool lock_segno_for_write(Relation rel, int segno, bool unusable_ok);
 static int choose_segno_internal(Relation rel, List *avoid_segnos, choose_segno_mode mode);
 static int choose_new_segfile(Relation rel, bool *used, List *avoid_segnos);
 static void get_aoseg_fields(Relation rel, Relation pg_aoseg_rel, HeapTuple tuple,
@@ -130,18 +131,25 @@ compare_candidates(const void *a, const void *b)
 }
 
 /*
- * Lock an existing segfile for writing.
+ * Lock an existing segfile for writing, creating its pg_aoseg entry if it
+ * has none.  Returns true once the segfile is locked for this transaction.
  *
  * The caller should ensure that the segfile is available for writing,
  * otherwise this will error out. Typical usage is to pass segno=0 on
  * a newly-created relation, e.g. in CREATE TABLE AS.
  *
+ * With 'unusable_ok', a segfile that cannot be written to is not an error
+ * when it is awaiting drop, of an old format, or has its pg_aoseg row locked
+ * or updated by another transaction: the function then returns false without
+ * locking anything.  None of these can be true of a segfile that this
+ * transaction created.  A full segfile is always an error.
+ *
  * The locking and logic for whether a segfile can be used is mostly
- * the same as in choose_segfile_internal(), but we already know which
+ * the same as in choose_segno_internal(), but we already know which
  * segfile we want.
  */
-void
-LockSegnoForWrite(Relation rel, int segno)
+static bool
+lock_segno_for_write(Relation rel, int segno, bool unusable_ok)
 {
 	Relation	pg_aoseg_rel;
 	TupleDesc	pg_aoseg_dsc;
@@ -151,10 +159,11 @@ LockSegnoForWrite(Relation rel, int segno)
 	Snapshot	appendOnlyMetaDataSnapshot;
 	Oid			segrelid;
 	bool		found = false;
+	bool		usable = true;
 
 	if (Debug_appendonly_print_segfile_choice)
 		ereport(LOG,
-				(errmsg("LockSegNoForWrite: Locking segno %d for append-only relation \"%s\"",
+				(errmsg("lock_segno_for_write: Locking segno %d for append-only relation \"%s\"",
 						segno, RelationGetRelationName(rel))));
 
 	/*
@@ -207,6 +216,14 @@ LockSegnoForWrite(Relation rel, int segno)
 		if (segno != this_segno)
 			continue;
 
+		if (unusable_ok &&
+			(state != AOSEG_STATE_DEFAULT ||
+			 formatversion != AOSegfileFormatVersion_GetLatest()))
+		{
+			usable = false;
+			break;
+		}
+
 		if (state != AOSEG_STATE_DEFAULT)
 			elog(ERROR, "segfile %d is in unexpected state %d", segno, state);
 
@@ -222,7 +239,11 @@ LockSegnoForWrite(Relation rel, int segno)
 		break;
 	}
 
-	if (!found)
+	if (!usable)
+	{
+		/* awaiting drop or of an old format, and the caller accepts that */
+	}
+	else if (!found)
 	{
 		/* create it! */
 		if (RelationIsAoRows(rel))
@@ -259,11 +280,21 @@ LockSegnoForWrite(Relation rel, int segno)
 								 &hufd);
 		if (BufferIsValid(buf))
 			ReleaseBuffer(buf);
-		if (result != TM_Ok)
+
+		/*
+		 * Another transaction holds the row lock, or has updated or deleted
+		 * the row since our snapshot was taken (VACUUM does both).
+		 */
+		if (unusable_ok &&
+			(result == TM_WouldBlock ||
+			 result == TM_Updated ||
+			 result == TM_Deleted))
+			usable = false;
+		else if (result != TM_Ok)
 			elog(ERROR, "could not lock segfile %d", segno);
 	}
 
-	/* OK, we have the aoseg tuple locked for us. */
+	/* If usable, we have the aoseg tuple locked for us. */
 	systable_endscan(aoscan);
 
 	UnlockRelationForExtension(rel, ExclusiveLock);
@@ -272,7 +303,19 @@ LockSegnoForWrite(Relation rel, int segno)
 
 	UnregisterSnapshot(appendOnlyMetaDataSnapshot);
 
-	/* success! */
+	return usable;
+}
+
+/*
+ * Lock an existing segfile for writing, or error out if it cannot be
+ * written to.
+ *
+ * Nothing in the server calls this; it is kept for extensions.
+ */
+void
+LockSegnoForWrite(Relation rel, int segno)
+{
+	(void) lock_segno_for_write(rel, segno, false);
 }
 
 int
@@ -329,6 +372,22 @@ ChooseSegnoForCompaction(Relation rel, List *avoid_segnos)
  * segno should be chosen for insert when the insert command is part of the
  * same transaction that created the table.  See
  * InsertInitialFastSequenceEntries for more details.
+ *
+ * The test is whether this transaction wrote the table's pg_class row.  That
+ * covers creating the table and giving it new storage (TRUNCATE, a rewrite),
+ * and also ALTER TABLE ADD COLUMN: when a write to a column-oriented table
+ * after it aborts, the segfile entry keeps the aborted column's vpinfo, which
+ * is only expected of segfile 0.  Other DDL that writes the pg_class row
+ * (GRANT, ...) passes as well, and segfile 0 is as good a choice as any then.
+ *
+ * Unless this transaction created the table, segfile 0 may be awaiting drop
+ * after a VACUUM or be of an old format, e.g. after GRANT, ADD COLUMN, or SET
+ * TABLESPACE, which copies segfile 0 as it is.  Its pg_aoseg row may also be
+ * locked by a VACUUM that is compacting it, or have been updated by one that
+ * this transaction's snapshot does not see.  choose_segno_internal() then
+ * falls back to the usual choice.  That is safe because only a segfile 0
+ * that predates this transaction can be in any of these states, and then
+ * the table's gp_fastsequence entries predate it as well.
  */
 static bool
 ShouldUseReservedSegno(Relation rel, choose_segno_mode mode)
@@ -401,12 +460,24 @@ choose_segno_internal(Relation rel, List *avoid_segnos, choose_segno_mode mode)
 
 	if (ShouldUseReservedSegno(rel, mode))
 	{
-		Assert(avoid_segnos == NIL);
-		if (Debug_appendonly_print_segfile_choice)
-			elog(LOG, "choose_segno_internal: chose RESERVED_SEGNO for wrie");
+		/*
+		 * A table created in this transaction must write to segfile 0.
+		 * Otherwise segfile 0 may be awaiting drop, of an old format, or in
+		 * use by another transaction (see ShouldUseReservedSegno); then
+		 * choose the usual way below.
+		 */
+		bool		unusable_ok = (rel->rd_createSubid == InvalidSubTransactionId);
 
-		LockSegnoForWrite(rel, RESERVED_SEGNO);
-		return RESERVED_SEGNO;
+		Assert(avoid_segnos == NIL);
+		if (lock_segno_for_write(rel, RESERVED_SEGNO, unusable_ok))
+		{
+			if (Debug_appendonly_print_segfile_choice)
+				elog(LOG, "choose_segno_internal: chose RESERVED_SEGNO for write");
+			return RESERVED_SEGNO;
+		}
+
+		if (Debug_appendonly_print_segfile_choice)
+			elog(LOG, "choose_segno_internal: RESERVED_SEGNO cannot be written to, choosing another segfile");
 	}
 
 	/*
