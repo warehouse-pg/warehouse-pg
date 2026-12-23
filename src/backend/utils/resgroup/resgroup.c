@@ -154,7 +154,7 @@ struct ResGroupData
 	volatile int	nRunningBypassed;	/* number of running trans in bypass mode */
 	int64			totalExecuted;		/* total number of executed trans */
 	int64			totalQueued;		/* total number of queued trans	*/
-	int64			totalQueuedTimeMs;	/* total queue time, in milliseconds */
+	int64			totalQueuedTimeUs;	/* total queue time, in microseconds */
 	PROC_QUEUE		waitProcs;			/* list of PGPROC objects waiting on this group */
 
 	bool			lockedForDrop;  	/* true if resource group is dropped but not committed yet */
@@ -914,13 +914,13 @@ ResGroupGetStat(Oid groupId, ResGroupStatType type)
 			break;
 		case RES_GROUP_STAT_TOTAL_QUEUE_TIME:
 			/*
-			 * Turn milliseconds in totalQueuedTimeMs into an Interval.
+			 * Turn microseconds in totalQueuedTimeUs into an Interval.
 			 *
 			 * Note: we only use the 'time' field. The user can call
 			 * justify_interval() if she wants.
 			 */
 			interval = (Interval *) palloc(sizeof(Interval));
-			interval->time = group->totalQueuedTimeMs * 1000;
+			interval->time = group->totalQueuedTimeUs;
 			interval->day = 0;
 			interval->month = 0;
 			result = IntervalPGetDatum(interval);
@@ -991,7 +991,7 @@ createGroup(Oid groupId, const ResGroupCaps *caps)
 	ProcQueueInit(&group->waitProcs);
 	group->totalExecuted = 0;
 	group->totalQueued = 0;
-	group->totalQueuedTimeMs = 0;
+	group->totalQueuedTimeUs = 0;
 	group->lockedForDrop = false;
 
 	return group;
@@ -1125,7 +1125,11 @@ groupGetSlot(ResGroupData *group)
 	ResGroupCaps		*caps;
 
 	Assert(LWLockHeldByMeInMode(ResGroupLock, LW_EXCLUSIVE));
-	Assert(Gp_role == GP_ROLE_DISPATCH);
+	/*
+	 * WHPG: not only the QD gets here.  An entrydb process that frees the
+	 * session's slot also gets a slot for the next waiter.
+	 */
+	Assert(IS_QUERY_DISPATCHER());
 	Assert(groupIsNotDropped(group));
 
 	caps = &group->caps;
@@ -1310,8 +1314,17 @@ groupAcquireSlot(ResGroupInfo *pGroupInfo, bool isMoveQuery)
 	 */
 	waitOnGroup(group, isMoveQuery);
 
+	/*
+	 * WHPG: the waker takes us off the queue before it sets resSlot, and holds
+	 * the lock for both.  waitOnGroup() returns as soon as we are off the
+	 * queue, so read resSlot under the lock, or we could miss our slot.
+	 */
+	LWLockAcquire(ResGroupLock, LW_EXCLUSIVE);
 	if (MyProc->resSlot == NULL)
+	{
+		LWLockRelease(ResGroupLock);
 		return NULL;
+	}
 
 	/*
 	 * The waking process has granted us a valid slot.
@@ -1319,7 +1332,6 @@ groupAcquireSlot(ResGroupInfo *pGroupInfo, bool isMoveQuery)
 	 */
 	slot = (ResGroupSlotData *) MyProc->resSlot;
 	MyProc->resSlot = NULL;
-	LWLockAcquire(ResGroupLock, LW_EXCLUSIVE);
 	addTotalQueueDuration(group);
 	group->totalExecuted++;
 	LWLockRelease(ResGroupLock);
@@ -1362,6 +1374,8 @@ wakeupSlots(ResGroupData *group, bool grant)
 		/* wake up one process in the wait queue */
 		waitProc = groupWaitQueuePop(group);
 
+		SIMPLE_FAULT_INJECTOR("resgroup_wakeup_before_set_slot");
+
 		waitProc->resSlot = slot;
 
 		procWakeup(waitProc);
@@ -1376,7 +1390,7 @@ addTotalQueueDuration(ResGroupData *group)
 	if (group == NULL)
 		return;
 
-	group->totalQueuedTimeMs += (groupWaitEnd - groupWaitStart);
+	group->totalQueuedTimeUs += (groupWaitEnd - groupWaitStart);
 }
 
 /*
@@ -2047,7 +2061,7 @@ groupWaitCancel(bool isMoveQuery)
 		 * Similar as groupReleaseSlot(), how many pending queries to
 		 * wake up depends on how many slots we can get.
 		 */
-		groupReleaseSlot(group, slot, false);
+		groupReleaseSlot(group, slot, isMoveQuery);
 		/*
 		 * Reset resource group slot for current session. Note MySessionState
 		 * could be reset as NULL in shmem_exit() before.

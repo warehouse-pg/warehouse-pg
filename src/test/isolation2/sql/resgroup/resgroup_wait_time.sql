@@ -19,7 +19,8 @@ select pg_sleep(2);
 2: end;
 3<:
 
-select total_queue_duration > '00:00:00' waited
+-- WHPG: check that the unit is right too, the wait is a bit over 2 seconds.
+select total_queue_duration between '1 second' and '1 minute' waited
 from gp_toolkit.gp_resgroup_status where groupname = 'rg_wait_time_test';
 
 3:end;
@@ -54,7 +55,8 @@ where rsgname = 'rg_wait_time_test' and wait_event_type = 'ResourceGroup';
 3<:
 3q:
 
-select total_queue_duration > '00:00:00' waited
+-- WHPG: check that the unit is right too, the wait is a bit over 2 seconds.
+select total_queue_duration between '1 second' and '1 minute' waited
 from gp_toolkit.gp_resgroup_status where groupname = 'rg_wait_time_test';
 
 -- clean up
