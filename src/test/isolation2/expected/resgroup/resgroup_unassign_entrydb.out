@@ -93,6 +93,86 @@ SET
 (1 row)
 2q: ... <quitting>
 
+-- WHPG: the entrydb process frees the slot last while another session waits for
+-- it, so entrydb gives the slot to that session. Only the planner uses entrydb
+-- for this query.
+ALTER RESOURCE GROUP rg_test SET concurrency 1;
+ALTER RESOURCE GROUP
+3: SET ROLE role_test;
+SET
+3: SET optimizer = off;
+SET
+SELECT gp_inject_fault('unassign_resgroup_end_qd', 'suspend', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+-- entrydb also passes this point when the query starts. Wait for that first.
+SELECT gp_inject_fault('unassign_resgroup_start_entrydb', 'skip', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+3&: SELECT * from gp_dist_random('gp_id'), pg_sleep(60);  <waiting ...>
+SELECT gp_wait_until_triggered_fault('unassign_resgroup_start_entrydb', 1, 1);
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:                      
+(1 row)
+SELECT gp_inject_fault('unassign_resgroup_start_entrydb', 'reset', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+SELECT gp_inject_fault('unassign_resgroup_start_entrydb', 'suspend', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'SELECT * from gp_dist_random%' ORDER BY xact_start LIMIT 1;
+ pg_terminate_backend 
+----------------------
+ t                    
+(1 row)
+SELECT gp_wait_until_triggered_fault('unassign_resgroup_end_qd', 1, 1);
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:                      
+(1 row)
+SELECT gp_wait_until_triggered_fault('unassign_resgroup_start_entrydb', 1, 1);
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:                      
+(1 row)
+4: SET ROLE role_test;
+SET
+4&: BEGIN;  <waiting ...>
+SELECT num_running, num_queueing FROM gp_toolkit.gp_resgroup_status WHERE groupname='rg_test';
+ num_running | num_queueing 
+-------------+--------------
+ 1           | 1            
+(1 row)
+SELECT gp_inject_fault('unassign_resgroup_start_entrydb', 'reset', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+4<:  <... completed>
+BEGIN
+SELECT gp_inject_fault('unassign_resgroup_end_qd', 'reset', 1);
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+4: END;
+COMMIT
+4q: ... <quitting>
+3<:  <... completed>
+FATAL:  terminating connection due to administrator command
+server closed the connection unexpectedly
+	This probably means the server terminated abnormally
+	before or while processing the request.
+
 -- Clean up
 DROP ROLE role_test;
 DROP ROLE
