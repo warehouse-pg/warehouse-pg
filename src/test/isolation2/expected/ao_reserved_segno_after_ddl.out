@@ -1,0 +1,396 @@
+-- A write in a transaction that wrote the table's pg_class row goes to the
+-- reserved segfile 0.  If the table was not created in this transaction,
+-- segfile 0 may be awaiting drop after a VACUUM (after GRANT, ADD COLUMN or
+-- SET TABLESPACE), or its pg_aoseg row may be locked or updated by a VACUUM;
+-- the write must then pick another segfile, not fail.
+
+CREATE EXTENSION IF NOT EXISTS gp_inject_fault;
+CREATE EXTENSION
+
+-- Row and column tables, created and loaded in one transaction, so their
+-- rows land in segfile 0.
+1: BEGIN;
+BEGIN
+1: CREATE TABLE ao_reserved_row (a int, b int) WITH (appendonly=true) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_row SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: CREATE TABLE ao_reserved_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_col SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: COMMIT;
+COMMIT
+1: DELETE FROM ao_reserved_row;
+DELETE 10
+1: DELETE FROM ao_reserved_col;
+DELETE 10
+
+-- VACUUM compacts segfile 0 but cannot drop it while session 2 holds a lock,
+-- so segfile 0 is left awaiting drop (state 2).
+2: BEGIN;
+BEGIN
+2: SELECT count(*) FROM ao_reserved_row;
+ count 
+-------
+ 0     
+(1 row)
+2: SELECT count(*) FROM ao_reserved_col;
+ count 
+-------
+ 0     
+(1 row)
+1: VACUUM ao_reserved_row;
+VACUUM
+1: VACUUM ao_reserved_col;
+VACUUM
+2: END;
+COMMIT
+1: SELECT segment_id, segno, state FROM gp_toolkit.__gp_aoseg('ao_reserved_row') WHERE segno = 0;
+ segment_id | segno | state 
+------------+-------+-------
+ 1          | 0     | 2     
+(1 row)
+1: SELECT segment_id, segno, column_num, state FROM gp_toolkit.__gp_aocsseg('ao_reserved_col') WHERE segno = 0;
+ segment_id | segno | column_num | state 
+------------+-------+------------+-------
+ 1          | 0     | 0          | 2     
+ 1          | 0     | 1          | 2     
+(2 rows)
+
+-- GRANT, then write, in one transaction.
+1: BEGIN;
+BEGIN
+1: GRANT SELECT ON ao_reserved_row TO public;
+GRANT
+1: INSERT INTO ao_reserved_row VALUES (1, 100);
+INSERT 0 1
+1: UPDATE ao_reserved_row SET b = b + 1 WHERE a = 1;
+UPDATE 1
+1: COMMIT;
+COMMIT
+
+-- ADD COLUMN (no rewrite), then write, in one transaction.
+1: BEGIN;
+BEGIN
+1: ALTER TABLE ao_reserved_row ADD COLUMN c int;
+ALTER TABLE
+1: INSERT INTO ao_reserved_row VALUES (1, 200, 2);
+INSERT 0 1
+1: DELETE FROM ao_reserved_row WHERE b = 200;
+DELETE 1
+1: COMMIT;
+COMMIT
+1: BEGIN;
+BEGIN
+1: ALTER TABLE ao_reserved_col ADD COLUMN c int;
+ALTER TABLE
+1: INSERT INTO ao_reserved_col VALUES (1, 300, 3);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+
+-- The writes went to a new segfile; segfile 0 is still awaiting drop.
+1: SELECT * FROM ao_reserved_row;
+ a | b   | c 
+---+-----+---
+ 1 | 101 |   
+(1 row)
+1: SELECT * FROM ao_reserved_col;
+ a | b   | c 
+---+-----+---
+ 1 | 300 | 3 
+(1 row)
+1: SELECT segment_id, segno, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aoseg('ao_reserved_row') ORDER BY segment_id, segno;
+ segment_id | segno | has_rows | state 
+------------+-------+----------+-------
+ 1          | 0     | t        | 2     
+ 1          | 1     | t        | 1     
+(2 rows)
+1: SELECT segment_id, segno, column_num, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aocsseg('ao_reserved_col') ORDER BY segment_id, segno, column_num;
+ segment_id | segno | column_num | has_rows | state 
+------------+-------+------------+----------+-------
+ 1          | 0     | 0          | t        | 2     
+ 1          | 0     | 1          | t        | 2     
+ 1          | 0     | 2          | t        | 2     
+ 1          | 1     | 0          | t        | 1     
+ 1          | 1     | 1          | t        | 1     
+ 1          | 1     | 2          | t        | 1     
+(6 rows)
+
+-- SET TABLESPACE gives the table a new relfilenode but copies segfile 0 as it
+-- is, still awaiting drop: the write in the same transaction picks another
+-- segfile.
+!\retcode rm -rf /tmp/ao_reserved_segno_tblspace;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+!\retcode mkdir -p /tmp/ao_reserved_segno_tblspace;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+1: CREATE TABLESPACE ao_reserved_segno_tblspace LOCATION '/tmp/ao_reserved_segno_tblspace';
+CREATE TABLESPACE
+1: BEGIN;
+BEGIN
+1: ALTER TABLE ao_reserved_row SET TABLESPACE ao_reserved_segno_tblspace;
+ALTER TABLE
+1: INSERT INTO ao_reserved_row VALUES (1, 210, 21);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: BEGIN;
+BEGIN
+1: ALTER TABLE ao_reserved_col SET TABLESPACE ao_reserved_segno_tblspace;
+ALTER TABLE
+1: INSERT INTO ao_reserved_col VALUES (1, 310, 31);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT * FROM ao_reserved_row ORDER BY b;
+ a | b   | c  
+---+-----+----
+ 1 | 101 |    
+ 1 | 210 | 21 
+(2 rows)
+1: SELECT * FROM ao_reserved_col ORDER BY b;
+ a | b   | c  
+---+-----+----
+ 1 | 300 | 3  
+ 1 | 310 | 31 
+(2 rows)
+1: SELECT segment_id, segno, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aoseg('ao_reserved_row') ORDER BY segment_id, segno;
+ segment_id | segno | has_rows | state 
+------------+-------+----------+-------
+ 1          | 0     | t        | 2     
+ 1          | 1     | t        | 1     
+(2 rows)
+1: SELECT segment_id, segno, column_num, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aocsseg('ao_reserved_col') ORDER BY segment_id, segno, column_num;
+ segment_id | segno | column_num | has_rows | state 
+------------+-------+------------+----------+-------
+ 1          | 0     | 0          | t        | 2     
+ 1          | 0     | 1          | t        | 2     
+ 1          | 0     | 2          | t        | 2     
+ 1          | 1     | 0          | t        | 1     
+ 1          | 1     | 1          | t        | 1     
+ 1          | 1     | 2          | t        | 1     
+(6 rows)
+
+-- Writes that follow new storage in the same transaction still use segfile 0.
+1: BEGIN;
+BEGIN
+1: TRUNCATE ao_reserved_row;
+TRUNCATE TABLE
+1: INSERT INTO ao_reserved_row VALUES (1, 400, 4);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT segment_id, segno, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aoseg('ao_reserved_row') ORDER BY segment_id, segno;
+ segment_id | segno | has_rows | state 
+------------+-------+----------+-------
+ 1          | 0     | t        | 1     
+(1 row)
+1: BEGIN;
+BEGIN
+1: CREATE TABLE ao_reserved_ctas WITH (appendonly=true) AS SELECT * FROM ao_reserved_row DISTRIBUTED BY (a);
+SELECT 1
+1: INSERT INTO ao_reserved_ctas VALUES (1, 500, 5);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT segment_id, segno, tupcount, state FROM gp_toolkit.__gp_aoseg('ao_reserved_ctas') ORDER BY segment_id, segno;
+ segment_id | segno | tupcount | state 
+------------+-------+----------+-------
+ 1          | 0     | 2        | 1     
+(1 row)
+
+-- Segfile 0 can also look usable while a VACUUM that is compacting it holds
+-- the lock on its pg_aoseg row.
+1: BEGIN;
+BEGIN
+1: CREATE TABLE ao_reserved_busy_row (a int, b int) WITH (appendonly=true) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_busy_row SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: CREATE TABLE ao_reserved_busy_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_busy_col SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: COMMIT;
+COMMIT
+1: DELETE FROM ao_reserved_busy_row;
+DELETE 10
+1: DELETE FROM ao_reserved_busy_col;
+DELETE 10
+1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'suspend', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+2&: VACUUM ao_reserved_busy_row;  <waiting ...>
+1: SELECT gp_wait_until_triggered_fault('vacuum_ao_after_compact', 1, dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:                      
+(1 row)
+1: BEGIN;
+BEGIN
+1: GRANT SELECT ON ao_reserved_busy_row TO public;
+GRANT
+1: INSERT INTO ao_reserved_busy_row VALUES (1, 100);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'reset', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+2<:  <... completed>
+VACUUM
+1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'suspend', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+2&: VACUUM ao_reserved_busy_col;  <waiting ...>
+1: SELECT gp_wait_until_triggered_fault('vacuum_ao_after_compact', 1, dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:                      
+(1 row)
+1: BEGIN;
+BEGIN
+1: GRANT SELECT ON ao_reserved_busy_col TO public;
+GRANT
+1: INSERT INTO ao_reserved_busy_col VALUES (1, 100);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'reset', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = 1;
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+2<:  <... completed>
+VACUUM
+1: SELECT * FROM ao_reserved_busy_row;
+ a | b   
+---+-----
+ 1 | 100 
+(1 row)
+1: SELECT * FROM ao_reserved_busy_col;
+ a | b   
+---+-----
+ 1 | 100 
+(1 row)
+1: SELECT segment_id, segno, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aoseg('ao_reserved_busy_row') ORDER BY segment_id, segno;
+ segment_id | segno | has_rows | state 
+------------+-------+----------+-------
+ 1          | 0     | f        | 1     
+ 1          | 1     | f        | 1     
+ 1          | 2     | t        | 1     
+(3 rows)
+1: SELECT segment_id, segno, column_num, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aocsseg('ao_reserved_busy_col') ORDER BY segment_id, segno, column_num;
+ segment_id | segno | column_num | has_rows | state 
+------------+-------+------------+----------+-------
+ 1          | 0     | 0          | f        | 1     
+ 1          | 0     | 1          | f        | 1     
+ 1          | 1     | 0          | f        | 1     
+ 1          | 1     | 1          | f        | 1     
+ 1          | 2     | 0          | t        | 1     
+ 1          | 2     | 1          | t        | 1     
+(6 rows)
+
+-- A REPEATABLE READ transaction still sees the pg_aoseg row that segfile 0
+-- had before a later VACUUM updated it.
+1: BEGIN;
+BEGIN
+1: CREATE TABLE ao_reserved_snap_row (a int, b int) WITH (appendonly=true) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_snap_row SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: CREATE TABLE ao_reserved_snap_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+1: INSERT INTO ao_reserved_snap_col SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+1: COMMIT;
+COMMIT
+1: DELETE FROM ao_reserved_snap_row;
+DELETE 10
+1: DELETE FROM ao_reserved_snap_col;
+DELETE 10
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM ao_reserved_snap_row;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM ao_reserved_snap_col;
+ count 
+-------
+ 0     
+(1 row)
+2: VACUUM ao_reserved_snap_row;
+VACUUM
+2: VACUUM ao_reserved_snap_col;
+VACUUM
+1: GRANT SELECT ON ao_reserved_snap_row TO public;
+GRANT
+1: INSERT INTO ao_reserved_snap_row VALUES (1, 200);
+INSERT 0 1
+1: GRANT SELECT ON ao_reserved_snap_col TO public;
+GRANT
+1: INSERT INTO ao_reserved_snap_col VALUES (1, 200);
+INSERT 0 1
+1: COMMIT;
+COMMIT
+1: SELECT * FROM ao_reserved_snap_row;
+ a | b   
+---+-----
+ 1 | 200 
+(1 row)
+1: SELECT * FROM ao_reserved_snap_col;
+ a | b   
+---+-----
+ 1 | 200 
+(1 row)
+1: SELECT segment_id, segno, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aoseg('ao_reserved_snap_row') ORDER BY segment_id, segno;
+ segment_id | segno | has_rows | state 
+------------+-------+----------+-------
+ 1          | 0     | t        | 2     
+ 1          | 1     | f        | 1     
+ 1          | 2     | t        | 1     
+(3 rows)
+1: SELECT segment_id, segno, column_num, tupcount > 0 AS has_rows, state FROM gp_toolkit.__gp_aocsseg('ao_reserved_snap_col') ORDER BY segment_id, segno, column_num;
+ segment_id | segno | column_num | has_rows | state 
+------------+-------+------------+----------+-------
+ 1          | 0     | 0          | t        | 2     
+ 1          | 0     | 1          | t        | 2     
+ 1          | 1     | 0          | f        | 1     
+ 1          | 1     | 1          | f        | 1     
+ 1          | 2     | 0          | t        | 1     
+ 1          | 2     | 1          | t        | 1     
+(6 rows)
+
+1: DROP TABLE ao_reserved_row;
+DROP TABLE
+1: DROP TABLE ao_reserved_col;
+DROP TABLE
+1: DROP TABLE ao_reserved_ctas;
+DROP TABLE
+1: DROP TABLE ao_reserved_busy_row;
+DROP TABLE
+1: DROP TABLE ao_reserved_busy_col;
+DROP TABLE
+1: DROP TABLE ao_reserved_snap_row;
+DROP TABLE
+1: DROP TABLE ao_reserved_snap_col;
+DROP TABLE
+-- Keep the (now empty) directory: a mirror that replays the CREATE TABLESPACE
+-- again after a restart needs it.
+1: DROP TABLESPACE ao_reserved_segno_tblspace;
+DROP TABLESPACE
