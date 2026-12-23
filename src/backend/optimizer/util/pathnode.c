@@ -3685,6 +3685,28 @@ calc_non_nestloop_required_outer(Path *outer_path, Path *inner_path)
 }
 
 /*
+ * join_has_volatile_quals_on_replicated_target
+ *		Does this join hold the target of an UPDATE or DELETE on a replicated
+ *		table, on every segment, with volatile join clauses?
+ *
+ * Every segment would evaluate the clauses for itself and the copies of the
+ * table would come to differ, so turn_volatile_seggen_to_singleqe() refuses
+ * such a path.  The join creators just do not build it: another join order
+ * may evaluate the clauses before the target is joined.
+ */
+static bool
+join_has_volatile_quals_on_replicated_target(PlannerInfo *root, Path *path,
+											 List *joinrestrictinfo)
+{
+	return root->upd_del_replicated_table > 0 &&
+		bms_is_member(root->upd_del_replicated_table, path->parent->relids) &&
+		(CdbPathLocus_IsSegmentGeneral(path->locus) ||
+		 CdbPathLocus_IsGeneral(path->locus) ||
+		 CdbPathLocus_IsReplicated(path->locus)) &&
+		contain_volatile_functions((Node *) joinrestrictinfo);
+}
+
+/*
  * create_nestloop_path
  *	  Creates a pathnode corresponding to a nestloop join between two
  *	  relations.
@@ -4061,6 +4083,10 @@ create_mergejoin_path(PlannerInfo *root,
 	/*
 	 * See the comments at the end of create_nestloop_path.
 	 */
+	if (join_has_volatile_quals_on_replicated_target(root, (Path *) pathnode,
+													  pathnode->jpath.joinrestrictinfo))
+		return NULL;
+
 	return turn_volatile_seggen_to_singleqe(root,
 											(Path *) pathnode,
 											(Node *) (pathnode->jpath.joinrestrictinfo));
@@ -4248,6 +4274,10 @@ create_hashjoin_path(PlannerInfo *root,
 	/*
 	 * See the comments at the end of create_nestloop_path.
 	 */
+	if (join_has_volatile_quals_on_replicated_target(root, (Path *) pathnode,
+													  pathnode->jpath.joinrestrictinfo))
+		return NULL;
+
 	return turn_volatile_seggen_to_singleqe(root,
 											(Path *) pathnode,
 											(Node *) (pathnode->jpath.joinrestrictinfo));

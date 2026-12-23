@@ -244,6 +244,10 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 				bring_to_outer_query(root, rel, NIL);
 			}
 
+			/* likewise when the rel is left without a path */
+			if (rel->pathlist == NIL)
+				report_replicated_dml_refusal(root);
+
 			/* Find and save the cheapest paths for this rel */
 			set_cheapest(rel);
 
@@ -257,7 +261,11 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 	 * We should have a single rel at the final level.
 	 */
 	if (root->join_rel_level[levels_needed] == NIL)
+	{
+		/* a clearer message, if a replicated DML target is the reason */
+		report_replicated_dml_refusal(root);
 		elog(ERROR, "failed to build any %d-way joins", levels_needed);
+	}
 	Assert(list_length(root->join_rel_level[levels_needed]) == 1);
 
 	rel = (RelOptInfo *) linitial(root->join_rel_level[levels_needed]);
@@ -891,22 +899,79 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 	/*
 	 * The target of an UPDATE/DELETE on a replicated table is scanned on
 	 * every segment, and the rels it joins are brought to it with a Motion.
-	 * A LATERAL item cannot take its parameters across that Motion.  So the
-	 * target joins only a rel whose LATERAL references are all satisfied
-	 * inside that rel; a LATERAL item is joined with the rels it refers to
-	 * first.
+	 * A LATERAL item cannot take its parameters across that Motion.  So a
+	 * LATERAL item is joined with the rels it refers to first, and the
+	 * result, evaluated once, is brought to the target: the target does not
+	 * join a rel that still has LATERAL references to satisfy.
+	 *
+	 * The exception is a rel that cannot be evaluated before the target is
+	 * joined:
+	 *
+	 * - one that refers to the target itself;
+	 * - one on the nullable or inner side of an outer join or semi-join
+	 *   whose other side needs the target;
+	 * - one that refers to a rel which, in this join search, only comes
+	 *   joined with the target already, because the join order is fixed
+	 *   (join_collapse_limit).
+	 *
+	 * Such a rel runs on every segment below the join that holds the target,
+	 * so its parameters cross no Motion.  It joins once everything it refers
+	 * to has been joined to the target.
+	 *
+	 * Every segment then computes the rel for itself, from rows that reach
+	 * it in an order of its own.  A subquery whose result depends on that
+	 * order would give the segments different rows and leave the copies of
+	 * the target different, so it is not let through.
 	 */
 	if (root->upd_del_replicated_table > 0)
 	{
+		Index		target_relid = root->upd_del_replicated_table;
+		RelOptInfo *target = NULL;
 		RelOptInfo *other = NULL;
 
-		if (bms_is_member(root->upd_del_replicated_table, rel1->relids))
+		if (bms_is_member(target_relid, rel1->relids))
+		{
+			target = rel1;
 			other = rel2;
-		else if (bms_is_member(root->upd_del_replicated_table, rel2->relids))
+		}
+		else if (bms_is_member(target_relid, rel2->relids))
+		{
+			target = rel2;
 			other = rel1;
+		}
 
 		if (other != NULL && other->lateral_relids != NULL)
-			return false;
+		{
+			bool		after_target;
+
+			after_target = bms_is_member(target_relid, other->lateral_relids);
+			foreach(l, root->join_info_list)
+			{
+				SpecialJoinInfo *sjinfo = (SpecialJoinInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_subset(other->relids, sjinfo->syn_righthand) &&
+					bms_is_member(target_relid, sjinfo->min_lefthand))
+					after_target = true;
+			}
+			foreach(l, root->initial_rels)
+			{
+				RelOptInfo *initial = (RelOptInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_member(target_relid, initial->relids) &&
+					bms_overlap(initial->relids, other->lateral_relids))
+					after_target = true;
+			}
+
+			if (!after_target ||
+				!bms_is_subset(other->lateral_relids, target->relids) ||
+				rel_differs_between_segments(root, other) ||
+				rel_has_single_process_member(root, other))
+				return false;
+		}
 	}
 
 	/* Otherwise, it's a valid join */

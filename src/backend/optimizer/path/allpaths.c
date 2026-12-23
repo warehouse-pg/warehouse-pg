@@ -3721,6 +3721,10 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 				bring_to_outer_query(root, rel, NIL);
 			}
 
+			/* likewise when the rel is left without a path */
+			if (rel->pathlist == NIL)
+				report_replicated_dml_refusal(root);
+
 			/* Find and save the cheapest paths for this rel */
 			set_cheapest(rel);
 
@@ -3734,7 +3738,11 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 	 * We should have a single rel at the final level.
 	 */
 	if (root->join_rel_level[levels_needed] == NIL)
+	{
+		/* a clearer message, if a replicated DML target is the reason */
+		report_replicated_dml_refusal(root);
 		elog(ERROR, "failed to build any %d-way joins", levels_needed);
+	}
 	Assert(list_length(root->join_rel_level[levels_needed]) == 1);
 
 	rel = (RelOptInfo *) linitial(root->join_rel_level[levels_needed]);

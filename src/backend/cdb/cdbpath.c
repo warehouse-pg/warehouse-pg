@@ -177,6 +177,7 @@ cdbpath_in_replicated_upd_del(PlannerInfo *root)
 	return false;
 }
 
+
 /*
  * cdbpath_create_motion_path
  *    Returns a Path that delivers the subpath result to the
@@ -1370,6 +1371,24 @@ broadcast_outer_query_rel(PlannerInfo *root, CdbpathMfjRel *rel, int numsegments
 }
 
 /*
+ * Does a rel that has OuterQuery locus take its parameters from 'target', the
+ * target of an UPDATE/DELETE on a replicated table?
+ *
+ * Such a rel cannot be evaluated once and broadcast: it has a different
+ * result for each row of the target.  It does not have to move either.  It
+ * runs below the target's scan on every segment, like a correlated SubPlan,
+ * and the Motions inside it deliver its rows to that segment.
+ */
+static bool
+outer_query_rel_runs_below_target(CdbpathMfjRel *rel, CdbpathMfjRel *target)
+{
+	Relids		required_outer = PATH_REQ_OUTER(rel->path);
+
+	return !bms_is_empty(required_outer) &&
+		bms_is_subset(required_outer, target->path->parent->relids);
+}
+
+/*
  * cdbpath_motion_for_join
  *
  * Decides where a join should be done.  Adds Motion operators atop
@@ -1628,7 +1647,9 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		 * Except the target of an UPDATE/DELETE on a replicated table: the
 		 * copies of a replicated table do not share ctids, so every segment
 		 * has to scan its own copy.  The OuterQuery side is evaluated once
-		 * and broadcast to the target instead.
+		 * and broadcast to the target instead, unless it is the inner side
+		 * and takes its parameters from the target: then it stays where it
+		 * is and runs for each row of the target.
 		 */
 		if (CdbPathLocus_IsOuterQuery(outer.locus))
 		{
@@ -1645,6 +1666,9 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		{
 			if (is_upd_del_replicated_target(root, &outer))
 			{
+				if (outer_query_rel_runs_below_target(&inner, &outer))
+					return outer.locus;
+
 				if (!broadcast_outer_query_rel(root, &inner,
 											   CdbPathLocus_NumSegments(outer.locus)))
 					goto fail;
@@ -3564,3 +3588,191 @@ get_allow_append_initplan_for_function_scan()
 {
 	return allow_append_initplan_for_function_scan;
 }
+
+/*
+ * Worker of cdbpath_contains_motion() and cdbpath_contains_inner_motion():
+ * with 'inner_only', a Motion to the outer query does not count.
+ */
+static bool
+contains_motion_walker(Path *path, bool inner_only)
+{
+	ListCell   *lc;
+
+	if (path == NULL)
+		return false;
+
+	switch (nodeTag(path))
+	{
+		case T_CdbMotionPath:
+			{
+				/*
+				 * A Motion to the outer query brings the rows to wherever
+				 * the subquery is evaluated; what is below it runs once.
+				 */
+				if (inner_only && CdbPathLocus_IsOuterQuery(path->locus))
+					return false;
+				return true;
+			}
+
+			/* Scans and other leaves: nothing below them. */
+		case T_Path:
+		case T_AppendOnlyPath:
+		case T_AOCSPath:
+		case T_ExternalPath:
+		case T_IndexPath:
+		case T_BitmapHeapPath:
+		case T_BitmapAndPath:
+		case T_BitmapOrPath:
+		case T_TidPath:
+		case T_GroupResultPath:
+			return false;
+
+		case T_ForeignPath:
+			return contains_motion_walker(((ForeignPath *) path)->fdw_outerpath, inner_only);
+
+		case T_CustomPath:
+			foreach(lc, ((CustomPath *) path)->custom_paths)
+			{
+				if (contains_motion_walker((Path *) lfirst(lc), inner_only))
+					return true;
+			}
+			return false;
+
+		case T_NestPath:
+		case T_MergePath:
+		case T_HashPath:
+			return contains_motion_walker(((JoinPath *) path)->outerjoinpath, inner_only) ||
+				contains_motion_walker(((JoinPath *) path)->innerjoinpath, inner_only);
+
+		case T_AppendPath:
+			foreach(lc, ((AppendPath *) path)->subpaths)
+			{
+				if (contains_motion_walker((Path *) lfirst(lc), inner_only))
+					return true;
+			}
+			return false;
+
+		case T_MergeAppendPath:
+			foreach(lc, ((MergeAppendPath *) path)->subpaths)
+			{
+				if (contains_motion_walker((Path *) lfirst(lc), inner_only))
+					return true;
+			}
+			return false;
+
+		case T_SetOpPath:
+			return contains_motion_walker(((SetOpPath *) path)->subpath, inner_only);
+
+		case T_RecursiveUnionPath:
+			return contains_motion_walker(((RecursiveUnionPath *) path)->leftpath, inner_only) ||
+				contains_motion_walker(((RecursiveUnionPath *) path)->rightpath, inner_only);
+
+		case T_MinMaxAggPath:
+			foreach(lc, ((MinMaxAggPath *) path)->mmaggregates)
+			{
+				MinMaxAggInfo *mminfo = (MinMaxAggInfo *) lfirst(lc);
+
+				if (contains_motion_walker(mminfo->path, inner_only))
+					return true;
+			}
+			return false;
+
+		case T_CtePath:
+			{
+				CtePath    *ctepath = (CtePath *) path;
+
+				/*
+				 * A shared CTE reference does not carry its producer's path.
+				 * Assume the producer may contain a Motion, as
+				 * create_ctescan_path() does for motionHazard.
+				 */
+				if (ctepath->subpath == NULL)
+					return true;
+				return contains_motion_walker(ctepath->subpath, inner_only);
+			}
+
+		case T_PartitionSelectorPath:
+			return contains_motion_walker(((PartitionSelectorPath *) path)->subpath, inner_only);
+		case T_SubqueryScanPath:
+			return contains_motion_walker(((SubqueryScanPath *) path)->subpath, inner_only);
+		case T_TableFunctionScanPath:
+			return contains_motion_walker(((TableFunctionScanPath *) path)->subpath, inner_only);
+		case T_MaterialPath:
+			return contains_motion_walker(((MaterialPath *) path)->subpath, inner_only);
+		case T_GatherPath:
+			return contains_motion_walker(((GatherPath *) path)->subpath, inner_only);
+		case T_GatherMergePath:
+			return contains_motion_walker(((GatherMergePath *) path)->subpath, inner_only);
+		case T_ProjectionPath:
+			return contains_motion_walker(((ProjectionPath *) path)->subpath, inner_only);
+		case T_ProjectSetPath:
+			return contains_motion_walker(((ProjectSetPath *) path)->subpath, inner_only);
+		case T_SortPath:
+			return contains_motion_walker(((SortPath *) path)->subpath, inner_only);
+		case T_GroupPath:
+			return contains_motion_walker(((GroupPath *) path)->subpath, inner_only);
+		case T_UniquePath:
+			return contains_motion_walker(((UniquePath *) path)->subpath, inner_only);
+		case T_UpperUniquePath:
+			return contains_motion_walker(((UpperUniquePath *) path)->subpath, inner_only);
+		case T_AggPath:
+			return contains_motion_walker(((AggPath *) path)->subpath, inner_only);
+		case T_GroupingSetsPath:
+			return contains_motion_walker(((GroupingSetsPath *) path)->subpath, inner_only);
+		case T_WindowAggPath:
+			return contains_motion_walker(((WindowAggPath *) path)->subpath, inner_only);
+		case T_WindowTopNPath:
+			return contains_motion_walker(((WindowTopNPath *) path)->subpath, inner_only);
+		case T_TupleSplitPath:
+			return contains_motion_walker(((TupleSplitPath *) path)->subpath, inner_only);
+		case T_LockRowsPath:
+			return contains_motion_walker(((LockRowsPath *) path)->subpath, inner_only);
+		case T_SplitUpdatePath:
+			return contains_motion_walker(((SplitUpdatePath *) path)->subpath, inner_only);
+		case T_ModifyTablePath:
+			foreach(lc, ((ModifyTablePath *) path)->subpaths)
+			{
+				if (contains_motion_walker((Path *) lfirst(lc), inner_only))
+					return true;
+			}
+			return false;
+		case T_LimitPath:
+			return contains_motion_walker(((LimitPath *) path)->subpath, inner_only);
+
+		default:
+
+			/*
+			 * An unknown path type: assume it may contain a Motion. The
+			 * worst case is a Motion that was not strictly needed.
+			 */
+			return true;
+	}
+}
+
+/*
+ * Does the path tree contain a Motion?
+ *
+ * A path that receives rows through a Motion is tied to the slice layout
+ * that Motion implies: its receiver runs in one particular gang. Callers
+ * use this to decide whether a path may be re-homed to another locus by
+ * relabelling alone, or whether that needs a Motion of its own.
+ */
+bool
+cdbpath_contains_motion(Path *path)
+{
+	return contains_motion_walker(path, false);
+}
+
+/*
+ * Does the path tree contain a Motion other than one to the outer query?
+ *
+ * Such a Motion brings its rows to one fixed place.  A subquery that holds
+ * one cannot be evaluated by every segment for itself.
+ */
+bool
+cdbpath_contains_inner_motion(Path *path)
+{
+	return contains_motion_walker(path, true);
+}
+
+
