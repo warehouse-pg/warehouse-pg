@@ -34,6 +34,7 @@
 #include "cdb/cdbvars.h"
 #include "executor/spi.h"
 #include "nodes/makefuncs.h"
+#include "miscadmin.h"
 #include "utils/acl.h"
 #include "utils/lsyscache.h"
 #include "utils/snapmgr.h"
@@ -1195,6 +1196,22 @@ gp_aocsseg_internal(PG_FUNCTION_ARGS, Oid aocsRelOid)
 		context->aocsRelOid = aocsRelOid;
 
 		aocsRel = heap_open(aocsRelOid, AccessShareLock);
+
+		/*
+		 * Require SELECT privilege on the table.  These diagnostics report the
+		 * table's append-optimized storage metadata (row counts and per-segment
+		 * state) -- table-level information, not the column values -- which must
+		 * not be revealed to a role that cannot SELECT the table.
+		 */
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_class_aclcheck(RelationGetRelid(aocsRel),
+										  GetUserId(), ACL_SELECT);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error(aclresult, ACL_KIND_CLASS,
+							   RelationGetRelationName(aocsRel));
+		}
 		if (!RelationIsAoCols(aocsRel))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -1405,6 +1422,22 @@ gp_aocsseg_history(PG_FUNCTION_ARGS)
 		context->aocsRelOid = aocsRelOid;
 
 		aocsRel = heap_open(aocsRelOid, AccessShareLock);
+
+		/*
+		 * Require SELECT privilege on the table.  These diagnostics report the
+		 * table's append-optimized storage metadata (row counts and per-segment
+		 * state) -- table-level information, not the column values -- which must
+		 * not be revealed to a role that cannot SELECT the table.
+		 */
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_class_aclcheck(RelationGetRelid(aocsRel),
+										  GetUserId(), ACL_SELECT);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error(aclresult, ACL_KIND_CLASS,
+							   RelationGetRelationName(aocsRel));
+		}
 		if (!RelationIsAoCols(aocsRel))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),

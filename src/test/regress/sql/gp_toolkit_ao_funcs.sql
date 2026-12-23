@@ -40,3 +40,81 @@ SELECT (t).* FROM (
 SELECT (t).segno, (t).first_row_num, (t).hidden_tupcount >= 1 as hidden_tupcount_nonzero, (t).bitmap like '01%' as bitmap_starts_with_01 FROM (
   SELECT gp_toolkit.__gp_aovisimap_entry('toolkit_ao_test') AS t FROM gp_dist_random('gp_id')
 ) AS x;
+
+-- A role without SELECT privilege on the table must not be able to read its
+-- append-optimized metadata through these diagnostic functions.  The table
+-- owner and superusers are unaffected.  (Each call must raise
+-- insufficient_privilege, not return rows; the loop normalizes the error so
+-- the output does not depend on which segment rejects the call.)
+DROP ROLE IF EXISTS toolkit_ao_unpriv;
+CREATE ROLE toolkit_ao_unpriv;
+SET ROLE toolkit_ao_unpriv;
+DO $$
+DECLARE
+  qs text[] := ARRAY[
+    'SELECT 1 FROM gp_toolkit.__gp_aoseg(''toolkit_ao_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aoseg_history(''toolkit_ao_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aocsseg(''toolkit_aocs_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aocsseg_history(''toolkit_aocs_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aovisimap(''toolkit_ao_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aovisimap_hidden_info(''toolkit_ao_test'')',
+    'SELECT 1 FROM gp_toolkit.__gp_aovisimap_entry(''toolkit_ao_test'')' ];
+  q text;
+BEGIN
+  FOREACH q IN ARRAY qs LOOP
+    BEGIN
+      EXECUTE q;
+      RAISE NOTICE 'LEAK: %', q;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE 'denied';
+    END;
+  END LOOP;
+END $$;
+RESET ROLE;
+
+-- Once SELECT is granted, an authorized non-owner must see exactly what the
+-- owner/superuser sees: the returned data is identical (it is the same physical
+-- table; privilege does not change its contents).  The segment functions
+-- (__gp_aoseg/__gp_aocsseg) are additionally required to be non-empty for this
+-- fixture; the visibility-map functions may legitimately be empty depending on
+-- the data and execution location, so for those we only require that the
+-- authorized result matches the superuser result.
+GRANT SELECT ON toolkit_ao_test   TO toolkit_ao_unpriv;
+GRANT SELECT ON toolkit_aocs_test TO toolkit_ao_unpriv;
+DO $$
+DECLARE
+  -- For each function, aggregate its whole result into one deterministic text
+  -- (rows ordered) so we can compare the exact rows the owner and the
+  -- authorized role see.  An empty result aggregates to NULL.
+  qs text[] := ARRAY[
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aoseg(''toolkit_ao_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aoseg_history(''toolkit_ao_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aocsseg(''toolkit_aocs_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aocsseg_history(''toolkit_aocs_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aovisimap(''toolkit_ao_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aovisimap_hidden_info(''toolkit_ao_test'') x',
+    'SELECT string_agg(x::text, '','' ORDER BY x::text) FROM gp_toolkit.__gp_aovisimap_entry(''toolkit_ao_test'') x' ];
+  i int;
+  s_owner text;
+  s_role  text;
+  all_match      boolean := true;
+  aoseg_nonempty   boolean;
+  aocsseg_nonempty boolean;
+BEGIN
+  FOR i IN 1 .. array_length(qs, 1) LOOP
+    EXECUTE qs[i] INTO s_owner;
+    SET LOCAL ROLE toolkit_ao_unpriv;
+    EXECUTE qs[i] INTO s_role;
+    RESET ROLE;
+    IF s_owner IS DISTINCT FROM s_role THEN
+      all_match := false;
+    END IF;
+    IF i = 1 THEN aoseg_nonempty   := (s_owner IS NOT NULL); END IF;
+    IF i = 3 THEN aocsseg_nonempty := (s_owner IS NOT NULL); END IF;
+  END LOOP;
+  RAISE NOTICE 'authorized result matches owner for all functions = %', all_match;
+  RAISE NOTICE '__gp_aoseg nonempty = %',   aoseg_nonempty;
+  RAISE NOTICE '__gp_aocsseg nonempty = %', aocsseg_nonempty;
+END $$;
+REVOKE ALL ON toolkit_ao_test, toolkit_aocs_test FROM toolkit_ao_unpriv;
+DROP ROLE toolkit_ao_unpriv;
