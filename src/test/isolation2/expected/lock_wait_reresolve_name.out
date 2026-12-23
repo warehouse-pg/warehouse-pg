@@ -1,0 +1,352 @@
+-- A statement that waits for a lock on a table it names must go on with the
+-- table that has the name once the lock is granted.  Here session 1 replaces
+-- table "rr" by name (renames or drops the old one, renames a new one into
+-- place) while session 2 waits; session 2 must act on the new table.
+
+CREATE OR REPLACE FUNCTION rr_reset(ao bool) RETURNS void AS $$ BEGIN DROP TABLE IF EXISTS rr, rr_old CASCADE; /* in func */ IF ao THEN CREATE TABLE rr (id int PRIMARY KEY, v text) WITH (appendonly=true) DISTRIBUTED BY (id); /* in func */ ELSE CREATE TABLE rr (id int PRIMARY KEY, v text) DISTRIBUTED BY (id); /* in func */ END IF; /* in func */ INSERT INTO rr VALUES (1, 'old'); /* in func */ END $$ LANGUAGE plpgsql;
+CREATE FUNCTION
+
+-- Rename (or drop) "rr" away and rename a new table to "rr".  Call it in an
+-- open transaction, so that the other session waits until it commits.
+-- Session 3, outside that transaction, still sees the old "rr" and checks
+-- that session 2 waits for its lock.
+CREATE OR REPLACE FUNCTION rr_swap(drop_old bool) RETURNS void AS $$ BEGIN CREATE TABLE rr_new (id int PRIMARY KEY, v text) DISTRIBUTED BY (id); /* in func */ INSERT INTO rr_new VALUES (1, 'new'); /* in func */ IF drop_old THEN DROP TABLE rr; /* in func */ ELSE ALTER TABLE rr RENAME TO rr_old; /* in func */ END IF; /* in func */ ALTER TABLE rr_new RENAME TO rr; /* in func */ END $$ LANGUAGE plpgsql;
+CREATE FUNCTION
+
+CREATE OR REPLACE FUNCTION rr_contents() RETURNS TABLE (t text, v text) AS $$ BEGIN RETURN QUERY SELECT 'rr', rr.v FROM rr; /* in func */ IF to_regclass('rr_old') IS NOT NULL THEN RETURN QUERY EXECUTE 'SELECT ''rr_old'', v FROM rr_old'; /* in func */ END IF; /* in func */ END $$ LANGUAGE plpgsql;
+CREATE FUNCTION
+
+-- UPDATE: changes the new table; the renamed old one keeps its row.
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: UPDATE rr SET v = 'changed';  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'RowExclusiveLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+UPDATE 1
+1: SELECT * FROM rr_contents() ORDER BY 1, 2;
+ t      | v       
+--------+---------
+ rr     | changed 
+ rr_old | old     
+(2 rows)
+
+-- UPDATE of an append-optimized table, whose lock is upgraded.
+1: SELECT rr_reset(true);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: UPDATE rr SET v = 'changed';  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'RowExclusiveLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+UPDATE 1
+1: SELECT * FROM rr_contents() ORDER BY 1, 2;
+ t      | v       
+--------+---------
+ rr     | changed 
+ rr_old | old     
+(2 rows)
+
+-- DELETE
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: DELETE FROM rr;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'RowExclusiveLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+DELETE 1
+1: SELECT * FROM rr_contents() ORDER BY 1, 2;
+ t      | v   
+--------+-----
+ rr_old | old 
+(1 row)
+
+-- INSERT ... ON CONFLICT DO UPDATE
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: INSERT INTO rr VALUES (1, 'ins') ON CONFLICT (id) DO UPDATE SET v = 'upserted';  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'RowExclusiveLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+INSERT 0 1
+1: SELECT * FROM rr_contents() ORDER BY 1, 2;
+ t      | v        
+--------+----------
+ rr     | upserted 
+ rr_old | old      
+(2 rows)
+
+-- SELECT
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: SELECT v FROM rr;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'AccessShareLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ v   
+-----
+ new 
+(1 row)
+
+-- CREATE VIEW
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: CREATE VIEW rr_view AS SELECT v FROM rr;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'AccessShareLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+CREATE VIEW
+2: SELECT * FROM rr_view;
+ v   
+-----
+ new 
+(1 row)
+2: DROP VIEW rr_view;
+DROP VIEW
+
+-- CREATE TABLE AS
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(false);
+ rr_swap 
+---------
+         
+(1 row)
+2&: CREATE TABLE rr_ctas AS SELECT v FROM rr DISTRIBUTED RANDOMLY;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'AccessShareLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 1
+2: SELECT * FROM rr_ctas;
+ v   
+-----
+ new 
+(1 row)
+2: DROP TABLE rr_ctas;
+DROP TABLE
+
+-- The old table is dropped instead of renamed: the statements find the new
+-- table rather than failing with "does not exist".
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(true);
+ rr_swap 
+---------
+         
+(1 row)
+2&: SELECT v FROM rr;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'AccessShareLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ v   
+-----
+ new 
+(1 row)
+
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: SELECT rr_swap(true);
+ rr_swap 
+---------
+         
+(1 row)
+2&: UPDATE rr SET v = 'changed';  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'RowExclusiveLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+UPDATE 1
+1: SELECT * FROM rr_contents() ORDER BY 1, 2;
+ t  | v       
+----+---------
+ rr | changed 
+(1 row)
+
+-- The old table is dropped and nothing takes its name: "does not exist".
+1: SELECT rr_reset(false);
+ rr_reset 
+----------
+          
+(1 row)
+1: BEGIN;
+BEGIN
+1: DROP TABLE rr;
+DROP TABLE
+2&: SELECT v FROM rr;  <waiting ...>
+3: SELECT wait_until_waiting_for_required_lock('rr', 'AccessShareLock', -1);
+ wait_until_waiting_for_required_lock 
+--------------------------------------
+ t                                    
+(1 row)
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ERROR:  relation "rr" does not exist
+LINE 1: SELECT v FROM rr;
+                      ^
+
+-- A name that did not exist earlier in the transaction is found once another
+-- session has created a table with it.
+2: BEGIN;
+BEGIN
+2: SAVEPOINT s;
+SAVEPOINT
+2: SELECT v FROM rr_late;
+ERROR:  relation "rr_late" does not exist
+LINE 1: SELECT v FROM rr_late;
+                      ^
+2: ROLLBACK TO s;
+ROLLBACK
+2: UPDATE rr_late SET v = 'changed';
+ERROR:  relation "rr_late" does not exist
+LINE 1: UPDATE rr_late SET v = 'changed';
+               ^
+2: ROLLBACK TO s;
+ROLLBACK
+1: CREATE TABLE rr_late (k int, v text) DISTRIBUTED BY (k);
+CREATE TABLE
+1: INSERT INTO rr_late VALUES (1, 'late');
+INSERT 0 1
+2: SELECT v FROM rr_late;
+ v    
+------
+ late 
+(1 row)
+2: UPDATE rr_late SET v = 'changed';
+UPDATE 1
+2: COMMIT;
+COMMIT
+1: SELECT * FROM rr_late;
+ k | v       
+---+---------
+ 1 | changed 
+(1 row)
+1: DROP TABLE rr_late;
+DROP TABLE
+
+1: DROP TABLE IF EXISTS rr, rr_old;
+DROP TABLE
+1: DROP FUNCTION rr_reset(bool);
+DROP FUNCTION
+1: DROP FUNCTION rr_swap(bool);
+DROP FUNCTION
+1: DROP FUNCTION rr_contents();
+DROP FUNCTION

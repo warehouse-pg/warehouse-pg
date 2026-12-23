@@ -35,7 +35,9 @@
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "storage/lmgr.h"
+#include "storage/sinval.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -1190,17 +1192,56 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation,
 	Relation	rel;
 	ParseCallbackState pcbstate;
 	Oid			relid;
+	bool		upgraded;
 
 	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
 
-	/* Look up the appropriate relation using namespace search */
-	relid = RangeVarGetRelid(relation, NoLock, true);
 	/*
-	 * CdbTryOpenTable might return NULL (for example, if the table
-	 * is dropped by another transaction). Every time we invoke function
-	 * CdbTryOpenTable, we should check if the return value is NULL.
+	 * Look up the relation using namespace search and open it with
+	 * CdbTryOpenTable(), which may upgrade the lock.  As in
+	 * RangeVarGetRelidExtended(), the name may refer to another relation by
+	 * the time we hold the lock: if invalidation messages arrived meanwhile,
+	 * look the name up again, and if it changed, release the lock and retry.
 	 */
-	rel = CdbTryOpenTable(relid, lockmode, lockUpgraded);
+	for (;;)
+	{
+		uint64		inval_count = SharedInvalidMessageCounter;
+
+		upgraded = false;
+		relid = RangeVarGetRelid(relation, NoLock, true);
+		if (!OidIsValid(relid))
+		{
+			/*
+			 * There is no lock to take, which would otherwise accept
+			 * invalidation messages.  Accept them here, so that a negative
+			 * catcache entry does not hide a relation that another session
+			 * has created under this name since.
+			 */
+			AcceptInvalidationMessages();
+			if (inval_count != SharedInvalidMessageCounter)
+				continue;
+			rel = NULL;
+			break;
+		}
+
+		/*
+		 * CdbTryOpenTable might return NULL (for example, if the table
+		 * is dropped by another transaction). Every time we invoke function
+		 * CdbTryOpenTable, we should check if the return value is NULL.
+		 */
+		rel = CdbTryOpenTable(relid, lockmode, &upgraded);
+
+		if (inval_count == SharedInvalidMessageCounter ||
+			RangeVarGetRelid(relation, NoLock, true) == relid)
+			break;
+
+		/* CdbTryOpenTable() upgrades only to ExclusiveLock */
+		if (RelationIsValid(rel))
+			table_close(rel, upgraded ? ExclusiveLock : lockmode);
+	}
+
+	if (upgraded && lockUpgraded != NULL)
+		*lockUpgraded = true;
 
 	if (!RelationIsValid(rel))
 	{
