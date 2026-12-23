@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <limits.h>
 
 #include "postgres.h"
 #include "utils/array.h"
@@ -34,6 +35,8 @@ PG_FUNCTION_INFO_V1( svec_dimension );
 Datum
 svec_dimension(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	PG_RETURN_INT32(svec->dimension);
 }
@@ -44,6 +47,8 @@ PG_FUNCTION_INFO_V1( svec_concat_replicate);
 Datum
 svec_concat_replicate(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	int multiplier = PG_GETARG_INT32(0);
 	SvecType *svec = PG_GETARG_SVECTYPE_P(1);
 	SparseData left  = sdata_from_svec(svec);
@@ -51,8 +56,38 @@ svec_concat_replicate(PG_FUNCTION_ARGS)
 	char *vals,*index;
 	int l_val_len = left->vals->len;
 	int l_ind_len = left->index->len;
-	int val_len=l_val_len*multiplier;
-	int ind_len=l_ind_len*multiplier;
+	int val_len,ind_len;
+
+	if (multiplier < 1)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("number of copies of an svec must be positive")));
+	}
+
+	/*
+	 * The number of elements is kept in an int, and the values and the run
+	 * lengths have to fit into one allocation each.  Find out before
+	 * multiplying, the products below would wrap around.
+	 */
+	if (left->total_value_count > INT_MAX / multiplier)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("svec cannot have more than %d elements",
+						INT_MAX)));
+	}
+	if (l_val_len > MaxAllocSize / multiplier ||
+		l_ind_len > MaxAllocSize / multiplier)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("svec is too large to make %d copies of it",
+						multiplier)));
+	}
+
+	val_len=l_val_len*multiplier;
+	ind_len=l_ind_len*multiplier;
 
 	vals = (char *)palloc(sizeof(char)*val_len);
 	index = (char *)palloc(sizeof(char)*ind_len);
@@ -72,6 +107,29 @@ svec_concat_replicate(PG_FUNCTION_ARGS)
 	PG_RETURN_SVECTYPE_P(svec_from_sparsedata(sdata,true));
 }
 
+
+/*
+ * Write the run lengths of a SparseData into len bytes at target.
+ *
+ * A SparseData may come without run lengths, each of its values is then an
+ * element of its own.  Put down a run length of one for each of them, which
+ * takes one byte.
+ */
+static void
+copy_sdata_index(char *target, SparseData sdata, int len)
+{
+	if (sdata->index->len != 0)
+	{
+		memcpy(target,sdata->index->data,len);
+	}
+	else
+	{
+		char one[9];
+
+		int8_to_compword(1,one);
+		memset(target,one[0],len);
+	}
+}
 
 Datum svec_concat(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1( svec_concat );
@@ -101,15 +159,35 @@ svec_concat(PG_FUNCTION_ARGS)
 		int l_ind_len = left->index->len;
 		int r_ind_len = right->index->len;
 		int val_len=l_val_len+r_val_len;
-		int ind_len=l_ind_len+r_ind_len;
+		int ind_len;
+
+		/* The number of elements is kept in an int */
+		if ((int64) left->total_value_count + right->total_value_count > INT_MAX)
+		{
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("svec cannot have more than %d elements",
+							INT_MAX)));
+		}
+
+		/*
+		 * Doing without run lengths is for a whole vector, not for a part
+		 * of it.  When only one side has them, the other side needs its
+		 * run lengths written out.
+		 */
+		if (l_ind_len == 0 && r_ind_len != 0)
+			l_ind_len = left->unique_value_count;
+		else if (r_ind_len == 0 && l_ind_len != 0)
+			r_ind_len = right->unique_value_count;
+		ind_len=l_ind_len+r_ind_len;
 
 		vals = (char *)palloc(sizeof(char)*val_len);
 		index = (char *)palloc(sizeof(char)*ind_len);
 
 		memcpy(vals          ,left->vals->data,l_val_len);
 		memcpy(vals+l_val_len,right->vals->data,r_val_len);
-		memcpy(index,          left->index->data,l_ind_len);
-		memcpy(index+l_ind_len,right->index->data,r_ind_len);
+		copy_sdata_index(index,          left,l_ind_len);
+		copy_sdata_index(index+l_ind_len,right,r_ind_len);
 
 		sdata->vals  = makeStringInfoFromData(vals,val_len);
 		sdata->index = makeStringInfoFromData(index,ind_len);
@@ -232,6 +310,14 @@ svec_operate_on_sdata_pair(int scalar_args,int operation,SparseData left,SparseD
 	float8 *left_vals =(float8 *)(left->vals->data);
 	float8 *right_vals=(float8 *)(right->vals->data);
 	float8 data_result;
+
+	/* An empty float8[] gets here, and there is no svec without elements */
+	if (left->total_value_count < 1 || right->total_value_count < 1)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("operation undefined on a vector without elements")));
+	}
 
 	switch(scalar_args) {
 		case 0: 		//neither arg is scalar
@@ -719,6 +805,8 @@ PG_FUNCTION_INFO_V1( float8arr_equals);
 
 Datum
 float8arr_equals(PG_FUNCTION_ARGS) {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *left  = PG_GETARG_ARRAYTYPE_P(0);
 	ArrayType *right = PG_GETARG_ARRAYTYPE_P(1);
 
@@ -739,20 +827,24 @@ sdata_uncompressed_from_float8arr_internal(ArrayType *array)
         double *vals =(double *)ARR_DATA_PTR(array);
         bits8 *bitmap = ARR_NULLBITMAP(array);
         int   bitmask=1;
-	SparseData result = makeInplaceSparseData(
-			(char *)vals,NULL,
-			num*sizeof(float8),0,FLOAT8OID,
-			num,num);
+	SparseData result;
 
 	/*
-	 * Convert null items into zeros
+	 * Convert null items into zeros.  The array stores nothing for a null
+	 * item, so its values cannot be used where they are: spread them out
+	 * into an array that has a place for every item.
 	 */
 	if (bitmap)
 	{
+		double *allvals = (double *)palloc(sizeof(double)*num);
+		int nextval = 0;
+
         	for (int i=0; i<num; i++)
 		{
                 	if ((*bitmap& bitmask) == 0)
-				vals[i] = 0.;
+				allvals[i] = 0.;
+			else
+				allvals[i] = vals[nextval++];
                         bitmask <<= 1;
                         if (bitmask == 0x100)
                         {
@@ -760,7 +852,13 @@ sdata_uncompressed_from_float8arr_internal(ArrayType *array)
                                 bitmask = 1;
                         }
 		}
+		vals = allvals;
 	}
+
+	result = makeInplaceSparseData(
+			(char *)vals,NULL,
+			num*sizeof(float8),0,FLOAT8OID,
+			num,num);
 	return(result);
 }
 
@@ -800,6 +898,8 @@ PG_FUNCTION_INFO_V1( float8arr_l2norm);
 
 Datum
 float8arr_l2norm(PG_FUNCTION_ARGS) {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *array  = PG_GETARG_ARRAYTYPE_P(0);
 	SparseData sdata = sdata_uncompressed_from_float8arr_internal(array);
 	double result = l2norm_sdata_values_double(sdata);
@@ -842,6 +942,8 @@ PG_FUNCTION_INFO_V1( float8arr_minus_float8arr );
 Datum
 float8arr_minus_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr1 = PG_GETARG_ARRAYTYPE_P(0);
 	ArrayType *arr2 = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left  = sdata_uncompressed_from_float8arr_internal(arr1);
@@ -853,6 +955,8 @@ PG_FUNCTION_INFO_V1( svec_minus_float8arr );
 Datum
 svec_minus_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left = sdata_from_svec(svec);
@@ -864,6 +968,8 @@ PG_FUNCTION_INFO_V1( float8arr_minus_svec );
 Datum
 float8arr_minus_svec(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(0);
 	SvecType *svec = PG_GETARG_SVECTYPE_P(1);
 	SparseData left = sdata_uncompressed_from_float8arr_internal(arr);
@@ -875,6 +981,8 @@ PG_FUNCTION_INFO_V1( float8arr_plus_float8arr );
 Datum
 float8arr_plus_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr1 = PG_GETARG_ARRAYTYPE_P(0);
 	ArrayType *arr2 = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left  = sdata_uncompressed_from_float8arr_internal(arr1);
@@ -886,6 +994,8 @@ PG_FUNCTION_INFO_V1( svec_plus_float8arr );
 Datum
 svec_plus_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left = sdata_from_svec(svec);
@@ -897,6 +1007,8 @@ PG_FUNCTION_INFO_V1( float8arr_plus_svec );
 Datum
 float8arr_plus_svec(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(0);
 	SvecType *svec = PG_GETARG_SVECTYPE_P(1);
 	SparseData left = sdata_uncompressed_from_float8arr_internal(arr);
@@ -908,6 +1020,8 @@ PG_FUNCTION_INFO_V1( float8arr_mult_float8arr );
 Datum
 float8arr_mult_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr1 = PG_GETARG_ARRAYTYPE_P(0);
 	ArrayType *arr2 = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left  = sdata_uncompressed_from_float8arr_internal(arr1);
@@ -920,6 +1034,8 @@ PG_FUNCTION_INFO_V1( svec_mult_float8arr );
 Datum
 svec_mult_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left = sdata_from_svec(svec);
@@ -932,6 +1048,8 @@ PG_FUNCTION_INFO_V1( float8arr_mult_svec );
 Datum
 float8arr_mult_svec(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(0);
 	SvecType *svec = PG_GETARG_SVECTYPE_P(1);
 	SparseData left = sdata_uncompressed_from_float8arr_internal(arr);
@@ -943,6 +1061,8 @@ PG_FUNCTION_INFO_V1( float8arr_div_float8arr );
 Datum
 float8arr_div_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr1 = PG_GETARG_ARRAYTYPE_P(0);
 	ArrayType *arr2 = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left  = sdata_uncompressed_from_float8arr_internal(arr1);
@@ -954,6 +1074,8 @@ PG_FUNCTION_INFO_V1( svec_div_float8arr );
 Datum
 svec_div_float8arr(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(1);
 	SparseData left = sdata_from_svec(svec);
@@ -965,6 +1087,8 @@ PG_FUNCTION_INFO_V1( float8arr_div_svec );
 Datum
 float8arr_div_svec(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(0);
 	SvecType *svec = PG_GETARG_SVECTYPE_P(1);
 	SparseData left = sdata_uncompressed_from_float8arr_internal(arr);
@@ -1322,6 +1446,10 @@ float8arr_median(PG_FUNCTION_ARGS) {
 	SparseData sdata = sdata_uncompressed_from_float8arr_internal(array);
 	int index,median_index = (sdata->total_value_count-1)/2;
 
+	/* Nothing to pick the median from */
+	if (sdata->total_value_count < 1)
+		PG_RETURN_NULL();
+
 	index = float8arr_partition_internal((double *)(sdata->vals->data),
 					     sdata->total_value_count,
 					     median_index);
@@ -1340,6 +1468,10 @@ svec_median(PG_FUNCTION_ARGS) {
 	int index,median_index = (sdata->total_value_count-1)/2;
 	char *i_ptr;
 	int64 *rle_index;
+
+	/* Nothing to pick the median from */
+	if (sdata->total_value_count < 1)
+		PG_RETURN_NULL();
 
 	if (sdata->index->data != NULL) //Sparse vector
 	{

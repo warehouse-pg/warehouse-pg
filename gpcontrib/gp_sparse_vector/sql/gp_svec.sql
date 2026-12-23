@@ -93,5 +93,87 @@ FROM (VALUES ('{1,2}'::float8[]::svec, '{2,1}'::float8[]::svec),
              ('{1,2}'::float8[]::svec, '{1,3}'::float8[]::svec),
              ('{1,2}'::float8[]::svec, '{1,2}'::float8[]::svec)) v(a, b);
 
+-- The run lengths of an svec are positive, and they add up to a number of
+-- elements that fits an int
+SELECT '{4294967298}:{1}'::svec;
+SELECT '{2147483647,2147483647,3}:{1,2,3}'::svec;
+SELECT '{3,0,2}:{1,2,3}'::svec;
+SELECT '{-127}:{1}'::svec;
+SELECT dimension('{2147483646,1}:{0,1}'::svec);
+-- Both halves of an svec are plain lists, with a value for each run length
+SELECT '{}:{}'::svec;
+SELECT '{1,NULL}:{1,2}'::svec;
+SELECT '{1,2}:{1,NULL}'::svec;
+SELECT '{{1,2},{3,4}}:{{1,2},{3,4}}'::svec;
+SELECT '{1,2}:{1}'::svec;
+
+-- The binary input function checks what it is sent.  A bytea goes out in
+-- binary as it is, so a file written from a bytea and read back as an svec
+-- hands these bytes to the binary input function.
+CREATE TABLE svec_binary (v svec) DISTRIBUTED RANDOMLY;
+-- two values with the run lengths 2 and 3
+COPY (SELECT '\x000002bd0000000200000005000000100000000200000000000000000000000000000000fefd'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- two values without run lengths, each of them is an element
+COPY (SELECT '\x000002bd0000000200000002000000100000000000000000000000000000000000000000'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+SELECT v, dimension(v), v::float8[] FROM svec_binary ORDER BY 2;
+-- more elements than the run lengths add up to
+COPY (SELECT '\x000002bd00000001000186a000000008000000010000000000000000ff'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- more elements than values, without run lengths
+COPY (SELECT '\x000002bd0000000200000005000000100000000000000000000000000000000000000000'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- more values than there are bytes for
+COPY (SELECT '\x000002bd000003e8000003e800000008000000010000000000000000ff'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- a run length of zero
+COPY (SELECT '\x000002bd00000001000000000000000800000001000000000000000000'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- a run length that is cut short
+COPY (SELECT '\x000002bd000000010000012c00000008000000020000000000000000022c'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+-- values of another type
+COPY (SELECT '\x0000001700000001000000010000000800000001000000000000000000ff'::bytea) TO PROGRAM 'cat > /tmp/gp_svec_binary.data' (FORMAT binary);
+COPY svec_binary FROM PROGRAM 'cat /tmp/gp_svec_binary.data' (FORMAT binary);
+SELECT count(*) FROM svec_binary;
+\! rm -f /tmp/gp_svec_binary.data
+DROP TABLE svec_binary;
+
+-- The functions that are not declared strict return null for a null argument
+CREATE TABLE svec_nulls (a int, v svec, f float8[]) DISTRIBUTED BY (a);
+INSERT INTO svec_nulls VALUES (1, NULL, NULL);
+SELECT dimension(v), v::float8[], 2 *|| v, NULL::int4 *|| '{1}:{1}'::svec, l2norm(f), f = f FROM svec_nulls;
+SELECT f - f, f - v, v - f, f + f, f + v, v + f FROM svec_nulls;
+SELECT f * f, f * v, v * f, f / f, f / v, v / f FROM svec_nulls;
+SELECT gp_extract_feature_histogram('{one,two}', f::text[]) FROM svec_nulls;
+SELECT count(*) FROM (SELECT unnest(v) FROM svec_nulls) u;
+SELECT unnest('{2,1}:{5,6}'::svec);
+DROP TABLE svec_nulls;
+
+-- The copies of an svec are counted before they are made, and so are the
+-- elements of two svecs put together
+SELECT 536870913 *|| '{1}:{1}'::svec;
+SELECT 2 *|| '{1073741824}:{1}'::svec;
+SELECT 0 *|| '{1}:{1}'::svec;
+SELECT -1 *|| '{1}:{1}'::svec;
+SELECT 3 *|| '{2,1}:{5,6}'::svec;
+SELECT '{2147483647}:{1}'::svec || '{1}:{2}'::svec;
+-- An svec without run lengths gets them when it is put together with one
+-- that has them
+SELECT ('{5}'::float8[] + '{1,2,3}'::float8[]) || '{2}:{7}'::svec;
+SELECT ('{2}:{7}'::svec || ('{5}'::float8[] + '{1,2,3}'::float8[]))::float8[];
+
+-- The null elements of a float8[] count as zeros
+SELECT vec_sum('{1,NULL,3}'::float8[]), l1norm('{1,NULL,3}'::float8[]), l2norm('{NULL,3,NULL,4}'::float8[]);
+SELECT '{1,NULL,3}'::float8[] + '{1,1,1}'::float8[], dot('{1,NULL,3}'::float8[], '{2,2,2}'::float8[]);
+SELECT vec_median('{NULL,5,NULL,7,9}'::float8[]);
+SELECT l1norm(array_fill(NULL::float8, ARRAY[100000]));
+-- There is no svec without elements
+SELECT dot('{}'::float8[], '{}'::float8[]);
+SELECT '{}'::float8[] + '{5}'::float8[];
+SELECT vec_median('{}'::float8[]);
+SELECT gp_extract_feature_histogram('{}', '{one}');
+
 DROP EXTENSION gp_sparse_vector;
 RESET search_path;
