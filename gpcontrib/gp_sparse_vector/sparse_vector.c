@@ -22,6 +22,7 @@
 #include <search.h>
 #include <stdlib.h>
 #include <math.h>
+#include <limits.h>
 
 #include "postgres.h"
 #include "utils/array.h"
@@ -115,6 +116,8 @@ svec_recv(PG_FUNCTION_ARGS)
 	sdata->index->len         = pq_getmsgint(buf, sizeof(int));
 	sdata->vals->data         = (char *)pq_getmsgbytes(buf,sdata->vals->len);
 	sdata->index->data        = (char *)pq_getmsgbytes(buf,sdata->index->len);
+	/* The sender decides all of the above, believe none of it unchecked */
+	check_sdata_consistency(sdata);
 	svec = svec_from_sparsedata(sdata,true); //Note that this copies the data
 //	freeSparseDataAndData(sdata);
 	pfree(sdata);
@@ -152,6 +155,8 @@ PG_FUNCTION_INFO_V1( svec_return_array );
 Datum
 svec_return_array(PG_FUNCTION_ARGS)
 {
+	RETURN_NULL_ON_NULL_INPUT();
+
 	SvecType *svec = PG_GETARG_SVECTYPE_P(0);
 	ArrayType *pgarray = svec_return_array_internal(svec);
 	PG_RETURN_ARRAYTYPE_P(pgarray);
@@ -235,12 +240,27 @@ svec_in(PG_FUNCTION_ARGS)
 	pgarray_vals = DatumGetArrayTypeP(OidFunctionCall3(F_ARRAY_IN,CStringGetDatum(values),
 				ObjectIdGetDatum(FLOAT8OID),Int32GetDatum(-1)));
 
+	pgarray_ix = DatumGetArrayTypeP(OidFunctionCall3(F_ARRAY_IN,CStringGetDatum(str),
+				ObjectIdGetDatum(INT8OID),Int32GetDatum(-1)));
+
+	/*
+	 * Both have to be plain lists.  An empty array has no dimension to take
+	 * the number of values from, and an array with null elements or with
+	 * more than one dimension does not store one value for each element of
+	 * its first dimension.
+	 */
+	if (ARR_NDIM(pgarray_vals) != 1 || ARR_NDIM(pgarray_ix) != 1 ||
+		ARR_HASNULL(pgarray_vals) || ARR_HASNULL(pgarray_ix))
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid input string for svec"),
+				 errdetail("The run lengths and the values must be one-dimensional arrays without null elements.")));
+	}
+
 	/* Make an empty StringInfo because we have the data array already */
 	vals = (double *)ARR_DATA_PTR(pgarray_vals);
 	num_values = *(ARR_DIMS(pgarray_vals));
-
-	pgarray_ix = DatumGetArrayTypeP(OidFunctionCall3(F_ARRAY_IN,CStringGetDatum(str),
-				ObjectIdGetDatum(INT8OID),Int32GetDatum(-1)));
 
 	u_index = (int64 *)ARR_DATA_PTR(pgarray_ix);
 	if (num_values != *(ARR_DIMS(pgarray_ix)))
@@ -254,6 +274,26 @@ svec_in(PG_FUNCTION_ARGS)
 	total_value_count = 0;
 	for (int i=0;i<num_values;i++)
 	{
+		/*
+		 * A run length below one stands for no elements, and it does not
+		 * survive the compressed form of the index either.
+		 */
+		if (u_index[i] < 1)
+		{
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("invalid input string for svec"),
+					 errdetail("Run length " INT64_FORMAT " is not positive.",
+							   u_index[i])));
+		}
+		/* The number of elements is kept in an int */
+		if (u_index[i] > INT_MAX - total_value_count)
+		{
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("svec cannot have more than %d elements",
+							INT_MAX)));
+		}
 		total_value_count+=u_index[i];
 		append_to_rle_index(index,u_index[i]);
 	}
@@ -374,6 +414,10 @@ svec_unnest(PG_FUNCTION_ARGS)
                 /* create a function context for cross-call persistence */
                 funcctx = SRF_FIRSTCALL_INIT();
 
+		/* This function is not declared strict, null has no elements */
+		if (PG_ARGISNULL(0))
+			SRF_RETURN_DONE(funcctx);
+
                 /*
                  * switch to memory context appropriate for multiple function calls
                  */
@@ -403,10 +447,11 @@ svec_unnest(PG_FUNCTION_ARGS)
 
         fctx = funcctx->user_fctx;
 
-	run_length = compword_to_int8(fctx->index_position);
-
 	if (fctx->dimension > fctx->absolute_value_position)
 	{
+		/* Past the last element there is no run length left to read */
+		run_length = compword_to_int8(fctx->index_position);
+
 		result = ((float8 *)(fctx->sdata->vals->data))
 			[fctx->unique_value_position];
 
