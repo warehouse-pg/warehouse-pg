@@ -373,9 +373,11 @@ SvecType *reallocSvec(SvecType *source)
 	 * This space was never allocated with palloc, so we can't repalloc it!
 	 */
 	memcpy(newvals ,sdata->vals->data ,sdata->vals->len);
-	memcpy(newindex,sdata->index->data,sdata->index->len);
-	sdata->vals->data [sdata->vals->len]  = '\0';
-	sdata->index->data[sdata->index->len] = '\0';
+	if (sdata->index->len > 0)
+		memcpy(newindex,sdata->index->data,sdata->index->len);
+	/* Terminate the copies.  The source may have no room for that. */
+	newvals [sdata->vals->len]  = '\0';
+	newindex[sdata->index->len] = '\0';
 	sdata->vals->data    = newvals;
 	sdata->vals->maxlen  = val_newmaxlen;
 	sdata->index->data   = newindex;
