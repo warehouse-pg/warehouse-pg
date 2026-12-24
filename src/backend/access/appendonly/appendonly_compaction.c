@@ -273,6 +273,31 @@ AppendOnlySegmentFileTruncateToEOF(Relation aorel, int segno, int64 segeof, AOVa
 	}
 }
 
+/*
+ * WHPG: delete the on-disk toast values the slot's tuple points to, only
+ * those of dropped columns if dropped_only.
+ */
+static void
+AppendOnlyDeleteExternalValues(Relation rel, TupleTableSlot *slot,
+							   bool dropped_only)
+{
+	TupleDesc	tupleDesc = RelationGetDescr(rel);
+	int			i;
+
+	for (i = 0; i < tupleDesc->natts; i++)
+	{
+		Form_pg_attribute attr = TupleDescAttr(tupleDesc, i);
+		Datum		value = slot->tts_values[i];
+
+		if (attr->attlen != -1 || slot->tts_isnull[i])
+			continue;
+		if (dropped_only && !attr->attisdropped)
+			continue;
+		if (VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value)))
+			toast_delete_datum(rel, value, false);
+	}
+}
+
 static void
 AppendOnlyMoveTuple(TupleTableSlot *slot,
 					MemTupleBinding *mt_bind,
@@ -280,6 +305,7 @@ AppendOnlyMoveTuple(TupleTableSlot *slot,
 					ResultRelInfo *resultRelInfo,
 					EState *estate)
 {
+	Relation	aorel = resultRelInfo->ri_RelationDesc;
 	MemTuple	tuple;
 	AOTupleId  *oldAoTupleId;
 	AOTupleId	newAoTupleId;
@@ -292,6 +318,13 @@ AppendOnlyMoveTuple(TupleTableSlot *slot,
 	oldAoTupleId = (AOTupleId *) &slot->tts_tid;
 	/* Extract all the values of the tuple */
 	slot_getallattrs(slot);
+
+	/*
+	 * WHPG: the moved tuple is formed without the values of dropped columns,
+	 * so nothing would point to their toast values once the old segment file
+	 * is dropped.  Delete them now.
+	 */
+	AppendOnlyDeleteExternalValues(aorel, slot, true);
 
 	tuple = appendonly_form_memtuple(slot, mt_bind);
 	appendonly_insert_moved(insertDesc,
@@ -319,16 +352,13 @@ AppendOnlyMoveTuple(TupleTableSlot *slot,
 						AOTupleIdGet_segmentFileNum(&newAoTupleId), AOTupleIdGet_rowNum(&newAoTupleId))));
 }
 
+/*
+ * WHPG: mt_bind is no longer used; it stays to keep the function's ABI.
+ */
 void
 AppendOnlyThrowAwayTuple(Relation rel, TupleTableSlot *slot, MemTupleBinding *mt_bind)
 {
-	int			i;
-	int			numAttrs;
-	MemTuple	tuple;
-	TupleDesc	tupleDesc;
 	AOTupleId  *aoTupleId;
-	Datum		toast_values[MaxHeapAttributeNumber];
-	bool		toast_isnull[MaxHeapAttributeNumber];
 
 	Assert(slot);
 
@@ -336,30 +366,12 @@ AppendOnlyThrowAwayTuple(Relation rel, TupleTableSlot *slot, MemTupleBinding *mt
 	/* Extract all the values of the tuple */
 	slot_getallattrs(slot);
 
-	tuple = appendonly_form_memtuple(slot, mt_bind);
-	tupleDesc = rel->rd_att;
-	numAttrs = tupleDesc->natts;
+	/*
+	 * WHPG: take the values from the slot, not from a memtuple formed from
+	 * it, which would leave out those of dropped columns.
+	 */
+	AppendOnlyDeleteExternalValues(rel, slot, false);
 
-	Assert(numAttrs <= MaxHeapAttributeNumber);
-
-	memtuple_deform((MemTuple) tuple, mt_bind, toast_values, toast_isnull);
-
-	/* loop through all attributes, delete external stored values */
-	for (i = 0; i < numAttrs; i++)
-	{
-		if (TupleDescAttr(tupleDesc, i)->attlen == -1)
-		{
-			Datum		value = toast_values[i];
-
-			if (toast_isnull[i])
-				continue;
-			else if (VARATT_IS_EXTERNAL_ONDISK(PointerGetDatum(value)))
-				toast_delete_datum(rel, value, false);
-		}
-	}
-
-	appendonly_free_memtuple(tuple);
-	
 	if (Debug_appendonly_print_compaction)
 		ereport(DEBUG5,
 				(errmsg("Compaction: Throw away tuple (%d," INT64_FORMAT ")",
