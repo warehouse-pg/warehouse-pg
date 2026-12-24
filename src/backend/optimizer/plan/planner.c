@@ -1670,8 +1670,15 @@ inheritance_planner(PlannerInfo *root)
 	{
 		RangeTblEntry *rte = lfirst_node(RangeTblEntry, lc);
 
+		/*
+		 * WHPG: a table function with a TABLE argument carries a subquery
+		 * too, which is planned once for each child.  Each child needs its
+		 * own RelOptInfo for it, as finalize_plan() takes the subquery's
+		 * PlannerInfo from there.
+		 */
 		if (rte->rtekind == RTE_SUBQUERY ||
-			rte->rtekind == RTE_CTE)
+			rte->rtekind == RTE_CTE ||
+			rte->rtekind == RTE_TABLEFUNCTION)
 			subqueryRTindexes = bms_add_member(subqueryRTindexes, rti);
 		rti++;
 	}

@@ -2515,6 +2515,41 @@ SELECT count(*) FROM example e,
     10
 (1 row)
 
+-- An UPDATE or DELETE of a partitioned table plans the TABLE argument once
+-- for each partition.  Each of those plans has its own parameters, here for
+-- the LATERAL subquery, and is finalized with them.
+CREATE TABLE example_pt (a int, b text, p int) DISTRIBUTED BY (a)
+    PARTITION BY RANGE (p) (START (0) END (3) EVERY (1));
+INSERT INTO example_pt SELECT i, 'old', i % 3 FROM generate_series(1, 6) i;
+UPDATE example_pt SET b = 'new'
+  FROM multi_args( TABLE(SELECT l.a, l.b FROM example x,
+                         LATERAL (SELECT x.a, x.b OFFSET 0) l), 2) m
+ WHERE example_pt.a = m.a;
+SELECT * FROM example_pt ORDER BY a;
+ a |  b  | p 
+---+-----+---
+ 1 | new | 1
+ 2 | new | 2
+ 3 | new | 0
+ 4 | new | 1
+ 5 | old | 2
+ 6 | old | 0
+(6 rows)
+
+DELETE FROM example_pt
+ USING multi_args( TABLE(SELECT l.a, l.b FROM example x,
+                         LATERAL (SELECT x.a, x.b OFFSET 0) l), 2) m
+ WHERE example_pt.a = m.a AND m.a < 3;
+SELECT * FROM example_pt ORDER BY a;
+ a |  b  | p 
+---+-----+---
+ 3 | new | 0
+ 4 | new | 1
+ 5 | old | 2
+ 6 | old | 0
+(4 rows)
+
+DROP TABLE example_pt;
 -- A table function is planned as a scan of its own and cannot be one of the
 -- functions of ROWS FROM
 SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2), generate_series(1, 2)) r;

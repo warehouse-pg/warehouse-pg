@@ -476,11 +476,19 @@ adjust_appendrel_attrs_mutator(Node *node,
 	}
 
 	/*
+	 * WHPG: range_table_mutator() hands us the subquery of a table function's
+	 * TABLE argument, whatever the flags say.  It is planned on its own and
+	 * cannot refer to the parent rel, so copy it as-is, like the subquery of
+	 * a subquery RTE.
+	 */
+	if (IsA(node, Query))
+		return (Node *) copyObject(node);
+
+	/*
 	 * NOTE: we do not need to recurse into sublinks, because they should
 	 * already have been converted to subplans before we see them.
 	 */
 	Assert(!IsA(node, SubLink));
-	Assert(!IsA(node, Query));
 
 	node = expression_tree_mutator(node, adjust_appendrel_attrs_mutator,
 								   (void *) context);
