@@ -170,6 +170,10 @@ extern void DeserializeResGroupInfo(struct ResGroupCaps *capsOut,
 
 extern bool ShouldAssignResGroupOnCoordinator(void);
 extern bool ShouldUnassignResGroup(void);
+extern bool ShouldUnassignResGroupAtCommit(void);
+extern void PreserveResGroupSlotOnCommit(void);
+extern void ClearResGroupSlotOnCommit(void);
+extern void ReleaseResGroupSlotKeptOnCommit(void);
 extern void AssignResGroupOnCoordinator(void);
 extern void UnassignResGroup(void);
 extern void SwitchResGroupOnSegment(const char *buf, int len);

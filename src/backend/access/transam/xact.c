@@ -2687,7 +2687,9 @@ StartTransaction(void)
 	 * Acquire a resource group slot.
 	 *
 	 * Slot is successfully acquired when AssignResGroupOnCoordinator() is returned.
-	 * This slot will be released when the transaction is committed or aborted.
+	 * This slot will be released when the transaction is committed or aborted,
+	 * unless a commit preserves it for the next transaction
+	 * (PreserveResGroupSlotOnCommit()), which then does not acquire a slot.
 	 *
 	 * Note that AssignResGroupOnCoordinator() can throw a PG exception. Since we
 	 * have set the transaction state to TRANS_INPROGRESS by this point, any
@@ -3038,8 +3040,11 @@ CommitTransaction(void)
 	/* we're now in a consistent state to handle an interrupt. */
 	RESUME_INTERRUPTS();
 
-	/* Release resource group slot at the end of a transaction */
-	if (ShouldUnassignResGroup())
+	/*
+	 * Release resource group slot at the end of a transaction, unless it is
+	 * preserved on commit (PreserveResGroupSlotOnCommit())
+	 */
+	if (ShouldUnassignResGroupAtCommit())
 		UnassignResGroup();
 
 	SIMPLE_FAULT_INJECTOR("local_commit_transaction");
@@ -3650,7 +3655,12 @@ AbortTransaction(void)
 	if (elog_geterrcode() == ERRCODE_GP_MEMPROT_KILL)
 		DisconnectAndDestroyAllGangs(true);
 
-	/* Release resource group slot at the end of a transaction */
+	/*
+	 * Release resource group slot at the end of a transaction, even if it
+	 * was preserved on commit (PreserveResGroupSlotOnCommit()): an abort ends
+	 * the statement that kept it.
+	 */
+	ClearResGroupSlotOnCommit();
 	if (ShouldUnassignResGroup())
 		UnassignResGroup();
 }
@@ -4190,6 +4200,13 @@ AbortCurrentTransaction(void)
 			if (s->state == TRANS_DEFAULT)
 			{
 				/* we are idle, so nothing to do */
+
+				/*
+				 * WHPG: except to release a resource group slot that a
+				 * command kept across its transactions, as no transaction
+				 * abort will release it.
+				 */
+				ReleaseResGroupSlotKeptOnCommit();
 			}
 			else
 			{
@@ -5748,6 +5765,13 @@ AbortOutOfAnyTransaction(void)
 				if (s->state == TRANS_DEFAULT)
 				{
 					/* Not in a transaction, do nothing */
+
+					/*
+					 * WHPG: except to release a resource group slot that a
+					 * command kept across its transactions, as no
+					 * transaction abort will release it.
+					 */
+					ReleaseResGroupSlotKeptOnCommit();
 				}
 				else
 				{

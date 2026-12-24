@@ -512,6 +512,13 @@ vacuum(List *relations, VacuumParams *params,
 
 		PreserveOidAssignmentsOnCommit();
 
+		/*
+		 * Keep the statement's resource group slot until we are done: our
+		 * transactions must not queue for a slot while vacuum_rel() holds
+		 * a session lock on a table.
+		 */
+		PreserveResGroupSlotOnCommit();
+
 		/* matches the StartTransaction in PostgresMain() */
 		CommitTransactionCommand();
 	}
@@ -607,6 +614,7 @@ vacuum(List *relations, VacuumParams *params,
 		 */
 		StartTransactionCommand();
 		ClearOidAssignmentsOnCommit();
+		ClearResGroupSlotOnCommit();
 	}
 
 	if ((params->options & VACOPT_VACUUM) &&
