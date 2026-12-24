@@ -96,6 +96,7 @@ static BufferAccessStrategy vac_strategy;
 /* non-export function prototypes */
 static List *expand_vacuum_rel(VacuumRelation *vrel, int options);
 static List *get_all_vacuum_rels(int options);
+static void lock_analyze_hierarchy(List *hierarchy);
 static void vac_truncate_clog(TransactionId frozenXID,
 							  MultiXactId minMulti,
 							  TransactionId lastSaneFrozenXid,
@@ -295,6 +296,7 @@ vacuum(List *relations, VacuumParams *params,
 	const char *stmttype;
 	volatile bool in_outer_xact,
 				use_own_xacts;
+	List	   *hierarchies = NIL;
 
 	Assert(params != NULL);
 
@@ -420,6 +422,23 @@ vacuum(List *relations, VacuumParams *params,
 
 			sublist = expand_vacuum_rel(vrel, params->options);
 			old_context = MemoryContextSwitchTo(vac_context);
+
+			/*
+			 * expand_vacuum_rel() puts a partitioned table after its
+			 * partitions, and the ancestors of a partition after it.  Locking
+			 * such a hierarchy goes in the reverse order, ancestors first;
+			 * see lock_analyze_hierarchy().
+			 */
+			if (list_length(sublist) > 1)
+			{
+				List	   *reversed = NIL;
+				ListCell   *lc2;
+
+				foreach(lc2, sublist)
+					reversed = lcons(lfirst(lc2), reversed);
+				hierarchies = lappend(hierarchies, reversed);
+			}
+
 			newrels = list_concat(newrels, sublist);
 			MemoryContextSwitchTo(old_context);
 		}
@@ -495,6 +514,21 @@ vacuum(List *relations, VacuumParams *params,
 	}
 
 	/*
+	 * An ANALYZE that runs in the caller's transaction keeps the lock of
+	 * every relation it analyzes until the transaction ends.  It locks the
+	 * relations of a partition hierarchy ancestors before children, as DML
+	 * and DDL on the parent take them, so that it does not hold a child while
+	 * it waits for the parent and deadlock with them; see the loop below.
+	 * With SKIP_LOCKED, ANALYZE takes the lock of a relation it analyzes only
+	 * if that lock is free, so it must not wait for these locks here.
+	 */
+	if (use_own_xacts ||
+		!(params->options & VACOPT_ANALYZE) ||
+		(params->options & VACOPT_VACUUM) ||
+		(params->options & VACOPT_SKIP_LOCKED))
+		hierarchies = NIL;
+
+	/*
 	 * vacuum_rel expects to be entered with no transaction active; it will
 	 * start and commit its own transaction.  But we are called by an SQL
 	 * command, and so we are executing inside a transaction already. We
@@ -520,6 +554,7 @@ vacuum(List *relations, VacuumParams *params,
 	PG_TRY();
 	{
 		ListCell   *cur;
+		ListCell   *next_hierarchy = list_head(hierarchies);
 
 		in_vacuum = true;
 		VacuumCostActive = (VacuumCostDelay > 0);
@@ -534,6 +569,19 @@ vacuum(List *relations, VacuumParams *params,
 		foreach(cur, relations)
 		{
 			VacuumRelation *vrel = lfirst_node(VacuumRelation, cur);
+
+			/*
+			 * Before the first relation of a hierarchy, lock the whole
+			 * hierarchy.  Not earlier: the relations are locked in the order
+			 * of the command, so that "ANALYZE t, parent" waits for t before
+			 * it holds any lock on parent's hierarchy.
+			 */
+			if (next_hierarchy != NULL &&
+				vrel == llast_node(VacuumRelation, lfirst_node(List, next_hierarchy)))
+			{
+				lock_analyze_hierarchy(lfirst_node(List, next_hierarchy));
+				next_hierarchy = lnext(next_hierarchy);
+			}
 
 			if (params->options & VACOPT_VACUUM)
 			{
@@ -638,6 +686,106 @@ vacuum(List *relations, VacuumParams *params,
 	 */
 	MemoryContextDelete(vac_context);
 	vac_context = NULL;
+}
+
+/*
+ * lock_analyze_hierarchy -- take the locks ANALYZE needs on the relations of
+ * a partition hierarchy, before ANALYZE processes any of them in the caller's
+ * transaction.
+ *
+ * hierarchy lists the relations to analyze, ancestors before children, and
+ * they are locked in that order, in ShareUpdateExclusiveLock.  The
+ * partitioned tables below a parent that are not analyzed themselves (by
+ * default, the partitions between the root and the leaves) are locked in
+ * AccessShareLock right after the parent, in the order in which DDL on the
+ * parent locks them.
+ *
+ * Leaf partitions that are not analyzed get no lock here.  The analysis of
+ * the parent locks them only if it samples them, not if it merges the
+ * statistics of the partitions.  Locking them here would make ANALYZE of one
+ * partition wait for the sessions that work on the other partitions, and
+ * deadlock with one that analyzes its own partition next.
+ *
+ * Each relation gets one lock here.  A child that is analyzed gets no
+ * AccessShareLock before its ShareUpdateExclusiveLock: holding the weaker
+ * lock while waiting for the stronger one would deadlock with a transaction
+ * that holds a lock in between on that child and then asks for more.
+ *
+ * A relation that is gone, or that the user may not analyze, gets no
+ * ShareUpdateExclusiveLock: analyze_rel() skips it, and a user must not hold
+ * that lock until the end of the transaction on a table they may not
+ * analyze.  This makes the same check as vacuum_is_relation_owner(), without
+ * its warning, which analyze_rel() emits.
+ */
+static void
+lock_analyze_hierarchy(List *hierarchy)
+{
+	List	   *analyzed = NIL;
+	List	   *parents = NIL;
+	ListCell   *lc;
+
+	foreach(lc, hierarchy)
+	{
+		VacuumRelation *vrel = lfirst_node(VacuumRelation, lc);
+		HeapTuple	tuple;
+		bool		permitted;
+		bool		has_children;
+
+		tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(vrel->oid));
+		if (!HeapTupleIsValid(tuple))
+			continue;
+
+		permitted =
+			pg_class_ownercheck(vrel->oid, GetUserId()) ||
+			(pg_database_ownercheck(MyDatabaseId, GetUserId()) &&
+			 !((Form_pg_class) GETSTRUCT(tuple))->relisshared);
+		has_children = ((Form_pg_class) GETSTRUCT(tuple))->relhassubclass;
+		ReleaseSysCache(tuple);
+
+		if (!permitted)
+			continue;
+
+		analyzed = lappend_oid(analyzed, vrel->oid);
+		if (has_children)
+			parents = lappend_oid(parents, vrel->oid);
+	}
+
+	foreach(lc, analyzed)
+	{
+		Oid			relid = lfirst_oid(lc);
+		ListCell   *lc2;
+
+		/*
+		 * The relation may be gone by the time its lock is granted;
+		 * analyze_rel() then skips it.
+		 */
+		LockRelationOid(relid, ShareUpdateExclusiveLock);
+		if (!SearchSysCacheExists1(RELOID, ObjectIdGetDatum(relid)))
+		{
+			UnlockRelationOid(relid, ShareUpdateExclusiveLock);
+			continue;
+		}
+
+		if (!list_member_oid(parents, relid))
+			continue;
+
+		foreach(lc2, find_all_inheritors(relid, NoLock, NULL))
+		{
+			Oid			child = lfirst_oid(lc2);
+
+			if (list_member_oid(analyzed, child))
+				continue;
+
+			/* leaf partitions are left to the analysis of the parent */
+			if (get_rel_relkind(child) != RELKIND_PARTITIONED_TABLE)
+				continue;
+
+			/* as above */
+			LockRelationOid(child, AccessShareLock);
+			if (!SearchSysCacheExists1(RELOID, ObjectIdGetDatum(child)))
+				UnlockRelationOid(child, AccessShareLock);
+		}
+	}
 }
 
 /*
