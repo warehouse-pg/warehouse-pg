@@ -211,6 +211,9 @@ static ResGroupData *bypassedGroup = NULL;
 /* a fake slot used in bypass mode */
 static ResGroupSlotData bypassedSlot;
 
+/* keep the slot across commits, see PreserveResGroupSlotOnCommit() */
+static bool preserve_slot_on_commit = false;
+
 /* static functions */
 
 
@@ -1528,6 +1531,9 @@ ShouldAssignResGroupOnCoordinator(void)
 	 * tables of a session that was reset.  They do no work for a client
 	 * command, and a backend that waited for a slot there would not read the
 	 * next command of its client.
+	 *
+	 * Also don't when the previous transaction committed and kept its slot
+	 * (PreserveResGroupSlotOnCommit()): this transaction uses that slot.
 	 */
 	return IsResGroupActivated() &&
 		IsNormalProcessingMode() &&
@@ -1537,7 +1543,9 @@ ShouldAssignResGroupOnCoordinator(void)
 		!IsAutoVacuumWorkerProcess() &&
 		!in_process_catchup_event &&
 		!in_process_notifies &&
-		!in_drop_temp_tables_for_reset;
+		!in_drop_temp_tables_for_reset &&
+		!(preserve_slot_on_commit &&
+		  (bypassedGroup != NULL || selfIsAssigned()));
 }
 
 /*
@@ -1550,6 +1558,64 @@ ShouldUnassignResGroup(void)
 	return IsResGroupActivated() &&
 		IsNormalProcessingMode() &&
 		(Gp_role == GP_ROLE_DISPATCH || Gp_role == GP_ROLE_EXECUTE);
+}
+
+/*
+ * Like ShouldUnassignResGroup(), at the commit of a transaction: false while
+ * the slot is preserved on commit.
+ */
+bool
+ShouldUnassignResGroupAtCommit(void)
+{
+	return ShouldUnassignResGroup() && !preserve_slot_on_commit;
+}
+
+/*
+ * VACUUM holds a session lock on a table across transactions of its own.  If
+ * each of them released the session's slot at commit and queued for a slot
+ * at start, the sessions that wait for that lock could take every slot of
+ * the group, and neither the local nor the global deadlock detector would
+ * see the deadlock, as VACUUM waits for a slot, not a lock.
+ *
+ * Calling PreserveResGroupSlotOnCommit() makes commits keep the slot (or the
+ * bypass) the statement got, and the transactions that follow use it, until
+ * ClearResGroupSlotOnCommit() resets the flag; the next commit then releases
+ * the slot.  The flag stays set when the statement gives its slot away for
+ * another one, as pg_resgroup_move_query() and a bypassed query do: commits
+ * keep the new slot (or the bypass) instead.  Abort always releases the slot
+ * and resets the flag (ClearResGroupSlotOnCommit()), and so does an error
+ * raised between two of those transactions, with no transaction to abort
+ * (ReleaseResGroupSlotKeptOnCommit()).  Only the coordinator assigns slots,
+ * so this does nothing elsewhere.
+ */
+void
+PreserveResGroupSlotOnCommit(void)
+{
+	if (Gp_role == GP_ROLE_DISPATCH)
+		preserve_slot_on_commit = true;
+}
+
+void
+ClearResGroupSlotOnCommit(void)
+{
+	preserve_slot_on_commit = false;
+}
+
+/*
+ * Release the slot kept by PreserveResGroupSlotOnCommit() when an error is
+ * raised outside any transaction.  Otherwise the session would keep the slot
+ * while idle, and every later transaction of the session would use it
+ * without ever releasing it.
+ */
+void
+ReleaseResGroupSlotKeptOnCommit(void)
+{
+	if (!preserve_slot_on_commit)
+		return;
+
+	if (ShouldUnassignResGroup())
+		UnassignResGroup();
+	preserve_slot_on_commit = false;
 }
 
 /*
