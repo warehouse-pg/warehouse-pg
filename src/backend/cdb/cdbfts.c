@@ -15,6 +15,8 @@
 
 #include "postgres.h"
 
+#include <signal.h>
+
 #include "miscadmin.h"
 #include "libpq-fe.h"
 #include "libpq-int.h"
@@ -73,7 +75,43 @@ FtsShmemInit(void)
 		shared->fts_probe_info.status_version = 0;
 }
 
-/* see src/backend/fts/README */
+/*
+ * Has the FTS probe process exited while this backend is asked to exit?
+ *
+ * A fast shutdown stops both.  The probe process then leaves its pid
+ * published and the postmaster starts no other, so no probe completes any
+ * more and no failed segment is replaced by its mirror.  This matters to a
+ * backend that cannot act on the request to exit yet: one that holds off
+ * interrupts, or that finishes a prepared transaction.
+ */
+bool
+FtsProberGoneForShutdown(void)
+{
+	pid_t		pid = FtsProbePID();
+
+	return ProcDiePending && pid != 0 && kill(pid, 0) != 0 && errno == ESRCH;
+}
+
+/*
+ * FtsNotifyProber() gives up for this reason.
+ */
+static bool
+FtsNotifyProberShutdown(void)
+{
+	if (!FtsProberGoneForShutdown())
+		return false;
+
+	ereport(LOG,
+			(errmsg("not waiting for the FTS probe: the probe process exited and this backend is asked to exit")));
+	return true;
+}
+
+/*
+ * see src/backend/fts/README
+ *
+ * Returns without a completed probe when the server shuts down and the
+ * caller could not exit yet, see FtsProberGoneForShutdown().
+ */
 void
 FtsNotifyProber(void)
 {
@@ -108,6 +146,8 @@ FtsNotifyProber(void)
 			break;
 
 		CHECK_FOR_INTERRUPTS();
+		if (FtsNotifyProberShutdown())
+			return;
 		pg_usleep(50000);
 	}
 
@@ -122,6 +162,8 @@ FtsNotifyProber(void)
 			break;
 
 		CHECK_FOR_INTERRUPTS();
+		if (FtsNotifyProberShutdown())
+			return;
 		pg_usleep(50000);
 	}
 

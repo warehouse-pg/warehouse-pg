@@ -668,6 +668,13 @@ doNotifyingCommitPrepared(void)
 
 		if ((time(NULL) - retry_time_start) > dtx_phase2_retry_second)
 			retry_timedout = true;
+
+		/*
+		 * At shutdown, do not hold up the server for a segment that stays
+		 * down: give up as when the time is up.
+		 */
+		if (!succeeded && FtsProberGoneForShutdown())
+			retry_timedout = true;
 	}
 
 	if (!succeeded)
@@ -754,6 +761,13 @@ retryAbortPrepared(void)
 		PG_END_TRY();
 
 		if ((time(NULL) - retry_time_start) > dtx_phase2_retry_second)
+			retry_timedout = true;
+
+		/*
+		 * At shutdown, do not hold up the server for a segment that stays
+		 * down: give up as when the time is up.
+		 */
+		if (!succeeded && FtsProberGoneForShutdown())
 			retry_timedout = true;
 	}
 
@@ -2526,6 +2540,31 @@ bool
 CurrentDtxIsRollingback(void)
 {
 	return (MyTmGxactLocal->state == DTX_STATE_NOTIFYING_ABORT_NO_PREPARED ||
+			MyTmGxactLocal->state == DTX_STATE_NOTIFYING_ABORT_SOME_PREPARED ||
+			MyTmGxactLocal->state == DTX_STATE_NOTIFYING_ABORT_PREPARED ||
+			MyTmGxactLocal->state == DTX_STATE_RETRY_ABORT_PREPARED);
+}
+
+/*
+ * Is this QD telling the segments the outcome of a distributed transaction
+ * they have prepared?
+ *
+ * Nothing may interrupt that: the outcome is decided, and a QD that gives up
+ * leaves prepared transactions on the segments.  The caller holds interrupts,
+ * but the broadcast expects errors (a segment is down), and an error resets
+ * InterruptHoldoffCount.  The functions that broadcast restore the count when
+ * they catch the error; the error handlers that run before them (the one of
+ * gang creation, which waits for an FTS probe) check for interrupts.
+ * ProcessInterrupts() therefore asks here as well.
+ */
+bool
+CurrentDtxIsNotifyingPrepared(void)
+{
+	if (Gp_role != GP_ROLE_DISPATCH || MyTmGxactLocal == NULL)
+		return false;
+
+	return (MyTmGxactLocal->state == DTX_STATE_NOTIFYING_COMMIT_PREPARED ||
+			MyTmGxactLocal->state == DTX_STATE_RETRY_COMMIT_PREPARED ||
 			MyTmGxactLocal->state == DTX_STATE_NOTIFYING_ABORT_SOME_PREPARED ||
 			MyTmGxactLocal->state == DTX_STATE_NOTIFYING_ABORT_PREPARED ||
 			MyTmGxactLocal->state == DTX_STATE_RETRY_ABORT_PREPARED);
