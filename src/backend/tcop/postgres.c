@@ -736,7 +736,8 @@ ProcessClientWriteInterrupt(bool blocked)
 			 * Don't mess with whereToSendOutput if ProcessInterrupts wouldn't
 			 * service ProcDiePending.
 			 */
-			if (InterruptHoldoffCount == 0 && CritSectionCount == 0)
+			if (InterruptHoldoffCount == 0 && CritSectionCount == 0 &&
+				!CurrentDtxIsNotifyingPrepared())	/* WHPG: as in ProcessInterrupts() */
 			{
 				/*
 				 * We don't want to send the client the error message, as a)
@@ -3821,6 +3822,16 @@ ProcessInterrupts(const char* filename, int lineno)
 	/* OK to accept any interrupts now? */
 	if (InterruptHoldoffCount != 0 || CritSectionCount != 0)
 		return;
+
+	/*
+	 * WHPG: nor while this QD tells the segments the outcome of a prepared
+	 * distributed transaction; see CurrentDtxIsNotifyingPrepared().
+	 * INTERRUPTS_CAN_BE_PROCESSED() does not know about this: its callers do
+	 * not run during that broadcast.
+	 */
+	if (CurrentDtxIsNotifyingPrepared())
+		return;
+
 	InterruptPending = false;
 
 	if (ProcDiePending)

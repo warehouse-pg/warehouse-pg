@@ -377,6 +377,7 @@ extern bool currentGxactWriterGangLost(void);
 
 extern void addToGxactDtxSegments(struct Gang* gp);
 extern bool CurrentDtxIsRollingback(void);
+extern bool CurrentDtxIsNotifyingPrepared(void);
 
 extern pid_t DtxRecoveryPID(void);
 extern DtxRecoveryEvent GetDtxRecoveryEvent(void);

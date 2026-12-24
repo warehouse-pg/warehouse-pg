@@ -54,5 +54,6 @@ extern bool FtsIsSegmentDown(CdbComponentDatabaseInfo *dBInfo);
 extern bool FtsTestSegmentDBIsDown(SegmentDatabaseDescriptor **, int);
 
 extern void FtsNotifyProber(void);
+extern bool FtsProberGoneForShutdown(void);
 extern uint8 getFtsVersion(void);
 #endif   /* CDBFTS_H */

@@ -5,6 +5,7 @@ test: prevent_ao_wal
 test: crash_recovery
 test: crash_recovery_redundant_dtx
 test: crash_recovery_dtm
+test: dtx_phase2_retry_interrupt
 test: gpdispatch
 
 # A tiny set of smoke test
