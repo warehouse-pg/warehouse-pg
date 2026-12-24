@@ -361,3 +361,86 @@ DROP TABLE ctas_ex_rlog;
 DEALLOCATE ctas_ex_q;
 DROP TABLE ctas_ex_hash, ctas_ex_rand, ctas_ex_repl, ctas_ex_nodata, ctas_ex_cols,
   ctas_ex_hash_off, ctas_ex_rand_off, ctas_ex_repl_off;
+
+
+-- A column that the query casts to a type with a type modifier gets that
+-- type modifier, whichever optimizer plans the query.  A call of the function
+-- that does the cast is not a cast: its column has no type modifier, even
+-- next to the cast it is equal to.
+CREATE TABLE ctas_typmod_src (id int, n numeric, t text, c char(10), ts timestamp, b bit(8))
+  DISTRIBUTED BY (id);
+INSERT INTO ctas_typmod_src VALUES
+  (1, 1.23456, 'abcdefghijklmnopqrstuvwxyz', 'abcdefghij', '2026-01-02 03:04:05.678901', B'10101010');
+CREATE TABLE ctas_typmod AS
+  SELECT id, n::numeric(14,2) AS n_num, t::varchar(12) AS t_vc, c::char(3) AS c_ch,
+         ts::timestamp(0) AS ts_0, b::bit(4) AS b_4, (n + 1)::numeric(14,2) AS expr_num,
+         "numeric"(n, 917510) AS n_call, n::numeric(14,2) AS n_num2
+  FROM ctas_typmod_src DISTRIBUTED BY (id);
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute
+  WHERE attrelid = 'ctas_typmod'::regclass AND attnum > 0 ORDER BY attnum;
+SELECT * FROM ctas_typmod;
+-- the columns enforce their type modifiers
+INSERT INTO ctas_typmod (id, t_vc) VALUES (2, 'zzzzzzzzzzzzzzzzzzzz');
+INSERT INTO ctas_typmod (id, n_num) VALUES (3, 9.87654);
+SELECT id, n_num FROM ctas_typmod WHERE id = 3;
+SELECT id, "numeric"(n, 917510) AS n_call, n::numeric(14,2) AS n_num, t::varchar(12) AS t_vc
+  INTO ctas_typmod_into FROM ctas_typmod_src;
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute
+  WHERE attrelid = 'ctas_typmod_into'::regclass AND attnum > 0 ORDER BY attnum;
+DROP TABLE ctas_typmod_src, ctas_typmod, ctas_typmod_into;
+
+-- The same for a cast that needs no function because it only widens the
+-- type, and for a cast inside a COALESCE or a subquery.
+CREATE TABLE ctas_typmod_src (id int, n numeric(10,2), v varchar(10), un numeric, ut text)
+  DISTRIBUTED BY (id);
+INSERT INTO ctas_typmod_src SELECT i, i, i::text, i, i::text FROM generate_series(1, 5) i;
+CREATE TABLE ctas_typmod_widen AS
+  SELECT id, n::numeric(14,2) AS n_num, v::varchar(20) AS v_vc
+  FROM ctas_typmod_src DISTRIBUTED BY (id);
+CREATE TABLE ctas_typmod_coalesce AS
+  SELECT DISTINCT coalesce(un::numeric(14,2), 0::numeric(14,2)) AS un_num
+  FROM ctas_typmod_src DISTRIBUTED BY (un_num);
+CREATE TABLE ctas_typmod_subquery AS
+  SELECT id, (SELECT b.ut::varchar(12) FROM ctas_typmod_src b WHERE b.id < a.id ORDER BY b.id LIMIT 1) AS ut_vc
+  FROM ctas_typmod_src a DISTRIBUTED BY (id);
+SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod)
+  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+  WHERE c.relname IN ('ctas_typmod_widen', 'ctas_typmod_coalesce', 'ctas_typmod_subquery')
+    AND a.attnum > 0 ORDER BY c.relname, a.attnum;
+SELECT * FROM ctas_typmod_widen ORDER BY id;
+SELECT * FROM ctas_typmod_coalesce ORDER BY un_num;
+SELECT * FROM ctas_typmod_subquery ORDER BY id;
+DROP TABLE ctas_typmod_src, ctas_typmod_widen, ctas_typmod_coalesce, ctas_typmod_subquery;
+
+-- The column of a UNION whose branches differ in their type modifiers has
+-- none, and holds the values of every branch.
+CREATE TABLE ctas_typmod_short (id int, v varchar(5), n numeric(10,2)) DISTRIBUTED BY (id);
+CREATE TABLE ctas_typmod_long (id int, v varchar(20), n numeric) DISTRIBUTED BY (id);
+INSERT INTO ctas_typmod_short VALUES (1, 'abc', 1.5);
+INSERT INTO ctas_typmod_long VALUES (1, 'longer than five', 2.123456);
+CREATE TABLE ctas_typmod_union AS
+  SELECT v, n FROM ctas_typmod_short UNION SELECT v, n FROM ctas_typmod_long
+  DISTRIBUTED BY (v);
+CREATE TABLE ctas_typmod_union_all AS
+  SELECT v, n FROM ctas_typmod_short UNION ALL SELECT v, n FROM ctas_typmod_long
+  DISTRIBUTED BY (v);
+SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod)
+  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+  WHERE c.relname IN ('ctas_typmod_union', 'ctas_typmod_union_all')
+    AND a.attnum > 0 ORDER BY c.relname, a.attnum;
+SELECT * FROM ctas_typmod_union ORDER BY v;
+SELECT * FROM ctas_typmod_union_all ORDER BY v;
+INSERT INTO ctas_typmod_union VALUES ('another long value', 3.14159);
+DROP TABLE ctas_typmod_short, ctas_typmod_long, ctas_typmod_union, ctas_typmod_union_all;
+
+-- A materialized view keeps the type modifier of a cast column as well.
+CREATE TABLE ctas_typmod_src (id int, n numeric, t text) DISTRIBUTED BY (id);
+INSERT INTO ctas_typmod_src VALUES (1, 1.23456, 'abcdefghijklmnopqrstuvwxyz');
+CREATE MATERIALIZED VIEW ctas_typmod_mv AS
+  SELECT id, n::numeric(14,2) AS n_num, t::varchar(12) AS t_vc
+  FROM ctas_typmod_src DISTRIBUTED BY (id);
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute
+  WHERE attrelid = 'ctas_typmod_mv'::regclass AND attnum > 0 ORDER BY attnum;
+SELECT * FROM ctas_typmod_mv;
+DROP MATERIALIZED VIEW ctas_typmod_mv;
+DROP TABLE ctas_typmod_src;

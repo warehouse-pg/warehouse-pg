@@ -173,9 +173,12 @@ CScalarFunc::Matches(COperator *pop) const
 	}
 	CScalarFunc *popScFunc = CScalarFunc::PopConvert(pop);
 
-	// match if func ids are identical
+	// match if func ids are identical; a length coercion and a call of its
+	// function have the same arguments, and only the coercion has a type
+	// modifier
 	return popScFunc->FuncMdId()->Equals(m_func_mdid) &&
-		   popScFunc->MdidType()->Equals(m_return_type_mdid);
+		   popScFunc->MdidType()->Equals(m_return_type_mdid) &&
+		   popScFunc->TypeModifier() == m_return_type_modifier;
 }
 
 //---------------------------------------------------------------------------

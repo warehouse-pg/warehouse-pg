@@ -445,6 +445,24 @@ push_down_expr_mutator(Node *node, List *child_tlist)
 			{
 				((Const *) child_tle->expr)->consttypmod = ((Var *) node)->vartypmod;
 			}
+			else if (exprTypmod((Node *) child_tle->expr) != var->vartypmod)
+			{
+				/*
+				 * Any other expression keeps the type modifier of the Var
+				 * that referred to it, as a relabeling.  The Result that is
+				 * removed may be the only node that knows it: the top Result
+				 * of a CREATE TABLE AS has the type modifiers of the new
+				 * table's columns.  The expressions below it lose theirs
+				 * when the cast needs no function, or is inside a COALESCE or
+				 * a subquery, and the column of a UNION has the type modifier
+				 * of its first branch where it should have none.
+				 */
+				return (Node *) makeRelabelType(child_tle->expr,
+												var->vartype,
+												var->vartypmod,
+												var->varcollid,
+												COERCE_IMPLICIT_CAST);
+			}
 
 			return (Node *) child_tle->expr;
 		}

@@ -798,6 +798,21 @@ CTranslatorDXLToScalar::TranslateDXLScalarFuncExprToScalar(
 											  scalar_func_expr_node, colid_var);
 	func_expr->funcvariadic = dxlop->IsFuncVariadic();
 
+	// A function that carries a type modifier is a length coercion, such as
+	// the cast to numeric(14,2). The expression has that type modifier only
+	// while the function is marked as a cast, see exprIsLengthCoercion(); a
+	// CREATE TABLE AS takes the type modifier of its columns from it. DXL
+	// does not tell an implicit cast from an explicit one. Leave any other
+	// function with a type modifier as a call.
+	if (default_type_modifier != dxlop->TypeModifier())
+	{
+		func_expr->funcformat = COERCE_EXPLICIT_CAST;
+		if (gpdb::ExprTypeMod((Node *) func_expr) != dxlop->TypeModifier())
+		{
+			func_expr->funcformat = COERCE_EXPLICIT_CALL;
+		}
+	}
+
 	// GPDB_91_MERGE_FIXME: collation
 	func_expr->inputcollid = gpdb::ExprCollation((Node *) func_expr->args);
 	func_expr->funccollid = gpdb::TypeCollation(func_expr->funcresulttype);
