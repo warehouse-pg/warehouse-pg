@@ -1158,11 +1158,13 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		 * the subquery's RelOptInfo; its scanrelids index that level's range
 		 * table.  Without it, the check is off below this node.  It is off
 		 * as well below a gp_dist_random('<view>') subquery, which runs on
-		 * every segment by request (see under_dist_random).
+		 * every segment by request (see under_dist_random).  The same goes
+		 * for the plan of a table function's TABLE argument, below a
+		 * TableFunctionScan; set_tablefunction_pathlist() left its root.
 		 */
-		if (IsA(plan, SubqueryScan))
+		if (IsA(plan, SubqueryScan) || IsA(plan, TableFunctionScan))
 		{
-			Index		scanrelid = ((SubqueryScan *) plan)->scan.scanrelid;
+			Index		scanrelid = ((Scan *) plan)->scanrelid;
 			PlannerInfo *subroot = NULL;
 
 			if (context->cur_root != NULL &&

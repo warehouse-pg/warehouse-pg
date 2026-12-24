@@ -2550,6 +2550,34 @@ SELECT * FROM example_pt ORDER BY a;
 (4 rows)
 
 DROP TABLE example_pt;
+-- The plan of the TABLE argument belongs to the subquery's own level, and
+-- its scans are looked up in that level's range table.  The scan of example
+-- is not taken for one of the coordinator-only relation at the same index
+-- of the outer range table.
+SELECT count(DISTINCT m.a) FROM gp_segment_configuration c,
+       multi_args( TABLE(SELECT a, b FROM example), 2) m;
+ count 
+-------
+     4
+(1 row)
+
+-- A coordinator-only relation inside the TABLE argument is still found when
+-- the planner places the function on the segments.  GPORCA runs it on the
+-- coordinator.
+CREATE FUNCTION multi_args_sql_conf(x int) RETURNS SETOF example STABLE LANGUAGE sql AS
+$$ SELECT * FROM multi_args( TABLE(SELECT content::int, hostname::text
+                                   FROM gp_segment_configuration
+                                   WHERE content = $1 AND role = 'p'), 2) $$;
+SELECT (SELECT count(*) FROM multi_args_sql_conf(e.a)) FROM example e WHERE e.a = 1;
+ count 
+-------
+     1
+     1
+     1
+     1
+(4 rows)
+
+DROP FUNCTION multi_args_sql_conf(int);
 -- A table function is planned as a scan of its own and cannot be one of the
 -- functions of ROWS FROM
 SELECT * FROM ROWS FROM (multi_args( TABLE(SELECT 1::int, 'hello'::text), 2), generate_series(1, 2)) r;
