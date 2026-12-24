@@ -79,6 +79,12 @@ Gang      *CurrentGangCreating = NULL;
 CreateGangFunc pCreateGangFunc = cdbgang_createGang_async;
 
 static bool NeedResetSession = false;
+
+/*
+ * True while GpDropTempTables() runs its transactions, which the backend
+ * starts on its own to drop the temporary tables of a session that was reset.
+ */
+bool		in_drop_temp_tables_for_reset = false;
 static Oid	OldTempNamespace = InvalidOid;
 static Oid	OldTempToastNamespace = InvalidOid;
 
@@ -1025,6 +1031,8 @@ GpDropTempTables(void)
 	{
 		MemoryContext oldcontext = CurrentMemoryContext;
 
+		/* tell the resource group code that these transactions are our own */
+		in_drop_temp_tables_for_reset = true;
 		PG_TRY();
 		{
 			DropTempTableNamespaceForResetSession(dropTempNamespaceOid);
@@ -1032,6 +1040,8 @@ GpDropTempTables(void)
 			DropTempTableNamespaceEntryForResetSession(dropTempNamespaceOid, dropTempToastNamespaceOid);
 		} PG_CATCH();
 		{
+			in_drop_temp_tables_for_reset = false;
+
 			/*
 			 * But first demote the error to something much less scary.
 			 */
@@ -1047,6 +1057,7 @@ GpDropTempTables(void)
 			FlushErrorState();
 			AbortCurrentTransaction();
 		} PG_END_TRY();
+		in_drop_temp_tables_for_reset = false;
 	}
 }
 

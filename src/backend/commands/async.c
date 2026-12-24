@@ -375,6 +375,12 @@ static bool backendHasSentNotifications = false;
 /* GUC parameter */
 bool		Trace_notify = false;
 
+/*
+ * True while ProcessCompletedNotifies() or ProcessIncomingNotify() runs its
+ * transaction, which the backend starts on its own between client commands.
+ */
+bool		in_process_notifies = false;
+
 /* local function prototypes */
 static bool asyncQueuePagePrecedes(int p, int q);
 static void queue_listen(ListenActionKind action, const char *channel);
@@ -1137,6 +1143,14 @@ ProcessCompletedNotifies(void)
 	 * We must run asyncQueueReadAllNotifications inside a transaction, else
 	 * bad things happen if it gets an error.
 	 */
+
+	/*
+	 * Tell the resource group code that this transaction is our own.  The
+	 * statements below keep the indentation they have upstream.
+	 */
+	in_process_notifies = true;
+	PG_TRY();
+	{
 	StartTransactionCommand();
 
 	/* Send signals to other backends */
@@ -1161,6 +1175,14 @@ ProcessCompletedNotifies(void)
 	}
 
 	CommitTransactionCommand();
+	}
+	PG_CATCH();
+	{
+		in_process_notifies = false;
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	in_process_notifies = false;
 
 	MemoryContextSwitchTo(caller_context);
 
@@ -2120,11 +2142,27 @@ ProcessIncomingNotify(void)
 	 * We must run asyncQueueReadAllNotifications inside a transaction, else
 	 * bad things happen if it gets an error.
 	 */
+
+	/*
+	 * Tell the resource group code that this transaction is our own.  The
+	 * statements below keep the indentation they have upstream.
+	 */
+	in_process_notifies = true;
+	PG_TRY();
+	{
 	StartTransactionCommand();
 
 	asyncQueueReadAllNotifications();
 
 	CommitTransactionCommand();
+	}
+	PG_CATCH();
+	{
+		in_process_notifies = false;
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	in_process_notifies = false;
 
 	/*
 	 * Must flush the notify messages to ensure frontend gets them promptly.
