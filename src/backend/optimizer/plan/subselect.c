@@ -2923,6 +2923,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			{
 				RangeTblEntry *rte;
 				RangeTblFunction *rtfunc;
+				RelOptInfo *rel;
+				Bitmapset  *subquery_params;
 
 				rte = rt_fetch(((TableFunctionScan *) plan)->scan.scanrelid,
 							   root->parse->rtable);
@@ -2935,10 +2937,27 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				 * GPDB_94_MERGE_FIXME: should we do something about params in
 				 * the function expressions, like for FunctionScan nodes below?
 				 */
+
+				/*
+				 * The lefttree is the plan of the subquery in the
+				 * function's TABLE argument, made under its own
+				 * PlannerInfo.  Like a SubqueryScan's subplan, it has to
+				 * be finalized under that root before its extParam can be
+				 * added to the parent's params.  A node above that
+				 * buffers the function's output, such as a Material,
+				 * depends on these params to see that the input changed.
+				 */
+				rel = find_base_rel(root,
+									((TableFunctionScan *) plan)->scan.scanrelid);
+				subquery_params = rel->subroot->outer_params;
+				if (gather_param >= 0)
+					subquery_params = bms_add_member(bms_copy(subquery_params),
+													 gather_param);
+				finalize_plan(rel->subroot, plan->lefttree, gather_param,
+							  subquery_params, NULL);
+				context.paramids = bms_add_members(context.paramids,
+												   plan->lefttree->extParam);
 			}
-			/* TableFunctionScan's lefttree is like SubqueryScan's subplan. */
-			context.paramids = bms_add_members(context.paramids,
-								 plan->lefttree->extParam);
 			break;
 
 		case T_FunctionScan:
@@ -3355,8 +3374,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 	/* Process left and right child plans, if any */
 	/*
 	 * In a TableFunctionScan, the 'lefttree' is more like a SubQueryScan's
-	 * subplan, and contains a plan that's already been finalized by the
-	 * inner invocation of subquery_planner(). So skip that.
+	 * subplan: it belongs to another PlannerInfo and was finalized under
+	 * that one in the node's case above. So skip that.
 	 */
 	if (!IsA(plan, TableFunctionScan))
 	{

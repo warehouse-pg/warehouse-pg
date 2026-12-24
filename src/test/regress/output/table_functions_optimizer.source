@@ -2482,6 +2482,23 @@ SELECT e.a AS e_a, m.a AS m_a FROM example_one e, multi_args_sql(e.a) m;
 SELECT e.a AS e_a, m.a AS m_a FROM example e, multi_args_sql(e.a) m;
 ERROR:  invalid rescan of TableFunctionScan (nodeTableFunction.c:472)  (seg0 slice1 127.0.0.1:7002 pid=2309355) (nodeTableFunction.c:472)
 DROP FUNCTION multi_args_sql(int);
+-- And when the TABLE argument reads a table with that parameter.  The rows
+-- of the function are then buffered above its scan, which has to see that
+-- the parameter changed.
+CREATE FUNCTION multi_args_sql_tbl(x int) RETURNS SETOF example STABLE LANGUAGE sql AS
+$$ SELECT * FROM multi_args( TABLE(SELECT a, b FROM example WHERE a = $1), 2) $$;
+SELECT e.a AS e_a, m.a AS m_a FROM example_one e, multi_args_sql_tbl(e.a) m;
+ e_a | m_a 
+-----+-----
+   1 |   1
+   1 |   1
+   1 |   1
+   1 |   1
+(4 rows)
+
+SELECT e.a AS e_a, m.a AS m_a FROM example e, multi_args_sql_tbl(e.a) m;
+ERROR:  invalid rescan of TableFunctionScan (nodeTableFunction.c:472)
+DROP FUNCTION multi_args_sql_tbl(int);
 DROP TABLE example_one;
 -- A LATERAL subquery without such a reference is accepted, pulled up or not
 SELECT count(*) FROM example e,
