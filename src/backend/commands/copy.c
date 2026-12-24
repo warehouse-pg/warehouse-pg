@@ -996,7 +996,6 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 {
 	CopyState	cstate;
 	bool		is_from = stmt->is_from;
-	bool		pipe = (stmt->filename == NULL || Gp_role == GP_ROLE_EXECUTE);
 	Relation	rel;
 	Oid			relid;
 	RawStmt    *query = NULL;
@@ -1017,8 +1016,12 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 	/*
 	 * Disallow COPY to/from file or program except to users with the
 	 * appropriate role.
+	 *
+	 * A QE makes this check as well, for the user the QD has sent with the
+	 * command.  With ON SEGMENT it is the QE that opens the file or runs the
+	 * program, so it must not depend on the QD having made the check.
 	 */
-	if (!pipe)
+	if (stmt->filename != NULL)
 	{
 		if (stmt->is_program)
 		{
