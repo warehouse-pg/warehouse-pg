@@ -960,7 +960,6 @@ DoCopy(const CopyStmt *stmt, const char *queryString, uint64 *processed)
 {
 	CopyState	cstate;
 	bool		is_from = stmt->is_from;
-	bool		pipe = (stmt->filename == NULL || Gp_role == GP_ROLE_EXECUTE);
 	Relation	rel;
 	Oid			relid;
 	List	   *range_table = NIL;
@@ -989,8 +988,14 @@ DoCopy(const CopyStmt *stmt, const char *queryString, uint64 *processed)
 		options = lappend(options, makeDefElem("sreh", (Node *) sreh));
 	}
 
-	/* Disallow COPY to/from file or program except to superusers. */
-	if (!pipe && !superuser())
+	/*
+	 * Disallow COPY to/from file or program except to superusers.
+	 *
+	 * A QE makes this check as well, for the user the QD has sent with the
+	 * command.  With ON SEGMENT it is the QE that opens the file or runs the
+	 * program, so it must not depend on the QD having made the check.
+	 */
+	if (stmt->filename != NULL && !superuser())
 	{
 		if (stmt->is_program)
 			ereport(ERROR,
