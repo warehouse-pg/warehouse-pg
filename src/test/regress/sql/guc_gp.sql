@@ -248,6 +248,29 @@ SET search_path = '\path';
 SHOW search_path;
 RESET search_path;
 
+-- A parameter name that needs quoting has to reach the segments as one quoted
+-- identifier in the RESET that is sent for RESET, SET ... TO DEFAULT and
+-- SET ... FROM CURRENT, as it does in a SET.  The function shows the value on
+-- the segments.
+CREATE FUNCTION guc_quoted_name_on_segments(text) RETURNS SETOF text VOLATILE
+LANGUAGE plpgsql EXECUTE ON ALL SEGMENTS
+AS $$ BEGIN RETURN NEXT '[' || current_setting($1) || ']'; END; $$;
+SET "guc_gp.name with space" = 'one';
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+RESET "guc_gp.name with space";
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+SET "guc_gp.name with space" = 'two';
+SET "guc_gp.name with space" TO DEFAULT;
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+SET "guc_gp.name with space" = 'three';
+SET "guc_gp.name with space" FROM CURRENT;
+SHOW "guc_gp.name with space";
+SET "guc_gp.quote""d; name" = 'four';
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.quote"d; name') s;
+RESET "guc_gp.quote""d; name";
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.quote"d; name') s;
+DROP FUNCTION guc_quoted_name_on_segments(text);
+
 -- Test single query default_tablespace GUC rollback
 -- Function just to save default_tablespace GUC to gp_guc_restore_list
 CREATE OR REPLACE FUNCTION set_conf_param() RETURNS VOID
