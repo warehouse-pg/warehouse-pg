@@ -914,8 +914,8 @@ relOptionsEquals(Datum oldOptions, Datum newOptions)
  *
  * Only the recorded value counts: unlike default_reloptions(), this does not
  * fall back to gp_default_storage_options, so an existing table is judged by
- * what its own reloptions say.  Used to decide whether a rewrite or an ALTER
- * TABLE SET has to give the table a block directory.
+ * what its own reloptions say.  Used to decide whether a rewrite has to give
+ * the table a block directory.
  */
 bool
 relOptionsHaveBlockDirectory(Datum reloptions)
@@ -935,6 +935,40 @@ relOptionsHaveBlockDirectory(Datum reloptions)
 	free_options_deep(options, num_options);
 
 	return result;
+}
+
+/*
+ * Parse the append-optimized reloptions of an existing relation.
+ *
+ * Like default_reloptions(), but without gp_default_storage_options, which
+ * applies to tables being created: a key the reloptions don't store gets its
+ * built-in default.  A table with storage stores every key but
+ * blockdirectory, which is recorded only when on.  A partitioned table
+ * stores only the keys that differ from the built-in default, a value that a
+ * non-default gp_default_storage_options supplied at CREATE TABLE included.
+ * So a missing key always stands for the built-in default.
+ */
+StdRdOptions *
+default_ao_reloptions_no_guc(Datum reloptions, bool validate)
+{
+	StdRdOptions *saved = ao_storage_opts;
+	StdRdOptions *opts;
+
+	ao_storage_opts = NULL;
+	PG_TRY();
+	{
+		opts = (StdRdOptions *) default_reloptions(reloptions, validate,
+												   RELOPT_KIND_APPENDOPTIMIZED);
+	}
+	PG_CATCH();
+	{
+		ao_storage_opts = saved;
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	ao_storage_opts = saved;
+
+	return opts;
 }
 
 static void
@@ -1482,6 +1516,25 @@ encoding_clause_matches(List *encoding, List *reference)
 }
 
 /*
+ * Build the column encoding clause that a column with no ENCODING of its own
+ * gets from the given table-level reloptions, see
+ * default_ao_reloptions_no_guc().
+ */
+static List *
+encoding_clause_from_reloptions(Datum reloptions, bool validate)
+{
+	StdRdOptions *opts = default_ao_reloptions_no_guc(reloptions, validate);
+
+	return list_make3(
+		makeDefElem("compresstype",
+					(Node *) makeString(pstrdup(opts->compresstype[0] ?
+												 opts->compresstype : "none")),
+					-1),
+		makeDefElem("compresslevel", (Node *) makeInteger(opts->compresslevel), -1),
+		makeDefElem("blocksize", (Node *) makeInteger(opts->blocksize), -1));
+}
+
+/*
  * For an AOCO table whose table-level compresstype/compresslevel/blocksize
  * are being changed by ALTER TABLE ... SET (...), decide which columns
  * should be re-encoded to the new defaults once the resulting rewrite
@@ -1512,8 +1565,8 @@ encoding_clause_matches(List *encoding, List *reference)
  * in the same command) is excluded from the result, so its explicit new
  * encoding isn't clobbered by the table-level default computed here.
  *
- * Must be called with 'rel' still reflecting the OLD reloptions/pg_appendonly
- * row, since the OLD default is read live off 'rel'.
+ * Must be called before the change to pg_class.reloptions is made visible,
+ * since the OLD default is read from the stored reloptions.
  */
 List *
 get_cols_for_new_reloption_defaults(Relation rel, Datum newOptions,
@@ -1523,7 +1576,9 @@ get_cols_for_new_reloption_defaults(Relation rel, Datum newOptions,
 	List	   *old_encodings;
 	List	   *old_default;
 	List	   *new_default;
-	StdRdOptions *newopts;
+	HeapTuple	tuple;
+	Datum		oldOptions;
+	bool		isnull;
 	ListCell   *lc;
 
 	if (!RelationIsAoCols(rel))
@@ -1533,17 +1588,19 @@ get_cols_for_new_reloption_defaults(Relation rel, Datum newOptions,
 	if (old_encodings == NIL)
 		return NIL;
 
-	old_default = default_column_encoding_clause(rel);
+	/*
+	 * Take the old default from the reloptions the table stores, not from
+	 * rd_options, which fills the keys a partitioned table doesn't store from
+	 * gp_default_storage_options.
+	 */
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(RelationGetRelid(rel)));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", RelationGetRelid(rel));
+	oldOptions = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions, &isnull);
+	old_default = encoding_clause_from_reloptions(isnull ? (Datum) 0 : oldOptions, false);
+	ReleaseSysCache(tuple);
 
-	newopts = (StdRdOptions *) default_reloptions(newOptions, true,
-												   RELOPT_KIND_APPENDOPTIMIZED);
-	new_default = list_make3(
-		makeDefElem("compresstype",
-					(Node *) makeString(pstrdup(newopts->compresstype[0] ?
-												 newopts->compresstype : "none")),
-					-1),
-		makeDefElem("compresslevel", (Node *) makeInteger(newopts->compresslevel), -1),
-		makeDefElem("blocksize", (Node *) makeInteger(newopts->blocksize), -1));
+	new_default = encoding_clause_from_reloptions(newOptions, true);
 
 	foreach(lc, old_encodings)
 	{

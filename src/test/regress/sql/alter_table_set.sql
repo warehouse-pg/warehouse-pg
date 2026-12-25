@@ -231,6 +231,63 @@ SELECT count(*) FROM aoco_sameam_part;
 
 DROP TABLE aoco_sameam_part;
 
+-- gp_default_storage_options applies to tables being created only.  A SET
+-- that doesn't name a key must not write the session's setting into a
+-- partitioned root's reloptions, which keep only the keys that differ from
+-- the built-in defaults: a partition added afterwards gets the same options
+-- and column encodings as its siblings.
+CREATE TABLE ao_relopt_guc_root(i int, j int)
+	USING ao_column WITH (compresstype=zlib)
+	DISTRIBUTED BY (i) PARTITION BY RANGE (j) (START (1) END (3) EVERY (1));
+SET gp_default_storage_options = 'blocksize=65536';
+ALTER TABLE ao_relopt_guc_root SET (compresslevel=5);
+RESET gp_default_storage_options;
+CREATE TABLE ao_relopt_guc_root_1_prt_3 PARTITION OF ao_relopt_guc_root FOR VALUES FROM (3) TO (4);
+SELECT relname, reloptions FROM pg_class WHERE relname LIKE 'ao_relopt_guc_root%' ORDER BY 1;
+execute attribute_encoding_check('ao_relopt_guc_root%');
+DROP TABLE ao_relopt_guc_root;
+CREATE TABLE ao_relopt_guc_root(i int, j int)
+	USING ao_row
+	DISTRIBUTED BY (i) PARTITION BY RANGE (j) (START (1) END (3) EVERY (1));
+SET gp_default_storage_options = 'compresstype=zlib, compresslevel=5';
+ALTER TABLE ao_relopt_guc_root SET (blocksize=65536);
+RESET gp_default_storage_options;
+CREATE TABLE ao_relopt_guc_root_1_prt_3 PARTITION OF ao_relopt_guc_root FOR VALUES FROM (3) TO (4);
+SELECT relname, reloptions FROM pg_class WHERE relname LIKE 'ao_relopt_guc_root%' ORDER BY 1;
+DROP TABLE ao_relopt_guc_root;
+
+-- On a table with storage, a RESET puts the key's built-in default back, not
+-- the session's setting, and the AOCO columns that follow the table-level
+-- default are encoded with it.
+CREATE TABLE ao_relopt_guc_reset_r(i int) USING ao_row WITH (blocksize=65536)
+	DISTRIBUTED BY (i);
+CREATE TABLE ao_relopt_guc_reset_c(i int, j int)
+	USING ao_column WITH (compresstype=zlib, compresslevel=5) DISTRIBUTED BY (i);
+INSERT INTO ao_relopt_guc_reset_r SELECT generate_series(1, 100);
+INSERT INTO ao_relopt_guc_reset_c SELECT i, i FROM generate_series(1, 100) i;
+SET gp_default_storage_options = 'blocksize=65536';
+ALTER TABLE ao_relopt_guc_reset_r RESET (blocksize);
+SET gp_default_storage_options = 'compresstype=zlib, compresslevel=5';
+ALTER TABLE ao_relopt_guc_reset_c RESET (compresstype, compresslevel);
+RESET gp_default_storage_options;
+SELECT relname, reloptions FROM pg_class WHERE relname LIKE 'ao_relopt_guc_reset%' ORDER BY 1;
+execute attribute_encoding_check('ao_relopt_guc_reset_c');
+SELECT count(*) FROM ao_relopt_guc_reset_r;
+SELECT count(*), sum(j) FROM ao_relopt_guc_reset_c;
+DROP TABLE ao_relopt_guc_reset_r, ao_relopt_guc_reset_c;
+
+-- The columns of an uncompressed AOCO table follow a SET of the table-level
+-- default, whatever compresslevel the session's setting has.
+CREATE TABLE ao_relopt_guc_nocomp(i int, j int) USING ao_column DISTRIBUTED BY (i);
+INSERT INTO ao_relopt_guc_nocomp SELECT i, i FROM generate_series(1, 100) i;
+SET gp_default_storage_options = 'compresstype=zlib, compresslevel=5';
+ALTER TABLE ao_relopt_guc_nocomp SET (blocksize=65536);
+RESET gp_default_storage_options;
+SELECT reloptions FROM pg_class WHERE relname = 'ao_relopt_guc_nocomp';
+execute attribute_encoding_check('ao_relopt_guc_nocomp');
+SELECT count(*), sum(j) FROM ao_relopt_guc_nocomp;
+DROP TABLE ao_relopt_guc_nocomp;
+
 -- Check mixed AMs in the partition hierarchy. Currently we error out.
 CREATE TABLE part_relopt2(a int, b int) PARTITION BY RANGE(a);
 CREATE TABLE part_relopt2_1 partition OF part_relopt2 FOR VALUES FROM (100) to (200);
