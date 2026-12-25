@@ -84,6 +84,7 @@
 #include "utils/memutils.h"
 #include "utils/pg_rusage.h"
 #include "utils/rel.h"
+#include "utils/resgroup.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/tuplesort.h"
@@ -2319,6 +2320,14 @@ index_drop(Oid indexId, bool concurrent, bool concurrent_lock_mode)
 		LockRelationIdForSession(&heaprelid, ShareUpdateExclusiveLock);
 		LockRelationIdForSession(&indexrelid, ShareUpdateExclusiveLock);
 
+		/*
+		 * Keep the statement's resource group slot through the transactions
+		 * below.  They must not queue for a slot while we hold the session
+		 * locks: a session that took the slot and waits for one of those
+		 * locks would deadlock with us, unseen by any deadlock detector.
+		 */
+		PreserveResGroupSlotOnCommit();
+
 		PopActiveSnapshot();
 		CommitTransactionCommand();
 		StartTransactionCommand();
@@ -2352,6 +2361,12 @@ index_drop(Oid indexId, bool concurrent, bool concurrent_lock_mode)
 		 */
 		CommitTransactionCommand();
 		StartTransactionCommand();
+
+		/*
+		 * This is the last transaction, its commit releases the resource
+		 * group slot.
+		 */
+		ClearResGroupSlotOnCommit();
 
 		/*
 		 * Wait till every transaction that saw the old index state has
