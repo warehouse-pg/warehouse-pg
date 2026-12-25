@@ -1059,6 +1059,94 @@ drop function volatile_ident(int);
 drop table ranked_items;
 drop table probe_rows;
 
+--------------------------------------------------------------------------------
+-- WHPG: a correlated subquery whose VALUES list, XMLTABLE or FROM-less
+-- SELECT reads an outer column, joined to a distributed table. The scan
+-- has to run in the slice that sets the outer Param, like a function
+-- scan, so the join brings the distributed table there rather than
+-- running the scan below a Motion, where the Param has no value. Also
+-- covers a restriction on the scan that reads an outer column, and the
+-- LATERAL forms.
+-- Expect 100 | 2747 everywhere but the restriction queries (100 | 297).
+--------------------------------------------------------------------------------
+create table ol_vtf_o (id int, x int, y int, xx xml) distributed by (id);
+insert into ol_vtf_o select g, g % 50, g % 7,
+  ('<r><i>' || g % 50 || '</i><i>' || g % 7 || '</i></r>')::xml
+  from generate_series(1, 100) g;
+create table ol_vtf_k (id int, v int) distributed by (id);
+insert into ol_vtf_k select g, g from generate_series(1, 1000) g;
+analyze ol_vtf_o;
+analyze ol_vtf_k;
+
+-- the expected sums, without VALUES
+select count(*), sum(coalesce((select sum(k.v) from ol_vtf_k k where k.id = o.x), 0)
+                   + coalesce((select sum(k.v) from ol_vtf_k k where k.id = o.y), 0))
+  from ol_vtf_o o;
+
+explain (costs off)
+select count(*), sum((select sum(k.v) from (values (o.x), (o.y)) v(a)
+                        join ol_vtf_k k on k.id = v.a)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v) from (values (o.x), (o.y)) v(a)
+                        join ol_vtf_k k on k.id = v.a)) from ol_vtf_o o;
+
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i)) from ol_vtf_o o;
+
+-- a UNION ALL of FROM-less SELECTs or of one-row VALUES
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (select o.x as a union all select o.y) u
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v)
+    from (select o.x as a union all select o.y) u
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (values (o.x) union all values (o.y)) u(a)
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v)
+    from (values (o.x) union all values (o.y)) u(a)
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+
+-- the outer column only in a restriction on the scan
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (values (1), (2), (3), (4), (5), (6)) v(a)
+    join ol_vtf_k k on k.id = v.a where v.a = o.y)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v)
+    from (values (1), (2), (3), (4), (5), (6)) v(a)
+    join ol_vtf_k k on k.id = v.a where v.a = o.y)) from ol_vtf_o o;
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing ('<r><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i></r>'::xml)
+                  columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i where x.i = o.y)) from ol_vtf_o o;
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing ('<r><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i></r>'::xml)
+                  columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i where x.i = o.y)) from ol_vtf_o o;
+
+-- LATERAL
+explain (costs off)
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s from (values (o.x), (o.y)) v(a)
+                     join ol_vtf_k k on k.id = v.a) c on true;
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s from (values (o.x), (o.y)) v(a)
+                     join ol_vtf_k k on k.id = v.a) c on true;
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i) c on true;
+
+drop table ol_vtf_o;
+drop table ol_vtf_k;
+
 -- ----------------------------------------------------------------------
 -- Test: teardown.sql
 -- ----------------------------------------------------------------------

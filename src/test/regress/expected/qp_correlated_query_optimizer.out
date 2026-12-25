@@ -4570,6 +4570,276 @@ select count(*) from probe_rows o
 drop function volatile_ident(int);
 drop table ranked_items;
 drop table probe_rows;
+--------------------------------------------------------------------------------
+-- WHPG: a correlated subquery whose VALUES list, XMLTABLE or FROM-less
+-- SELECT reads an outer column, joined to a distributed table. The scan
+-- has to run in the slice that sets the outer Param, like a function
+-- scan, so the join brings the distributed table there rather than
+-- running the scan below a Motion, where the Param has no value. Also
+-- covers a restriction on the scan that reads an outer column, and the
+-- LATERAL forms.
+-- Expect 100 | 2747 everywhere but the restriction queries (100 | 297).
+--------------------------------------------------------------------------------
+create table ol_vtf_o (id int, x int, y int, xx xml) distributed by (id);
+insert into ol_vtf_o select g, g % 50, g % 7,
+  ('<r><i>' || g % 50 || '</i><i>' || g % 7 || '</i></r>')::xml
+  from generate_series(1, 100) g;
+create table ol_vtf_k (id int, v int) distributed by (id);
+insert into ol_vtf_k select g, g from generate_series(1, 1000) g;
+analyze ol_vtf_o;
+analyze ol_vtf_k;
+-- the expected sums, without VALUES
+select count(*), sum(coalesce((select sum(k.v) from ol_vtf_k k where k.id = o.x), 0)
+                   + coalesce((select sum(k.v) from ol_vtf_k k where k.id = o.y), 0))
+  from ol_vtf_o o;
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+explain (costs off)
+select count(*), sum((select sum(k.v) from (values (o.x), (o.y)) v(a)
+                        join ol_vtf_k k on k.id = v.a)) from ol_vtf_o o;
+                             QUERY PLAN                             
+--------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on ol_vtf_o o
+   SubPlan 1
+     ->  Aggregate
+           ->  Nested Loop
+                 Join Filter: (k.id = (o.x))
+                 ->  Append
+                       ->  Result
+                       ->  Result
+                 ->  Materialize
+                       ->  Gather Motion 3:1  (slice2; segments: 3)
+                             ->  Seq Scan on ol_vtf_k k
+ Optimizer: GPORCA
+(14 rows)
+
+select count(*), sum((select sum(k.v) from (values (o.x), (o.y)) v(a)
+                        join ol_vtf_k k on k.id = v.a)) from ol_vtf_o o;
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i)) from ol_vtf_o o;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RangeTableEntry of type Table Function
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Seq Scan on ol_vtf_o o
+               SubPlan 1
+                 ->  Aggregate
+                       ->  Hash Join
+                             Hash Cond: (k.id = x.i)
+                             ->  Materialize
+                                   ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                         ->  Seq Scan on ol_vtf_k k
+                             ->  Hash
+                                   ->  Table Function Scan on "xmltable" x
+ Optimizer: Postgres-based planner
+(14 rows)
+
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i)) from ol_vtf_o o;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RangeTableEntry of type Table Function
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+-- a UNION ALL of FROM-less SELECTs or of one-row VALUES
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (select o.x as a union all select o.y) u
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+                             QUERY PLAN                             
+--------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on ol_vtf_o o
+   SubPlan 1
+     ->  Aggregate
+           ->  Nested Loop
+                 Join Filter: (k.id = (o.x))
+                 ->  Append
+                       ->  Result
+                       ->  Result
+                 ->  Materialize
+                       ->  Gather Motion 3:1  (slice2; segments: 3)
+                             ->  Seq Scan on ol_vtf_k k
+ Optimizer: GPORCA
+(14 rows)
+
+select count(*), sum((select sum(k.v)
+    from (select o.x as a union all select o.y) u
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (values (o.x) union all values (o.y)) u(a)
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+                             QUERY PLAN                             
+--------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on ol_vtf_o o
+   SubPlan 1
+     ->  Aggregate
+           ->  Nested Loop
+                 Join Filter: (k.id = (o.x))
+                 ->  Append
+                       ->  Result
+                       ->  Result
+                 ->  Materialize
+                       ->  Gather Motion 3:1  (slice2; segments: 3)
+                             ->  Seq Scan on ol_vtf_k k
+ Optimizer: GPORCA
+(14 rows)
+
+select count(*), sum((select sum(k.v)
+    from (values (o.x) union all values (o.y)) u(a)
+    join ol_vtf_k k on k.id = u.a)) from ol_vtf_o o;
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+-- the outer column only in a restriction on the scan
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from (values (1), (2), (3), (4), (5), (6)) v(a)
+    join ol_vtf_k k on k.id = v.a where v.a = o.y)) from ol_vtf_o o;
+                                 QUERY PLAN                                 
+----------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Left Join
+                     Hash Cond: (o.y = "Values".column1)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: o.y
+                           ->  Seq Scan on ol_vtf_o o
+                     ->  Hash
+                           ->  HashAggregate
+                                 Group Key: "Values".column1
+                                 ->  Hash Join
+                                       Hash Cond: (k.id = "Values".column1)
+                                       ->  Seq Scan on ol_vtf_k k
+                                       ->  Hash
+                                             ->  Values Scan on "Values"
+ Optimizer: GPORCA
+(17 rows)
+
+select count(*), sum((select sum(k.v)
+    from (values (1), (2), (3), (4), (5), (6)) v(a)
+    join ol_vtf_k k on k.id = v.a where v.a = o.y)) from ol_vtf_o o;
+ count | sum 
+-------+-----
+   100 | 297
+(1 row)
+
+explain (costs off)
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing ('<r><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i></r>'::xml)
+                  columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i where x.i = o.y)) from ol_vtf_o o;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RangeTableEntry of type Table Function
+                                          QUERY PLAN                                           
+-----------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Seq Scan on ol_vtf_o o
+               SubPlan 1
+                 ->  Aggregate
+                       ->  Nested Loop
+                             ->  Table Function Scan on "xmltable" x
+                                   Filter: (i = o.y)
+                             ->  Materialize
+                                   ->  Result
+                                         Filter: (k.id = o.y)
+                                         ->  Materialize
+                                               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                                     ->  Seq Scan on ol_vtf_k k
+ Optimizer: Postgres-based planner
+(16 rows)
+
+select count(*), sum((select sum(k.v)
+    from xmltable('/r/i' passing ('<r><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i></r>'::xml)
+                  columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i where x.i = o.y)) from ol_vtf_o o;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RangeTableEntry of type Table Function
+ count | sum 
+-------+-----
+   100 | 297
+(1 row)
+
+-- LATERAL
+explain (costs off)
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s from (values (o.x), (o.y)) v(a)
+                     join ol_vtf_k k on k.id = v.a) c on true;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: LATERAL
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Aggregate
+   ->  Nested Loop Left Join
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Seq Scan on ol_vtf_o o
+         ->  Materialize
+               ->  Aggregate
+                     ->  Hash Join
+                           Hash Cond: (k.id = "*VALUES*".column1)
+                           ->  Materialize
+                                 ->  Gather Motion 3:1  (slice2; segments: 3)
+                                       ->  Seq Scan on ol_vtf_k k
+                           ->  Hash
+                                 ->  Values Scan on "*VALUES*"
+ Optimizer: Postgres-based planner
+(14 rows)
+
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s from (values (o.x), (o.y)) v(a)
+                     join ol_vtf_k k on k.id = v.a) c on true;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: LATERAL
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+select count(*), sum(c.s) from ol_vtf_o o
+  left join lateral (select sum(k.v) s
+    from xmltable('/r/i' passing o.xx columns i int path '.') x
+    join ol_vtf_k k on k.id = x.i) c on true;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: LATERAL
+ count | sum  
+-------+------
+   100 | 2747
+(1 row)
+
+drop table ol_vtf_o;
+drop table ol_vtf_k;
 -- ----------------------------------------------------------------------
 -- Test: teardown.sql
 -- ----------------------------------------------------------------------
