@@ -20,6 +20,9 @@
 void
 cdbpath_cost_motion(PlannerInfo *root, CdbMotionPath *motionpath);
 
+extern bool cdbpath_contains_motion(Path *path);
+extern bool cdbpath_contains_inner_motion(Path *path);
+extern bool cdbpath_in_replicated_upd_del(PlannerInfo *root);
 extern Path *cdbpath_create_motion_path(PlannerInfo     *root,
                            Path            *subpath,
                            List            *pathkeys,

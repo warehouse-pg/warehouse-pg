@@ -735,8 +735,219 @@ delete from rpt_lat_tgt
  using rpt_lat_o o, lateral (select v from rpt_lat_x x where x.k = o.k order by v limit 1) s
  where rpt_lat_tgt.id = o.id and s.v * random() > 2;
 select * from rpt_lat_diff;
+-- A subquery that takes its parameters from the target itself cannot be
+-- evaluated before the target is joined, so it is not broadcast: it runs on
+-- every segment, below the join that holds the target.  The target is still
+-- scanned in place and the copies stay the same.
+truncate rpt_lat_tgt;
+insert into rpt_lat_tgt select g, g % 5 from generate_series(1, 20) g;
+create table rpt_lat_r(k int, v int) distributed replicated;
+insert into rpt_lat_r select g, g % 5 from generate_series(1, 20) g;
+analyze rpt_lat_tgt;
+analyze rpt_lat_r;
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+select * from rpt_lat_diff;
+update rpt_lat_tgt set c = c + 100 where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1 offset 1) s);
+select id, c from rpt_lat_tgt where c >= 100 order by 1;
+select * from rpt_lat_diff;
+-- the subquery also refers to another rel of the join
+explain (costs off)
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r
+                     where r.v = rpt_lat_tgt.c and r.k > o.k + 10 order by k limit 1) s);
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r
+                     where r.v = rpt_lat_tgt.c and r.k > o.k + 10 order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+select * from rpt_lat_diff;
+-- an IN subquery that refers to another rel of the join and not to the
+-- target cannot be evaluated first either: its semi-join needs the target
+explain (costs off)
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= o.k + 10 order by k limit 1) s);
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= o.k + 10 order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+select * from rpt_lat_diff;
+-- the subquery scans a hash-distributed table, or a replicated table on fewer
+-- segments than the target: its rows are sent to every segment
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 1 offset 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 1 offset 1) s);
+select id from rpt_lat_tgt order by 1;
+select * from rpt_lat_diff;
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 1 offset 3) s);
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 1 offset 3) s);
+select id from rpt_lat_tgt order by 1;
+select * from rpt_lat_diff;
+-- Every segment computes such a subquery for itself, from the rows that are
+-- sent to it.  The rows are sorted on all their columns first, so that every
+-- segment reads them in the same order and a subquery whose result depends on
+-- that order computes the same everywhere: LIMIT or OFFSET without ORDER BY,
+-- an ORDER BY that leaves ties, DISTINCT ON, a window function, an aggregate
+-- like array_agg or a sum of floats.
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 offset 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by v limit 3) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select distinct on (v) k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k, row_number() over () as rn from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s where s.rn = 1);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select (array_agg(k))[1] as k from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select sum(k::float8)::int as k from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s);
+select * from rpt_lat_diff;
+-- A volatile function is evaluated by every segment for itself, whatever the
+-- order of the rows, so such a subquery is not planned this way.
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 3) s
+    where random() < 0.5);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k, random() as r from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100 order by k limit 3) s where s.r < 0.5);
+-- A column without a sort operator does not matter: the rows are compared
+-- as bytes.
+create table rpt_lat_j(k int, v int, j json) distributed by (k);
+insert into rpt_lat_j select g, g % 5, '{}' from generate_series(1, 20) g;
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_j h
+                     where h.v = rpt_lat_tgt.c - 100 and h.j::text <> rpt_lat_tgt.c::text limit 1) s);
+drop table rpt_lat_j;
+-- A subquery that reads replicated tables only gets no rows sent: every
+-- segment reads its own copy of them, as any statement on them does.
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= rpt_lat_tgt.c limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select (array_agg(k))[1] as k from rpt_lat_r r where r.k >= rpt_lat_tgt.c) s);
+select * from rpt_lat_diff;
+-- A subquery in the same join that is computed in one process, as one with
+-- a LIMIT is, would reach one segment only.  It is not planned this way
+-- either.
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 3) s,
+                   (select k from rpt_lat_h order by k limit 1000) l
+    where s.v = l.k);
+select * from rpt_lat_diff;
+drop table rpt_lat_r;
 drop view rpt_lat_diff;
 drop table rpt_lat_o, rpt_lat_x, rpt_lat_h, rpt_lat_z, rpt_lat_r1, rpt_lat_tgt;
+
+-- Every segment computes the whole statement on its own copy of the
+-- target, so what the statement reads has to be the same rows in the same
+-- order on every segment.  The rows of a Broadcast Motion and the rows of
+-- another replicated table are sorted on all their columns for that.
+create table rpt_ord_t(id int, c int) distributed replicated;
+create table rpt_ord_h(k int, v int) distributed by (k);
+create table rpt_ord_z(id int, w int) distributed randomly;
+create table rpt_ord_r(id int, w int) distributed replicated;
+insert into rpt_ord_t select g, (g - 1) % 5 from generate_series(1, 40) g;
+insert into rpt_ord_h select g % 40 + 1, g % 5 from generate_series(1, 400) g;
+insert into rpt_ord_z select g % 40 + 1, g from generate_series(1, 3000) g;
+-- the copies of rpt_ord_r get these rows in different physical orders
+insert into rpt_ord_r select * from rpt_ord_z;
+create view rpt_ord_diff as
+  select count(*) as differing
+    from (select id, c from gp_dist_random('rpt_ord_t')
+           group by id, c having count(*) <> 3) x;
+-- A subquery that stays a SubPlan, in the WHERE clause and in SET.
+explain (costs off)
+update rpt_ord_t set c = c + 100 where exists
+  (select 1 from (select k from rpt_ord_h h where h.v = rpt_ord_t.c limit 3) s
+    where s.k = rpt_ord_t.id);
+update rpt_ord_t set c = c + 100 where exists
+  (select 1 from (select k from rpt_ord_h h where h.v = rpt_ord_t.c limit 3) s
+    where s.k = rpt_ord_t.id);
+update rpt_ord_t set c = c + 100 where id not in
+  (select s.k from (select k from rpt_ord_h h where h.v = rpt_ord_t.c % 100 limit 3) s
+    where s.k is not null);
+update rpt_ord_t set c = 1000 + (select k from rpt_ord_h h where h.v = rpt_ord_t.id % 5 limit 1);
+select * from rpt_ord_diff;
+-- Several source rows match one target row, and the UPDATE takes the first.
+explain (costs off)
+update rpt_ord_t set c = z.w from rpt_ord_z z where rpt_ord_t.id = z.id;
+update rpt_ord_t set c = z.w from rpt_ord_z z where rpt_ord_t.id = z.id;
+select * from rpt_ord_diff;
+-- The same from a replicated table, which every segment reads from its own
+-- copy.
+explain (costs off)
+update rpt_ord_t set c = r.w + 1 from rpt_ord_r r where rpt_ord_t.id = r.id;
+update rpt_ord_t set c = r.w + 1 from rpt_ord_r r where rpt_ord_t.id = r.id;
+update rpt_ord_t set c = (select w from rpt_ord_r r where r.id = rpt_ord_t.id limit 1);
+select * from rpt_ord_diff;
+-- A DELETE that only joins gives the same result for any order: no sort.
+explain (costs off)
+delete from rpt_ord_t using rpt_ord_z z where rpt_ord_t.id = z.id and z.w < 0;
+-- With a LIMIT below, the order matters again.
+explain (costs off)
+delete from rpt_ord_t where exists
+  (select 1 from (select id from rpt_ord_z z where z.w % 5 = rpt_ord_t.id % 5 limit 3) s
+    where s.id = rpt_ord_t.id);
+delete from rpt_ord_t where exists
+  (select 1 from (select id from rpt_ord_z z where z.w % 5 = rpt_ord_t.id % 5 limit 3) s
+    where s.id = rpt_ord_t.id);
+select * from rpt_ord_diff;
+-- A volatile function that every segment would evaluate is refused, also in
+-- a SubPlan.  One that is evaluated once, below a Motion, is not.
+update rpt_ord_t set c = (select count(*) + (random() * 10)::int from rpt_ord_h h where h.v = rpt_ord_t.id % 5);
+delete from rpt_ord_t where exists
+  (select 1 from rpt_ord_r r where r.id = rpt_ord_t.id and random() < 0.5);
+delete from rpt_ord_t where id in (select k from rpt_ord_h where random() < 2);
+select * from rpt_ord_diff;
+select count(*) from rpt_ord_t;
+-- A source with a unique key has at most one row for a row of the target,
+-- and a semi join returns a row of the target once: no sort.
+create table rpt_ord_u(k int primary key, w int) distributed replicated;
+insert into rpt_ord_u select g, g % 7 from generate_series(1, 12) g;
+insert into rpt_ord_t select g, (g - 1) % 5 from generate_series(1, 40) g;
+analyze rpt_ord_t;
+analyze rpt_ord_u;
+explain (costs off)
+update rpt_ord_t set c = u.w from rpt_ord_u u where rpt_ord_t.id = u.k;
+update rpt_ord_t set c = u.w from rpt_ord_u u where rpt_ord_t.id = u.k;
+explain (costs off)
+update rpt_ord_t set c = c + 1 where exists
+  (select 1 from rpt_ord_u u where u.w = rpt_ord_t.c);
+update rpt_ord_t set c = c + 1 where exists
+  (select 1 from rpt_ord_u u where u.w = rpt_ord_t.c);
+select * from rpt_ord_diff;
+-- What RETURNING computes does not go into the table, so a volatile function
+-- is fine there.
+update rpt_ord_t set c = c + 1 where id < 10 returning id, random() < 2 as r;
+with d as (delete from rpt_ord_t where id < 5 returning random() as r)
+select count(*) from d;
+-- A TABLESAMPLE picks its rows by their physical place, which is not the
+-- same in every copy: refused.
+update rpt_ord_t set c = c + 1 where id in
+  (select id from rpt_ord_r tablesample system (50) repeatable (1));
+select * from rpt_ord_diff;
+drop table rpt_ord_u;
+drop view rpt_ord_diff;
+drop table rpt_ord_t, rpt_ord_h, rpt_ord_z, rpt_ord_r;
 
 -- start_ignore
 drop schema rpt cascade;

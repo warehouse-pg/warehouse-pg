@@ -103,6 +103,9 @@ extern void add_paths_to_joinrel(PlannerInfo *root, RelOptInfo *joinrel,
  *	  routines to determine which relations to join
  */
 extern void join_search_one_level(PlannerInfo *root, int level);
+extern void report_replicated_dml_refusal(PlannerInfo *root);
+extern bool rel_differs_between_segments(PlannerInfo *root, RelOptInfo *rel);
+extern bool rel_has_single_process_member(PlannerInfo *root, RelOptInfo *rel);
 extern RelOptInfo *make_join_rel(PlannerInfo *root,
 								 RelOptInfo *rel1, RelOptInfo *rel2);
 extern bool have_join_order_restriction(PlannerInfo *root,

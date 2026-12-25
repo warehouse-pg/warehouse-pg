@@ -508,7 +508,16 @@ ExecReScanSort(SortState *node)
 	 * re-scan it at all.
 	 */
 	if (!node->sort_Done)
+	{
+		/*
+		 * Unless the subplan was squelched before we read it, as when a hash
+		 * join finds its inner side empty.  Nobody else is going to tell it
+		 * that it will be read after all.
+		 */
+		if (outerPlan->squelched && outerPlan->chgParam == NULL)
+			ExecReScan(outerPlan);
 		return;
+	}
 
 	/* must drop pointer to sort result tuple */
 	ExecClearTuple(node->ss.ps.ps_ResultTupleSlot);

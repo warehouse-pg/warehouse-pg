@@ -464,9 +464,13 @@ begin;
    ->  Update on d1 a  (cost=10000000000.00..10000000002.01 rows=4 width=44)
          ->  Nested Loop  (cost=10000000000.00..10000000002.01 rows=4 width=44)
                ->  Seq Scan on d1 a  (cost=0.00..1.00 rows=1 width=22)
-               ->  Seq Scan on d2 b  (cost=0.00..1.00 rows=1 width=22)
+               ->  Result  (cost=1.01..1.01 rows=1 width=22)
+                     ->  Sort  (cost=1.01..1.01 rows=1 width=22)
+                           Sort Key: (ROW(b.c3, b.c1, b.c2, b.c4)) USING *<
+                           ->  Result  (cost=0.00..1.00 rows=1 width=22)
+                                 ->  Seq Scan on d2 b  (cost=0.00..1.00 rows=1 width=22)
  Optimizer: Postgres query optimizer
-(6 rows)
+(10 rows)
 
     update d1 a set c3=b.c3 from d2 b returning *;
  c1 | c2 | c3 | c4 | c1 | c2 | c3 | c4 
