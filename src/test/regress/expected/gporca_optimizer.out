@@ -15214,15 +15214,16 @@ select * from extstats_estimated_rows('select m.a, m.b, m.f from ndist_mixed m j
 (1 row)
 
 drop table ndist_mixed;
--- WHPG: two statistics objects that overlap in one grouping column. a is
--- determined by b, so GROUP BY a, b, c has 45 groups. Both objects match two
--- grouping columns, and ORCA and the planner take the one they find first.
--- With ndist_ov_ab (9 groups) the column left over is c: 9 x 5 = 45. With
--- ndist_ov_bc (45 groups) the column left over is a, which is multiplied in as
--- if it were independent of b: 45 x 3 = 135; the planner's 0.1 x reltuples
--- clamp turns that into 100. The object created last is found first, as the
--- statistics objects of a table are listed newest first, so the first order
--- below uses ndist_ov_bc and the second ndist_ov_ab.
+-- WHPG: two statistics objects that overlap in one grouping column and match
+-- two grouping columns each. a is determined by b, so GROUP BY a, b, c has 45
+-- groups. With ndist_ov_ab (9 groups) the column left over is c: 9 x 5 = 45.
+-- With ndist_ov_bc (45 groups) the column left over is a, which is multiplied
+-- in as if it were independent of b: 45 x 3 = 135. ORCA tries both objects
+-- and takes the smaller estimate, whatever the order in which the objects
+-- were created: 45 in both orders. The planner takes the object it finds
+-- first, which is the one created last, as the statistics objects of a table
+-- are listed newest first: it reports 100, its 0.1 x reltuples clamp of 135,
+-- when ndist_ov_bc was created last, and 45 when ndist_ov_ab was.
 create table ndist_ov (a int, b int, c int) with (autovacuum_enabled = false) distributed by (a);
 insert into ndist_ov select mod(g, 3), mod(g, 9), mod(g, 5) from generate_series(1, 1000) g;
 create statistics ndist_ov_ab (ndistinct) on a, b from ndist_ov;
@@ -15231,7 +15232,7 @@ analyze ndist_ov;
 select * from extstats_estimated_rows('select a, b, c from ndist_ov group by a, b, c');
  estimated | actual 
 -----------+--------
-       135 |     45
+        45 |     45
 (1 row)
 
 drop statistics ndist_ov_ab, ndist_ov_bc;
@@ -15245,6 +15246,105 @@ select * from extstats_estimated_rows('select a, b, c from ndist_ov group by a, 
 (1 row)
 
 drop table ndist_ov;
+-- WHPG: a chain of three objects. (a, b) take 45 value pairs, c is determined
+-- by b and d equals c, so GROUP BY a, b, c, d has 45 groups. ndist_ch_ab (45
+-- groups), ndist_ch_bc (9 groups) and ndist_ch_cd (3 groups) match two
+-- grouping columns each. After ndist_ch_ab or ndist_ch_cd the other one
+-- covers the columns left over: 45 x 3 = 135. After ndist_ch_bc, a (10
+-- values) and d (3 values) are left over and no object covers both, so they
+-- are damped against each other: 9 x 10 x 3 x 0.75^2 = 152. ORCA follows all
+-- three and reports 135, the estimate that damps no column, in both creation
+-- orders. The planner takes the object it finds first and does not damp: 135
+-- in the first order and 9 x 10 x 3 = 270 in the second, where ndist_ch_bc
+-- was created last.
+create table ndist_ch (a int, b int, c int, d int) with (autovacuum_enabled = false) distributed by (a);
+insert into ndist_ch select mod(mod(g, 45), 10), mod(g, 9), mod(mod(g, 9), 3), mod(mod(g, 9), 3) from generate_series(1, 4500) g;
+create statistics ndist_ch_ab (ndistinct) on a, b from ndist_ch;
+create statistics ndist_ch_bc (ndistinct) on b, c from ndist_ch;
+create statistics ndist_ch_cd (ndistinct) on c, d from ndist_ch;
+analyze ndist_ch;
+select * from extstats_estimated_rows('select a, b, c, d from ndist_ch group by a, b, c, d');
+ estimated | actual 
+-----------+--------
+       135 |     45
+(1 row)
+
+drop statistics ndist_ch_ab, ndist_ch_bc, ndist_ch_cd;
+create statistics ndist_ch_cd (ndistinct) on c, d from ndist_ch;
+create statistics ndist_ch_ab (ndistinct) on a, b from ndist_ch;
+create statistics ndist_ch_bc (ndistinct) on b, c from ndist_ch;
+analyze ndist_ch;
+select * from extstats_estimated_rows('select a, b, c, d from ndist_ch group by a, b, c, d');
+ estimated | actual 
+-----------+--------
+       135 |     45
+(1 row)
+
+drop table ndist_ch;
+-- WHPG: a chain of three objects over independent columns of 5 values each,
+-- so GROUP BY a, b, c, d has 625 groups. ndist_ind_ab, ndist_ind_bc and
+-- ndist_ind_cd (25 groups each) tie. After ndist_ind_ab or ndist_ind_cd the
+-- other one covers the columns left over: 25 x 25 = 625. After ndist_ind_bc,
+-- a and d are left over and no object covers both, so they are damped against
+-- each other: 25 x 5 x 5 x 0.75^2 = 352, below the actual count. ORCA prefers
+-- the estimate that damps no column over the smaller one and reports 625 in
+-- both creation orders. The planner reports its 0.1 x reltuples clamp of 250.
+create table ndist_ind (a int, b int, c int, d int) with (autovacuum_enabled = false) distributed by (a);
+insert into ndist_ind select mod(g, 5), mod(g / 5, 5), mod(g / 25, 5), mod(g / 125, 5) from generate_series(0, 2499) g;
+create statistics ndist_ind_ab (ndistinct) on a, b from ndist_ind;
+create statistics ndist_ind_bc (ndistinct) on b, c from ndist_ind;
+create statistics ndist_ind_cd (ndistinct) on c, d from ndist_ind;
+analyze ndist_ind;
+select * from extstats_estimated_rows('select a, b, c, d from ndist_ind group by a, b, c, d');
+ estimated | actual 
+-----------+--------
+       625 |    625
+(1 row)
+
+drop statistics ndist_ind_ab, ndist_ind_bc, ndist_ind_cd;
+create statistics ndist_ind_cd (ndistinct) on c, d from ndist_ind;
+create statistics ndist_ind_ab (ndistinct) on a, b from ndist_ind;
+create statistics ndist_ind_bc (ndistinct) on b, c from ndist_ind;
+analyze ndist_ind;
+select * from extstats_estimated_rows('select a, b, c, d from ndist_ind group by a, b, c, d');
+ estimated | actual 
+-----------+--------
+       625 |    625
+(1 row)
+
+drop table ndist_ind;
+-- WHPG: ten objects on separate pairs of columns, all in the GROUP BY. All the
+-- objects still to be used tie at every step, and every order of using them
+-- gives the same product, 2^10 = 1024. ORCA works out each set of remaining
+-- columns once and stops trying tied objects after a fixed number of sets, so
+-- the estimate takes no noticeable time; trying every order would take
+-- 10! = 3628800 sequences of objects. The planner reports its
+-- 0.1 x reltuples clamp of 205.
+create table ndist_many (c1 int, c2 int, c3 int, c4 int, c5 int, c6 int, c7 int, c8 int, c9 int, c10 int,
+                         c11 int, c12 int, c13 int, c14 int, c15 int, c16 int, c17 int, c18 int, c19 int, c20 int)
+  with (autovacuum_enabled = false) distributed by (c1);
+insert into ndist_many select mod(g, 2), mod(g, 2), mod(g / 2, 2), mod(g / 2, 2), mod(g / 4, 2), mod(g / 4, 2),
+  mod(g / 8, 2), mod(g / 8, 2), mod(g / 16, 2), mod(g / 16, 2), mod(g / 32, 2), mod(g / 32, 2),
+  mod(g / 64, 2), mod(g / 64, 2), mod(g / 128, 2), mod(g / 128, 2), mod(g / 256, 2), mod(g / 256, 2),
+  mod(g / 512, 2), mod(g / 512, 2) from generate_series(0, 2047) g;
+create statistics ndist_many_1 (ndistinct) on c1, c2 from ndist_many;
+create statistics ndist_many_2 (ndistinct) on c3, c4 from ndist_many;
+create statistics ndist_many_3 (ndistinct) on c5, c6 from ndist_many;
+create statistics ndist_many_4 (ndistinct) on c7, c8 from ndist_many;
+create statistics ndist_many_5 (ndistinct) on c9, c10 from ndist_many;
+create statistics ndist_many_6 (ndistinct) on c11, c12 from ndist_many;
+create statistics ndist_many_7 (ndistinct) on c13, c14 from ndist_many;
+create statistics ndist_many_8 (ndistinct) on c15, c16 from ndist_many;
+create statistics ndist_many_9 (ndistinct) on c17, c18 from ndist_many;
+create statistics ndist_many_10 (ndistinct) on c19, c20 from ndist_many;
+analyze ndist_many;
+select * from extstats_estimated_rows('select 1 from ndist_many group by c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20');
+ estimated | actual 
+-----------+--------
+      1024 |   1024
+(1 row)
+
+drop table ndist_many;
 drop function extstats_estimated_rows(text);
 drop table ndist_t;
 -- Filter estimation with extended statistics must not crash when the memo
