@@ -1,6 +1,7 @@
--- VACUUM holds a session lock on its table across transactions of its own.
--- It must keep the statement's resource group slot through them: if it
--- queued for a slot between them, a session that took the group's only slot
+-- VACUUM and DROP INDEX CONCURRENTLY hold a session lock on their table
+-- across transactions of their own.  Such a command must keep the
+-- statement's resource group slot through them: if it queued for a slot
+-- between them, a session that took the group's only slot
 -- and waits for the table lock would deadlock with it, unseen by any
 -- deadlock detector.  The queuing timeout turns such a deadlock into an
 -- error instead of a hang.
@@ -39,6 +40,7 @@ INSERT INTO vacuum_slot_heap SELECT i, i FROM generate_series(1, 10000) i;
 INSERT INTO vacuum_slot_ao SELECT i, i FROM generate_series(1, 10000) i;
 UPDATE vacuum_slot_heap SET b = b + 1;
 UPDATE vacuum_slot_ao SET b = b + 1;
+CREATE INDEX vacuum_slot_heap_idx ON vacuum_slot_heap (b);
 ALTER TABLE vacuum_slot_heap OWNER TO role_vacuum_slot;
 ALTER TABLE vacuum_slot_ao OWNER TO role_vacuum_slot;
 
@@ -94,6 +96,32 @@ ALTER TABLE vacuum_slot_ao OWNER TO role_vacuum_slot;
 2<:
 3<:
 
+-- DROP INDEX CONCURRENTLY cancelled in its second transaction, where it
+-- waits for the transactions that may use the index, releases its slot:
+-- ANALYZE in session 3 does not wait.  The index is left invalid.
+1: BEGIN;
+1: SELECT count(*) FROM vacuum_slot_heap;
+2&: DROP INDEX CONCURRENTLY vacuum_slot_heap_idx;
+1: SELECT vacuum_slot_wait_until('DROP INDEX CONCURRENTLY vacuum_slot_heap_idx%', 'Lock');
+1: SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE rsgname = 'rg_vacuum_slot' AND query LIKE 'DROP INDEX CONCURRENTLY vacuum_slot_heap_idx%';
+2<:
+1: COMMIT;
+3: ANALYZE vacuum_slot_heap;
+1: SELECT indisvalid FROM pg_index WHERE indexrelid = 'vacuum_slot_heap_idx'::regclass;
+
+-- DROP INDEX CONCURRENTLY keeps the slot through its transactions, as
+-- VACUUM does
+1: BEGIN;
+1: LOCK TABLE vacuum_slot_heap IN SHARE UPDATE EXCLUSIVE MODE;
+2&: DROP INDEX CONCURRENTLY vacuum_slot_heap_idx;
+1: SELECT vacuum_slot_wait_until('DROP INDEX CONCURRENTLY vacuum_slot_heap_idx%', 'Lock');
+3&: ANALYZE vacuum_slot_heap;
+1: SELECT vacuum_slot_wait_until('ANALYZE vacuum_slot_heap%', 'ResourceGroup');
+1: COMMIT;
+2<:
+3<:
+1: SELECT count(*) FROM pg_class WHERE relname = 'vacuum_slot_heap_idx';
+
 -- A VACUUM moved to another group keeps the slot it gets there.  Session 3
 -- then takes the slot VACUUM gave away, and waits for the table lock: if
 -- VACUUM queued for a slot of its own group again, they would deadlock.
@@ -128,6 +156,8 @@ ALTER TABLE vacuum_slot_ao OWNER TO role_vacuum_slot;
 -- start_matchsubs
 -- m/on relation \d+ of database \d+/
 -- s/on relation \d+ of database \d+/on relation OID of database OID/
+-- m/on virtual transaction \d+\/\d+/
+-- s/on virtual transaction \d+\/\d+/on virtual transaction VXID/
 -- end_matchsubs
 1: BEGIN;
 1: LOCK TABLE vacuum_slot_ao IN SHARE UPDATE EXCLUSIVE MODE;

@@ -1571,11 +1571,12 @@ ShouldUnassignResGroupAtCommit(void)
 }
 
 /*
- * VACUUM holds a session lock on a table across transactions of its own.  If
- * each of them released the session's slot at commit and queued for a slot
- * at start, the sessions that wait for that lock could take every slot of
- * the group, and neither the local nor the global deadlock detector would
- * see the deadlock, as VACUUM waits for a slot, not a lock.
+ * VACUUM holds a session lock on a table across transactions of its own, and
+ * so does DROP INDEX CONCURRENTLY.  If each of those transactions released
+ * the session's slot at commit and queued for a slot at start, the sessions
+ * that wait for that lock could take every slot of the group, and neither
+ * the local nor the global deadlock detector would see the deadlock, as the
+ * command waits for a slot, not a lock.
  *
  * Calling PreserveResGroupSlotOnCommit() makes commits keep the slot (or the
  * bypass) the statement got, and the transactions that follow use it, until
