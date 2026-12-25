@@ -387,6 +387,76 @@ DROP TABLE sub_part;
 DROP TABLE sub_part_1_prt_1_2_prt_one_foreign;
 DROP TABLE sub_part_1_prt_1_2_prt_two_foreign;
 
+-- ===================================================================
+-- Foreign writes on the segments, in a transaction that also writes local
+-- rows. The segments use two-phase commit then, and must commit the remote
+-- transactions as well.
+-- ===================================================================
+CREATE TABLE fdw_2pc_remote (id int, k int) DISTRIBUTED BY (id);
+CREATE TABLE fdw_2pc_part (id int, k int) DISTRIBUTED BY (id) PARTITION BY RANGE (k);
+CREATE TABLE fdw_2pc_part_local PARTITION OF fdw_2pc_part FOR VALUES FROM (0) TO (50);
+CREATE FOREIGN TABLE fdw_2pc_part_foreign PARTITION OF fdw_2pc_part FOR VALUES FROM (50) TO (100)
+	SERVER loopback OPTIONS (schema_name 'postgres_fdw_gp', table_name 'fdw_2pc_remote');
+
+-- INSERT into both partitions
+INSERT INTO fdw_2pc_part SELECT i, CASE WHEN i % 2 = 0 THEN 10 ELSE 60 END FROM generate_series(1, 100) i;
+SELECT count(*) FROM fdw_2pc_part_local;
+SELECT count(*) FROM fdw_2pc_remote;
+
+-- UPDATE that moves rows into the foreign partition
+UPDATE fdw_2pc_part SET k = 70 WHERE k = 10;
+SELECT count(*) FROM fdw_2pc_part_local;
+SELECT count(*) FROM fdw_2pc_remote;
+
+-- COPY into both partitions
+COPY fdw_2pc_part FROM stdin;
+1	60
+2	20
+3	60
+4	20
+5	60
+6	20
+7	60
+8	20
+9	60
+10	20
+\.
+SELECT count(*) FROM fdw_2pc_part_local;
+SELECT count(*) FROM fdw_2pc_remote;
+
+-- foreign table written on all segments, and a local table
+CREATE TABLE fdw_2pc_local (id int, k int) DISTRIBUTED BY (id);
+CREATE FOREIGN TABLE fdw_2pc_all (id int, k int)
+	SERVER loopback OPTIONS (schema_name 'postgres_fdw_gp', table_name 'fdw_2pc_remote', mpp_execute 'all segments');
+BEGIN;
+INSERT INTO fdw_2pc_local SELECT i, 80 FROM generate_series(1, 30) i;
+INSERT INTO fdw_2pc_all SELECT * FROM fdw_2pc_local;
+COMMIT;
+SELECT count(*) FROM fdw_2pc_local;
+SELECT count(*) FROM fdw_2pc_remote;
+
+-- nothing is kept after a rollback
+BEGIN;
+INSERT INTO fdw_2pc_local SELECT i, 90 FROM generate_series(1, 30) i;
+INSERT INTO fdw_2pc_all SELECT * FROM fdw_2pc_local WHERE k = 90;
+ROLLBACK;
+SELECT count(*) FROM fdw_2pc_local;
+SELECT count(*) FROM fdw_2pc_remote;
+
+-- foreign table that is only read, by the same process that writes the local
+-- rows. GPORCA would read it in another one.
+CREATE TABLE fdw_2pc_read (id int, k int) DISTRIBUTED RANDOMLY;
+SET optimizer = off;
+INSERT INTO fdw_2pc_read SELECT * FROM fdw_2pc_all;
+RESET optimizer;
+SELECT count(DISTINCT id) FROM fdw_2pc_read;
+
+DROP FOREIGN TABLE fdw_2pc_all;
+DROP TABLE fdw_2pc_read;
+DROP TABLE fdw_2pc_local;
+DROP TABLE fdw_2pc_part;
+DROP TABLE fdw_2pc_remote;
+
 -- Dynamic index scan must not fold an indexless foreign leaf into the same
 -- scan node as its indexed heap sibling.
 --
