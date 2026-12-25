@@ -277,6 +277,7 @@ test: ao_relation_size
 test: analyze_progress
 test: appendonly_analyze_progress
 test: aoco_analyze_progress
+test: analyze_partition_lock_order
 test: ao_index_build_progress
 test: autostats_locking
 
