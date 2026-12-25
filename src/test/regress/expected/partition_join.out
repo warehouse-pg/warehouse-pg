@@ -2515,3 +2515,112 @@ where not exists (select 1 from prtx2
  2 | 91 | 91
 (1 row)
 
+--
+-- WHPG: a NOT IN is not joined partition by partition.  A NULL on the inner
+-- side removes the outer rows of every partition, and an outer NULL key is
+-- removed by any inner row.  Its join clause, (a = b) IS NOT FALSE, used to
+-- fail an assertion in have_partkey_equi_join().
+--
+CREATE TABLE prt_notin1 (a int, b int) DISTRIBUTED BY (b)
+  PARTITION BY RANGE (a) (START (0) END (100) EVERY (25));
+CREATE TABLE prt_notin2 (a int, b int) DISTRIBUTED BY (b)
+  PARTITION BY RANGE (a) (START (0) END (100) EVERY (25));
+INSERT INTO prt_notin1 SELECT g % 100, g FROM generate_series(1, 200) g;
+INSERT INTO prt_notin2 SELECT g, g FROM generate_series(0, 99) g WHERE g % 7 <> 0;
+ANALYZE prt_notin1;
+ANALYZE prt_notin2;
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt_notin1 WHERE a NOT IN (SELECT a FROM prt_notin2) AND b < 50 ORDER BY b;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: prt_notin1_1_prt_1.b
+   ->  Sort
+         Sort Key: prt_notin1_1_prt_1.b
+         ->  Hash Left Anti Semi (Not-In) Join
+               Hash Cond: (prt_notin1_1_prt_1.a = prt_notin2_1_prt_1.a)
+               ->  Append
+                     ->  Seq Scan on prt_notin1_1_prt_1
+                           Filter: (b < 50)
+                     ->  Seq Scan on prt_notin1_1_prt_2
+                           Filter: (b < 50)
+                     ->  Seq Scan on prt_notin1_1_prt_3
+                           Filter: (b < 50)
+                     ->  Seq Scan on prt_notin1_1_prt_4
+                           Filter: (b < 50)
+               ->  Hash
+                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                           ->  Append
+                                 ->  Seq Scan on prt_notin2_1_prt_1
+                                 ->  Seq Scan on prt_notin2_1_prt_2
+                                 ->  Seq Scan on prt_notin2_1_prt_3
+                                 ->  Seq Scan on prt_notin2_1_prt_4
+ Optimizer: Postgres-based planner
+(23 rows)
+
+SELECT * FROM prt_notin1 WHERE a NOT IN (SELECT a FROM prt_notin2) AND b < 50 ORDER BY b;
+ a  | b  
+----+----
+  7 |  7
+ 14 | 14
+ 21 | 21
+ 28 | 28
+ 35 | 35
+ 42 | 42
+ 49 | 49
+(7 rows)
+
+CREATE TABLE prt_notin_h1 (a int, b int) DISTRIBUTED BY (b) PARTITION BY HASH (a);
+CREATE TABLE prt_notin_h1_p0 PARTITION OF prt_notin_h1 FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+NOTICE:  table has parent, setting distribution columns to match parent table
+CREATE TABLE prt_notin_h1_p1 PARTITION OF prt_notin_h1 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+NOTICE:  table has parent, setting distribution columns to match parent table
+CREATE TABLE prt_notin_h2 (a int, b int) DISTRIBUTED BY (b) PARTITION BY HASH (a);
+CREATE TABLE prt_notin_h2_p0 PARTITION OF prt_notin_h2 FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+NOTICE:  table has parent, setting distribution columns to match parent table
+CREATE TABLE prt_notin_h2_p1 PARTITION OF prt_notin_h2 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+NOTICE:  table has parent, setting distribution columns to match parent table
+INSERT INTO prt_notin_h1 SELECT g, g FROM generate_series(1, 20) g;
+INSERT INTO prt_notin_h1 VALUES (NULL, 0);
+INSERT INTO prt_notin_h2 SELECT g, g FROM generate_series(1, 16) g;
+ANALYZE prt_notin_h1;
+ANALYZE prt_notin_h2;
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: prt_notin_h1_p0.b
+   ->  Sort
+         Sort Key: prt_notin_h1_p0.b
+         ->  Hash Left Anti Semi (Not-In) Join
+               Hash Cond: (prt_notin_h1_p0.a = prt_notin_h2_p0.a)
+               ->  Append
+                     ->  Seq Scan on prt_notin_h1_p0
+                     ->  Seq Scan on prt_notin_h1_p1
+               ->  Hash
+                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                           ->  Append
+                                 ->  Seq Scan on prt_notin_h2_p0
+                                 ->  Seq Scan on prt_notin_h2_p1
+ Optimizer: Postgres-based planner
+(15 rows)
+
+-- the outer NULL key is not returned
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+ a  | b  
+----+----
+ 17 | 17
+ 18 | 18
+ 19 | 19
+ 20 | 20
+(4 rows)
+
+-- a NULL on the inner side, in one partition only, removes every row
+INSERT INTO prt_notin_h2 VALUES (NULL, 0);
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+ a | b 
+---+---
+(0 rows)
+
+DROP TABLE prt_notin1, prt_notin2, prt_notin_h1, prt_notin_h2;
