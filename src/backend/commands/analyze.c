@@ -3227,7 +3227,14 @@ compute_distinct_stats(VacAttrStatsP stats,
 		}
 		nonnull_cnt++;
 
-		stats->stahll = (bytea *)gp_hyperloglog_add_item((GpHLLCounter) stats->stahll, value, stats->attr->attlen, stats->attr->attbyval, stats->attr->attalign);
+		/*
+		 * WHPG: hash the value as stats->attrtype, not as stats->attr.  For an
+		 * index expression column attr is the index's pg_attribute, whose type
+		 * may be the opclass's storage type (gbtreekey8 for btree_gist's float4
+		 * opclass, not by-value) while the value is the expression's type;
+		 * hashing a by-value float4 as a by-reference datum crashed.
+		 */
+		stats->stahll = (bytea *)gp_hyperloglog_add_item((GpHLLCounter) stats->stahll, value, stats->attrtype->typlen, stats->attrtype->typbyval, stats->attrtype->typalign);
 
 		/*
 		 * If it's a variable-width field, add up widths for average width
@@ -3587,7 +3594,8 @@ compute_scalar_stats(VacAttrStatsP stats,
 		}
 		nonnull_cnt++;
 
-		stats->stahll = (bytea *)gp_hyperloglog_add_item((GpHLLCounter) stats->stahll, value, stats->attr->attlen, stats->attr->attbyval, stats->attr->attalign);
+		/* WHPG: hash as stats->attrtype; see compute_distinct_stats() */
+		stats->stahll = (bytea *)gp_hyperloglog_add_item((GpHLLCounter) stats->stahll, value, stats->attrtype->typlen, stats->attrtype->typbyval, stats->attrtype->typalign);
 
 		/*
 		 * If it's a variable-width field, add up widths for average width
