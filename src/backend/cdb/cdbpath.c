@@ -1526,20 +1526,38 @@ cdbpath_motion_for_join(PlannerInfo *root,
 			{
 				CdbPathLocus_MakeSingleQE(&outer.locus,
 										  CdbPathLocus_NumSegments(inner.locus));
-				outer.path->locus = outer.locus;
-
 			}
 			else if (CdbPathLocus_IsSegmentGeneral(outer.locus))
 			{
 				CdbPathLocus_MakeSingleQE(&outer.locus,
 										  CdbPathLocus_CommonSegments(inner.locus,
 																	  outer.locus));
-				outer.path->locus = outer.locus;
+				outer.path = cdbpath_create_motion_path(root, outer.path, NIL,
+														false, outer.locus);
+				if (!outer.path)
+					goto fail;
 			}
 			else
 				goto fail;
 			inner.ok_to_replicate = false;
+
+			/*
+			 * WHPG: The input path is shared: it stays in its rel's pathlist,
+			 * and other joins of the rel are built on it after this one.  So
+			 * don't relabel it as SingleQE in place.  If it did, a replicated
+			 * table's scan would look like SingleQE to those joins, they would
+			 * not put the Gather that keeps it off the coordinator on top of
+			 * it (see cdbpath_create_motion_path()), and if the slice ended up
+			 * on the coordinator, the scan would return no rows there.  So a
+			 * SegmentGeneral input gets that Gather above, and a General input,
+			 * which can run anywhere, stays as it is and only the new row ID
+			 * path is SingleQE.  The row ID goes on top of the Gather rather
+			 * than below it: the join may still move this side, and a Motion
+			 * cannot sit directly on another Motion.
+			 */
 			outer.path = add_rowid_to_path(root, outer.path, p_rowidexpr_id);
+			if (CdbPathLocus_IsGeneral(outer.path->locus))
+				outer.path->locus = outer.locus;
 			*p_outer_path = outer.path;
 			break;
 
@@ -1556,19 +1574,24 @@ cdbpath_motion_for_join(PlannerInfo *root,
 			{
 				CdbPathLocus_MakeSingleQE(&inner.locus,
 										  CdbPathLocus_NumSegments(outer.locus));
-				inner.path->locus = inner.locus;
 			}
 			else if (CdbPathLocus_IsSegmentGeneral(inner.locus))
 			{
 				CdbPathLocus_MakeSingleQE(&inner.locus,
 										  CdbPathLocus_CommonSegments(outer.locus,
 																	  inner.locus));
-				inner.path->locus = inner.locus;
+				inner.path = cdbpath_create_motion_path(root, inner.path, NIL,
+														false, inner.locus);
+				if (!inner.path)
+					goto fail;
 			}
 			else
 				goto fail;
 			outer.ok_to_replicate = false;
+			/* WHPG: don't relabel the shared input path, see above */
 			inner.path = add_rowid_to_path(root, inner.path, p_rowidexpr_id);
+			if (CdbPathLocus_IsGeneral(inner.path->locus))
+				inner.path->locus = inner.locus;
 			*p_inner_path = inner.path;
 			break;
 

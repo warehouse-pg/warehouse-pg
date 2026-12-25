@@ -1717,6 +1717,90 @@ select * from rpt_lat_diff;
 
 drop view rpt_lat_diff;
 drop table rpt_lat_o, rpt_lat_x, rpt_lat_h, rpt_lat_z, rpt_lat_r1, rpt_lat_tgt;
+-- WHPG: Planning a semi join as an inner join plus dedup puts the
+-- replicated side on a single QE.  It must not relabel the table's shared
+-- scan path as SingleQE: the joins built on that path afterwards would then
+-- run the scan in the coordinator slice of the coordinator-only function,
+-- where the table has no rows.
+create table rep_dedup (id int, k int) distributed replicated;
+insert into rep_dedup select i, i % 200 from generate_series(1, 20000) i;
+create table rand_dedup (k int) distributed randomly;
+insert into rand_dedup select g from generate_series(0, 20) g;
+create table dist_dedup (id int, k int) distributed by (id);
+insert into dist_dedup select i, i % 200 from generate_series(1, 20000) i;
+analyze rep_dedup;
+analyze rand_dedup;
+analyze dist_dedup;
+create function coord_ints_dedup(n int) returns setof int
+  as $$ select generate_series(1, n) $$ language sql execute on coordinator;
+explain (costs off)
+select count(*) from rep_dedup r, coord_ints_dedup(100) g
+  where r.id = g and r.k in (select k from rand_dedup);
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Hash Join
+               Hash Cond: (r.id = g.g)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: r.id
+                     ->  Hash Join
+                           Hash Cond: (r.k = rand_dedup.k)
+                           ->  Seq Scan on rep_dedup r
+                                 Runtime Filter: k
+                           ->  Hash
+                                 ->  HashAggregate
+                                       Group Key: rand_dedup.k
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: rand_dedup.k
+                                             ->  Seq Scan on rand_dedup
+               ->  Hash
+                     ->  Redistribute Motion 1:3  (slice4)
+                           Hash Key: g.g
+                           ->  Function Scan on coord_ints_dedup g
+ Optimizer: Postgres-based planner
+(21 rows)
+
+select count(*) from rep_dedup r, coord_ints_dedup(100) g
+  where r.id = g and r.k in (select k from rand_dedup);
+ count 
+-------
+    20
+(1 row)
+
+select count(*) from dist_dedup x, coord_ints_dedup(100) g
+  where x.id = g and x.k in (select k from rep_dedup where id < 50);
+ count 
+-------
+    49
+(1 row)
+
+explain (costs off)
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+                                     QUERY PLAN                                     
+------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (rep_dedup.k = rand_dedup.k)
+                     ->  Seq Scan on rep_dedup
+                           Runtime Filter: k
+                     ->  Hash
+                           ->  HashAggregate
+                                 Group Key: rand_dedup.k
+                                 ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                       Hash Key: rand_dedup.k
+                                       ->  Seq Scan on rand_dedup
+ Optimizer: Postgres-based planner
+(14 rows)
+
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+ count 
+-------
+  2100
+(1 row)
+
 -- start_ignore
 drop schema rpt cascade;
 NOTICE:  drop cascades to 7 other objects
