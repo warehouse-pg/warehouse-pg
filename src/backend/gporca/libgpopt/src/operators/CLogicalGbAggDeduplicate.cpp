@@ -259,7 +259,7 @@ CLogicalGbAggDeduplicate::PstatsDerive(CMemoryPool *mp,
 	keys->Release();
 	pdrgpulComputedCols->Release();
 
-	return stats;
+	return PstatsLocalAgg(mp, exprhdl, stats);
 }
 
 

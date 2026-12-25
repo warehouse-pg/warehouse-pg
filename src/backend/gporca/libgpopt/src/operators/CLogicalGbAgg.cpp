@@ -20,6 +20,8 @@
 #include "gpopt/base/CUtils.h"
 #include "gpopt/operators/CExpression.h"
 #include "gpopt/operators/CExpressionHandle.h"
+#include "naucrates/md/CMDIdRelStats.h"
+#include "naucrates/md/IMDRelStats.h"
 #include "naucrates/statistics/CGroupByStatsProcessor.h"
 
 using namespace gpopt;
@@ -665,7 +667,155 @@ CLogicalGbAgg::PstatsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl,
 
 	pdrgpulComputedCols->Release();
 
-	return stats;
+	return PstatsLocalAgg(mp, exprhdl, stats);
+}
+
+// WHPG: memory a hash aggregate needs per group besides the group's own
+// columns: its hash table entry and bucket, the tuple header and the
+// per-group bookkeeping.  A Streaming HashAggregate of count(*) by an int
+// column held about 420K groups in 62 MB, 152 bytes for 12 bytes of columns.
+#define GPOPT_HASHAGG_GROUP_OVERHEAD 140.0
+
+// WHPG: share of its table's rows a column must tell apart to count as unique
+#define GPOPT_NEAR_UNIQUE_SHARE 0.8
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CLogicalGbAgg::FGroupsFollowTableRows
+//
+//	@doc:
+//		WHPG: does a grouping column take a different value for nearly every
+//		row of its table, while the input repeats those rows, as a join of a
+//		larger table to that table does?  Then each group belongs to one row
+//		of the table, and the join redistributes rows by a column of one of
+//		its two sides; unless the table is small enough to be broadcast, the
+//		rows of a group then share a segment.
+//
+//---------------------------------------------------------------------------
+BOOL
+CLogicalGbAgg::FGroupsFollowTableRows(CMemoryPool *mp,
+									  IStatistics *input_stats) const
+{
+	CMDAccessor *md_accessor = COptCtxt::PoctxtFromTLS()->Pmda();
+	const DOUBLE input_rows = input_stats->Rows().Get();
+
+	const ULONG size = m_pdrgpcr->Size();
+	for (ULONG ul = 0; ul < size; ul++)
+	{
+		CColRef *colref = (*m_pdrgpcr)[ul];
+		IMDId *mdid_table = colref->GetMdidTable();
+		if (CColRef::EcrtTable != colref->Ecrt() || nullptr == mdid_table ||
+			!mdid_table->IsValid())
+		{
+			continue;
+		}
+
+		mdid_table->AddRef();
+		CMDIdRelStats *rel_stats_mdid =
+			GPOS_NEW(mp) CMDIdRelStats(CMDIdGPDB::CastMdid(mdid_table));
+		const DOUBLE table_rows =
+			md_accessor->Pmdrelstats(rel_stats_mdid)->Rows().Get();
+		rel_stats_mdid->Release();
+
+		const DOUBLE ndv = input_stats->GetNDVs(colref).Get();
+		if (ndv >= GPOPT_NEAR_UNIQUE_SHARE * table_rows &&
+			input_rows >= 2.0 * ndv)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CLogicalGbAgg::PstatsLocalAgg
+//
+//	@doc:
+//		Scale the group-by statistics of a local aggregate, which count the
+//		groups over all segments, to the rows the local aggregate emits on
+//		all segments; takes ownership of the given statistics.
+//
+//		A segment reads n = N / S of the N input rows.  If the rows of each of
+//		the G groups are spread over the S segments, it draws them from all G
+//		groups and holds G_seg = G * (1 - (1 - 1/S)^(N/G)) of them.  If the
+//		rows of a group share a segment (FGroupsFollowTableRows), it draws
+//		them from G / S groups and holds all of those.
+//
+//		A local hash aggregate does not spill: when its memory holds C groups
+//		it emits them and starts over. If G_seg > C, take the rows in random
+//		order from the P groups the segment draws from: a fill that reads a
+//		share w of the segment's rows sees P * (1 - exp(-w * n / P)) groups,
+//		so it reads w = -ln(1 - f) * P / n with f = C / P, and the segment
+//		emits C / w = n * f / -ln(1 - f) rows, which is G_seg when
+//		C = G_seg.  Frequent values stay in the table more often, so skewed
+//		groups combine somewhat better than this.  A sort-based local
+//		aggregate emits only G_seg, but it needs its input sorted on the
+//		grouping columns.
+//
+//		The result is kept between G and N.
+//
+//---------------------------------------------------------------------------
+IStatistics *
+CLogicalGbAgg::PstatsLocalAgg(CMemoryPool *mp, CExpressionHandle &exprhdl,
+							  IStatistics *stats) const
+{
+	if (COperator::EgbaggtypeLocal != m_egbaggtype || !m_fGeneratesDuplicates)
+	{
+		return stats;
+	}
+
+	ICostModel *cost_model = COptCtxt::PoctxtFromTLS()->GetCostModel();
+	IStatistics *input_stats = exprhdl.Pstats(0);
+	const DOUBLE segments = (DOUBLE) cost_model->UlHosts();
+	const DOUBLE input_rows = input_stats->Rows().Get();
+	const DOUBLE groups = stats->Rows().Get();
+	if (segments < 1.0 || input_rows < 1.0 || groups < 1.0)
+	{
+		return stats;
+	}
+
+	const DOUBLE seg_rows = input_rows / segments;
+	DOUBLE seg_pool = groups;
+	DOUBLE seg_groups =
+		groups * (1.0 - pow((segments - 1.0) / segments, input_rows / groups));
+	if (FGroupsFollowTableRows(mp, input_stats))
+	{
+		seg_pool = groups / segments;
+		seg_groups = seg_pool;
+	}
+	seg_groups = std::min(seg_rows, seg_groups);
+	DOUBLE seg_out_rows = seg_groups;
+
+	// CCostModelParamsGPDB::EcpHashAggMemLimit, absent in other cost models
+	ICostModelParams::SCostParam *mem_param =
+		cost_model->GetCostModelParams()->PcpLookup("HashAggMemLimit");
+	if (nullptr != mem_param)
+	{
+		CColRefSet *output_cols = exprhdl.DeriveOutputColumns();
+		const DOUBLE group_size =
+			stats->Width(mp, output_cols).Get() + GPOPT_HASHAGG_GROUP_OVERHEAD;
+		const DOUBLE fit_groups = mem_param->Get().Get() / group_size;
+
+		if (seg_groups > fit_groups)
+		{
+			const DOUBLE fit = fit_groups / seg_pool;
+			seg_out_rows =
+				std::max(seg_groups,
+						 std::min(seg_rows, seg_rows * fit / -log(1.0 - fit)));
+		}
+	}
+
+	// every group is emitted at least once, and no more rows than are read
+	const DOUBLE local_rows = std::max(
+		groups,
+		std::min(std::max(groups, input_rows), seg_out_rows * segments));
+	IStatistics *local_stats =
+		stats->ScaleStats(mp, CDouble(local_rows / groups) /*factor*/);
+	stats->Release();
+
+	return local_stats;
 }
 
 BOOL

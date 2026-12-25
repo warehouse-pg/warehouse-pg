@@ -473,6 +473,17 @@ COptTasks::SetCostModelParams(ICostModel *cost_model)
 			cost_param->GetLowerBoundVal() * optimizer_sort_factor,
 			cost_param->GetUpperBoundVal() * optimizer_sort_factor);
 	}
+
+	// WHPG: a local hash aggregate shares the query's memory with at least
+	// the aggregate or sort above it, so it gets at most half of it.
+	{
+		ICostModelParams::SCostParam *cost_param =
+			cost_model->GetCostModelParams()->PcpLookup(
+				CCostModelParamsGPDB::EcpHashAggMemLimit);
+		CDouble mem_limit((double) gpdb::GetQueryMemoryLimit() / 2.0);
+		cost_model->GetCostModelParams()->SetParam(cost_param->Id(), mem_limit,
+												   mem_limit, mem_limit);
+	}
 }
 
 

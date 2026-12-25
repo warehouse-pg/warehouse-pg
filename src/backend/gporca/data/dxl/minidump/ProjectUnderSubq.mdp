@@ -723,7 +723,7 @@
     <dxl:Plan Id="0" SpaceSize="24">
       <dxl:Result>
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="1300.232119" Rows="10000.000000" Width="8"/>
+          <dxl:Cost StartupCost="0" TotalCost="1300.232156" Rows="10000.000000" Width="8"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="20" Alias="?column?">
@@ -734,7 +734,7 @@
         <dxl:OneTimeFilter/>
         <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="1300.152119" Rows="1000.000000" Width="8"/>
+            <dxl:Cost StartupCost="0" TotalCost="1300.152156" Rows="1000.000000" Width="8"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="19" Alias="?column?">
@@ -745,20 +745,20 @@
           <dxl:SortingColumnList/>
           <dxl:Result>
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="1300.116199" Rows="1000.000000" Width="8"/>
+              <dxl:Cost StartupCost="0" TotalCost="1300.116236" Rows="1000.000000" Width="8"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="19" Alias="?column?">
                 <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
                   <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
                     <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABWE=" LintValue="160440876"/>
-                    <dxl:FuncExpr FuncId="0.1289.1.0" FuncRetSet="false" TypeMdid="0.25.1.0">
+                    <dxl:FuncExpr FuncId="0.1289.1.0" FuncRetSet="false" TypeMdid="0.25.1.0" FuncVariadic="false">
                       <dxl:SubPlan TypeMdid="0.20.1.0" SubPlanType="ScalarSubPlan">
                         <dxl:TestExpr/>
                         <dxl:ParamList/>
                         <dxl:Materialize Eager="false">
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="437.951914" Rows="2.000000" Width="8"/>
+                            <dxl:Cost StartupCost="0" TotalCost="437.951951" Rows="2.000000" Width="8"/>
                           </dxl:Properties>
                           <dxl:ProjList>
                             <dxl:ProjElem ColId="18" Alias="count">
@@ -768,7 +768,7 @@
                           <dxl:Filter/>
                           <dxl:BroadcastMotion InputSegments="-1" OutputSegments="0,1">
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="437.951906" Rows="2.000000" Width="8"/>
+                              <dxl:Cost StartupCost="0" TotalCost="437.951943" Rows="2.000000" Width="8"/>
                             </dxl:Properties>
                             <dxl:ProjList>
                               <dxl:ProjElem ColId="18" Alias="count">
@@ -779,14 +779,14 @@
                             <dxl:SortingColumnList/>
                             <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                               <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="437.951487" Rows="1.000000" Width="8"/>
+                                <dxl:Cost StartupCost="0" TotalCost="437.951524" Rows="1.000000" Width="8"/>
                               </dxl:Properties>
                               <dxl:GroupingColumns/>
                               <dxl:ProjList>
                                 <dxl:ProjElem ColId="18" Alias="count">
                                   <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
                                     <dxl:ValuesList ParamType="aggargs">
-                                    <dxl:Ident ColId="22" ColName="ColRef_0022" TypeMdid="0.20.1.0"/>
+                                      <dxl:Ident ColId="22" ColName="ColRef_0022" TypeMdid="0.20.1.0"/>
                                     </dxl:ValuesList>
                                     <dxl:ValuesList ParamType="aggdirectargs"/>
                                     <dxl:ValuesList ParamType="aggorder"/>
@@ -797,7 +797,7 @@
                               <dxl:Filter/>
                               <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
                                 <dxl:Properties>
-                                  <dxl:Cost StartupCost="0" TotalCost="437.951486" Rows="1.000000" Width="8"/>
+                                  <dxl:Cost StartupCost="0" TotalCost="437.951522" Rows="2.000000" Width="8"/>
                                 </dxl:Properties>
                                 <dxl:ProjList>
                                   <dxl:ProjElem ColId="22" Alias="ColRef_0022">
@@ -808,7 +808,7 @@
                                 <dxl:SortingColumnList/>
                                 <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
                                   <dxl:Properties>
-                                    <dxl:Cost StartupCost="0" TotalCost="437.951450" Rows="1.000000" Width="8"/>
+                                    <dxl:Cost StartupCost="0" TotalCost="437.951450" Rows="2.000000" Width="8"/>
                                   </dxl:Properties>
                                   <dxl:GroupingColumns/>
                                   <dxl:ProjList>
@@ -857,7 +857,7 @@
             <dxl:OneTimeFilter/>
             <dxl:TableScan>
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="1300.112199" Rows="1000.000000" Width="8"/>
+                <dxl:Cost StartupCost="0" TotalCost="1300.112236" Rows="1000.000000" Width="8"/>
               </dxl:Properties>
               <dxl:ProjList/>
               <dxl:Filter/>

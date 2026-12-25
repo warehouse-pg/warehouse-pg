@@ -168,15 +168,14 @@ drop table part_pa_test;
 set parallel_leader_participation = off;
 explain (costs off)
   select count(*) from tenk1 where stringu1 = 'GRAAAA';
-                       QUERY PLAN                        
----------------------------------------------------------
- Finalize Aggregate
+                    QUERY PLAN                     
+---------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Seq Scan on tenk1
-                     Filter: (stringu1 = 'GRAAAA'::name)
- Optimizer: Postgres query optimizer
-(6 rows)
+         ->  Seq Scan on tenk1
+               Filter: (stringu1 = 'GRAAAA'::name)
+ Optimizer: GPORCA
+(5 rows)
 
 select count(*) from tenk1 where stringu1 = 'GRAAAA';
  count 
@@ -189,15 +188,14 @@ select count(*) from tenk1 where stringu1 = 'GRAAAA';
 set max_parallel_workers = 0;
 explain (costs off)
   select count(*) from tenk1 where stringu1 = 'GRAAAA';
-                       QUERY PLAN                        
----------------------------------------------------------
- Finalize Aggregate
+                    QUERY PLAN                     
+---------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Seq Scan on tenk1
-                     Filter: (stringu1 = 'GRAAAA'::name)
- Optimizer: Postgres query optimizer
-(6 rows)
+         ->  Seq Scan on tenk1
+               Filter: (stringu1 = 'GRAAAA'::name)
+ Optimizer: GPORCA
+(5 rows)
 
 select count(*) from tenk1 where stringu1 = 'GRAAAA';
  count 
@@ -255,10 +253,10 @@ explain (costs off)
 ------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Merge Key: stringu1
-   ->  Finalize GroupAggregate
-         Group Key: stringu1
-         ->  Sort
-               Sort Key: stringu1
+   ->  Sort
+         Sort Key: stringu1
+         ->  Finalize HashAggregate
+               Group Key: stringu1
                ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Hash Key: stringu1
                      ->  Streaming Partial HashAggregate

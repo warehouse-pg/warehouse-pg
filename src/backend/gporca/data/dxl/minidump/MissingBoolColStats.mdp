@@ -189,7 +189,7 @@ select b from foo_bool group by b;
     <dxl:Plan Id="0" SpaceSize="10">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="436.167713" Rows="3.000000" Width="8"/>
+          <dxl:Cost StartupCost="0" TotalCost="436.167904" Rows="3.000000" Width="8"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="1" Alias="b">
@@ -200,7 +200,7 @@ select b from foo_bool group by b;
         <dxl:SortingColumnList/>
         <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="436.167623" Rows="3.000000" Width="8"/>
+            <dxl:Cost StartupCost="0" TotalCost="436.167814" Rows="3.000000" Width="8"/>
           </dxl:Properties>
           <dxl:GroupingColumns>
             <dxl:GroupingColumn ColId="1"/>
@@ -213,7 +213,7 @@ select b from foo_bool group by b;
           <dxl:Filter/>
           <dxl:Sort SortDiscardDuplicates="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="436.167611" Rows="3.000000" Width="8"/>
+              <dxl:Cost StartupCost="0" TotalCost="436.167786" Rows="9.000000" Width="8"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="1" Alias="b">
@@ -228,7 +228,7 @@ select b from foo_bool group by b;
             <dxl:LimitOffset/>
             <dxl:RedistributeMotion InputSegments="0,1,2" OutputSegments="0,1,2">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="436.167520" Rows="3.000000" Width="8"/>
+                <dxl:Cost StartupCost="0" TotalCost="436.167570" Rows="9.000000" Width="8"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="1" Alias="b">
@@ -244,7 +244,7 @@ select b from foo_bool group by b;
               </dxl:HashExprList>
               <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="436.167495" Rows="3.000000" Width="8"/>
+                  <dxl:Cost StartupCost="0" TotalCost="436.167495" Rows="9.000000" Width="8"/>
                 </dxl:Properties>
                 <dxl:GroupingColumns>
                   <dxl:GroupingColumn ColId="1"/>
