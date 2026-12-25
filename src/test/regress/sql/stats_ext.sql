@@ -325,7 +325,12 @@ SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies WHERE 
 
 SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies WHERE a = 1 AND b = ''1'' AND c = 1');
 
--- check change of column type doesn't break it
+-- changing the type of column c causes its single-column stats to be dropped,
+-- leaving (c = 1) with a default estimate; check that the clauses estimated
+-- with functional dependencies do not exceed it.
+-- GPDB: the planner's default is 0.001 * 5000 = 5 rows here, as the default
+-- ndistinct estimate is 1000 in Greenplum, not 200; GPORCA assumes a
+-- selectivity of 0.4 for a column without statistics.
 ALTER TABLE functional_dependencies ALTER COLUMN c TYPE numeric;
 
 SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies WHERE a = 1 AND b = ''1'' AND c = 1');
