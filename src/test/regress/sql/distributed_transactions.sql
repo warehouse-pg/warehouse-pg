@@ -695,3 +695,13 @@ set optimizer=false;
 select dtx_set_bug();
 
 reset Test_print_direct_dispatch_info;
+
+-- Savepoint commands are not allowed in an implicit transaction block.  The
+-- session must get an error and stay usable.
+SELECT 1\; SAVEPOINT sp;
+SELECT 1\; COMMIT\; SAVEPOINT sp;
+ROLLBACK TO SAVEPOINT sp\; SELECT 2;
+SELECT 2\; RELEASE SAVEPOINT sp\; SELECT 3;
+-- but this is OK, because the BEGIN converts it to a regular transaction
+SELECT 1\; BEGIN\; SAVEPOINT sp\; ROLLBACK TO SAVEPOINT sp\; COMMIT;
+SELECT 'still connected' AS session;
