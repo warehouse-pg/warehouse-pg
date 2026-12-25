@@ -1570,6 +1570,16 @@ prefetch_subplans(PlanState *node)
 			PlanState *ps = (PlanState *) lfirst(lc);
 			Assert(IsA(ps, MaterialState));
 
+			/*
+			 * WHPG: SubPlans of several nodes can share one subplan (see
+			 * share_subplan_copy() in cdbllize.c).  If one of them has
+			 * filled this Material already, the work is done, and the node
+			 * may have been squelched since; the SubPlan's own rescan resets
+			 * it before it reads again.
+			 */
+			if (((MaterialState *) ps)->tuplestorestate != NULL)
+				continue;
+
 			((MaterialState *) ps)->cdb_strict = true;
 			((MaterialState *) ps)->eflags |= EXEC_FLAG_REWIND;
 

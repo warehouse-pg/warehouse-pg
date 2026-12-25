@@ -26,6 +26,7 @@ extern Path *cdbllize_adjust_top_path(PlannerInfo *root, Path *best_path, PlanSl
 extern Path *cdbllize_adjust_init_plan_path(PlannerInfo *root, Path *best_path);
 extern Plan *cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan);
 extern void cdbllize_build_slice_table(PlannerInfo *root, Plan *top_plan, PlanSlice *top_slice);
+extern int	subplan_origin(PlannerGlobal *glob, int plan_id);
 
 extern void motion_sanity_check(PlannerInfo *root, Plan *plan);
 

@@ -15,6 +15,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "cdb/cdbllize.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/appendinfo.h"
@@ -500,6 +501,10 @@ adjust_appendrel_attrs_mutator(Node *node,
 	 * may want to later apply different flow to different SubPlans
 	 * referring it. Any subplan that is left unused, because we created
 	 * the new copy here, will be removed by remove_unused_subplans().
+	 *
+	 * WHPG: most copies end up in one slice, the Append's, where
+	 * cdbllize_decorate_subplans_with_motions() makes them share one copy
+	 * again; subplanOrigins tells it which plans are copies of which.
 	 */
 	if (IsA(node, SubPlan))
 	{
@@ -508,6 +513,7 @@ adjust_appendrel_attrs_mutator(Node *node,
 		if (!sp->is_initplan)
 		{
 			PlannerInfo *root = context->root;
+			int			origin = subplan_origin(root->glob, sp->plan_id);
 			Plan	   *newsubplan = (Plan *) copyObject(planner_subplan_get_plan(root, sp));
 			PlannerInfo *newsubroot = makeNode(PlannerInfo);
 
@@ -525,6 +531,17 @@ adjust_appendrel_attrs_mutator(Node *node,
 			 */
 			sp->plan_id = list_length(root->glob->subplans);
 			sp->plan_name = psprintf("%s (copy %d)", sp->plan_name, sp->plan_id);
+
+			/*
+			 * WHPG: remember what this is a copy of, so that
+			 * cdbllize_decorate_subplans_with_motions() can make the copies
+			 * that end up in one slice share one plan again.
+			 */
+			while (list_length(root->glob->subplanOrigins) < sp->plan_id - 1)
+				root->glob->subplanOrigins =
+					lappend_int(root->glob->subplanOrigins, 0);
+			root->glob->subplanOrigins =
+				lappend_int(root->glob->subplanOrigins, origin);
 		}
 	}
 
