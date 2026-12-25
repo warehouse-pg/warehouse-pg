@@ -2808,3 +2808,18 @@ SELECT 1 FROM ft1 LIMIT 1;
 ALTER SERVER pgserver OPTIONS (ADD use_remote_estimate 'off');
 -- The invalid connection gets closed in pgfdw_xact_callback during commit.
 COMMIT;
+
+-- ===================================================================
+-- test a remote commit that fails while the segments prepare
+-- ===================================================================
+CREATE TABLE commit_part (id int, k int) DISTRIBUTED BY (id) PARTITION BY RANGE (k);
+CREATE TABLE commit_part_local PARTITION OF commit_part FOR VALUES FROM (0) TO (50);
+CREATE FOREIGN TABLE commit_part_foreign PARTITION OF commit_part FOR VALUES FROM (50) TO (100)
+	SERVER pgserver OPTIONS (schema_name 'S 1', table_name 'commit_check');
+INSERT INTO commit_part SELECT i, CASE WHEN i % 2 = 0 THEN 10 ELSE 60 END FROM generate_series(1, 100) i;
+SELECT count(*) FROM commit_part_local;
+SELECT count(*) FROM commit_part_foreign;
+-- The remote server rejects 70 at commit, so nothing is added.
+INSERT INTO commit_part SELECT i, CASE WHEN i % 2 = 0 THEN 10 ELSE 70 END FROM generate_series(1, 100) i;
+SELECT count(*) FROM commit_part_local;
+SELECT count(*) FROM commit_part_foreign;
