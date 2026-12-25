@@ -1075,6 +1075,22 @@ gp_aoseg_history(PG_FUNCTION_ARGS)
 		context->aoRelOid = aoRelOid;
 
 		aocsRel = table_open(aoRelOid, AccessShareLock);
+
+		/*
+		 * Require SELECT privilege on the table.  These diagnostics report the
+		 * table's append-optimized storage metadata (row counts and per-segment
+		 * state) -- table-level information, not the column values -- which must
+		 * not be revealed to a role that cannot SELECT the table.
+		 */
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_class_aclcheck(RelationGetRelid(aocsRel),
+										  GetUserId(), ACL_SELECT);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error(aclresult, OBJECT_TABLE,
+							   RelationGetRelationName(aocsRel));
+		}
 		if (!RelationStorageIsAoRows(aocsRel))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -1227,6 +1243,22 @@ gp_aoseg(PG_FUNCTION_ARGS)
 		context->aoRelOid = aoRelOid;
 
 		aocsRel = table_open(aoRelOid, AccessShareLock);
+
+		/*
+		 * Require SELECT privilege on the table.  These diagnostics report the
+		 * table's append-optimized storage metadata (row counts and per-segment
+		 * state) -- table-level information, not the column values -- which must
+		 * not be revealed to a role that cannot SELECT the table.
+		 */
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_class_aclcheck(RelationGetRelid(aocsRel),
+										  GetUserId(), ACL_SELECT);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error(aclresult, OBJECT_TABLE,
+							   RelationGetRelationName(aocsRel));
+		}
 		if (!RelationStorageIsAoRows(aocsRel))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
