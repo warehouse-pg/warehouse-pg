@@ -168,3 +168,11 @@ begin
 	return new;
 end
 $$ language plpgsql;
+
+-- The foreign key is checked by the commit.
+CREATE TABLE "S 1".commit_ref (k int PRIMARY KEY);
+INSERT INTO "S 1".commit_ref VALUES (60);
+CREATE TABLE "S 1".commit_check (
+	id int,
+	k int REFERENCES "S 1".commit_ref DEFERRABLE INITIALLY DEFERRED
+);

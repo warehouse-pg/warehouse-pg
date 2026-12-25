@@ -17,6 +17,7 @@
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "catalog/pg_user_mapping.h"
+#include "cdb/cdbvars.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "pgstat.h"
@@ -702,6 +703,29 @@ pgfdw_xact_callback(XactEvent event, void *arg)
 
 			switch (event)
 			{
+				case XACT_EVENT_PRE_PREPARE:
+
+					/*
+					 * We disallow any remote transactions, since it's not
+					 * very reasonable to hold them open until the prepared
+					 * transaction is committed.  For the moment, throw error
+					 * unconditionally; later we might allow read-only cases.
+					 * Note that the error will cause us to come right back
+					 * here with event == XACT_EVENT_ABORT, so we'll clean up
+					 * the connection state at that point.
+					 *
+					 * WHPG: On a segment, PREPARE is the first phase of
+					 * committing a distributed transaction.  COMMIT PREPARED
+					 * runs in a new transaction, possibly in another backend,
+					 * so this is the last chance to commit the remote
+					 * transactions.  Do it as in pre-commit, where the remote
+					 * changes also stay if the local transaction fails later.
+					 */
+					if (Gp_role != GP_ROLE_EXECUTE)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("cannot PREPARE a transaction that has operated on postgres_fdw foreign tables")));
+					/* Fall through */
 				case XACT_EVENT_PARALLEL_PRE_COMMIT:
 				case XACT_EVENT_PRE_COMMIT:
 
@@ -738,16 +762,6 @@ pgfdw_xact_callback(XactEvent event, void *arg)
 					}
 					entry->have_prep_stmt = false;
 					entry->have_error = false;
-					break;
-				case XACT_EVENT_PRE_PREPARE:
-
-					/*
-					 * FDW update is not the same as Greenplum segments update,
-					 * doesn't need the two-phase commit.
-					 *
-					 * Besides that, Greenplum prepares on many cases including
-					 * DTX distributing for MPP usages, just break here.
-					 */
 					break;
 				case XACT_EVENT_PARALLEL_COMMIT:
 				case XACT_EVENT_COMMIT:
