@@ -516,3 +516,42 @@ select * from prtx1
 where not exists (select 1 from prtx2
                   where prtx2.a=prtx1.a and (prtx2.b=prtx1.b+1 or prtx2.c=99))
   and a<20 and c=91;
+
+--
+-- WHPG: a NOT IN is not joined partition by partition.  A NULL on the inner
+-- side removes the outer rows of every partition, and an outer NULL key is
+-- removed by any inner row.  Its join clause, (a = b) IS NOT FALSE, used to
+-- fail an assertion in have_partkey_equi_join().
+--
+CREATE TABLE prt_notin1 (a int, b int) DISTRIBUTED BY (b)
+  PARTITION BY RANGE (a) (START (0) END (100) EVERY (25));
+CREATE TABLE prt_notin2 (a int, b int) DISTRIBUTED BY (b)
+  PARTITION BY RANGE (a) (START (0) END (100) EVERY (25));
+INSERT INTO prt_notin1 SELECT g % 100, g FROM generate_series(1, 200) g;
+INSERT INTO prt_notin2 SELECT g, g FROM generate_series(0, 99) g WHERE g % 7 <> 0;
+ANALYZE prt_notin1;
+ANALYZE prt_notin2;
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt_notin1 WHERE a NOT IN (SELECT a FROM prt_notin2) AND b < 50 ORDER BY b;
+SELECT * FROM prt_notin1 WHERE a NOT IN (SELECT a FROM prt_notin2) AND b < 50 ORDER BY b;
+
+CREATE TABLE prt_notin_h1 (a int, b int) DISTRIBUTED BY (b) PARTITION BY HASH (a);
+CREATE TABLE prt_notin_h1_p0 PARTITION OF prt_notin_h1 FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+CREATE TABLE prt_notin_h1_p1 PARTITION OF prt_notin_h1 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+CREATE TABLE prt_notin_h2 (a int, b int) DISTRIBUTED BY (b) PARTITION BY HASH (a);
+CREATE TABLE prt_notin_h2_p0 PARTITION OF prt_notin_h2 FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+CREATE TABLE prt_notin_h2_p1 PARTITION OF prt_notin_h2 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+INSERT INTO prt_notin_h1 SELECT g, g FROM generate_series(1, 20) g;
+INSERT INTO prt_notin_h1 VALUES (NULL, 0);
+INSERT INTO prt_notin_h2 SELECT g, g FROM generate_series(1, 16) g;
+ANALYZE prt_notin_h1;
+ANALYZE prt_notin_h2;
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+-- the outer NULL key is not returned
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+-- a NULL on the inner side, in one partition only, removes every row
+INSERT INTO prt_notin_h2 VALUES (NULL, 0);
+SELECT * FROM prt_notin_h1 WHERE a NOT IN (SELECT a FROM prt_notin_h2) ORDER BY b;
+
+DROP TABLE prt_notin1, prt_notin2, prt_notin_h1, prt_notin_h2;
