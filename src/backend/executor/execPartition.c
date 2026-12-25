@@ -511,37 +511,75 @@ ExecFindPartition(ModifyTableState *mtstate,
 			 * So if we have to convert, do it from the root slot; if not, use
 			 * the root slot as-is.
 			 */
-			if (partrouteinfo)
-			{
-				TupleConversionMap *map = partrouteinfo->pi_RootToPartitionMap;
-
-				if (map)
-					slot = execute_attr_map_slot(map->attrMap, rootslot,
-												 partrouteinfo->pi_PartitionTupleSlot);
-				else
-					slot = rootslot;
-			}
 			/*
 			 * If this is a DELETE operation with a dynamic scan child,
 			 * then we need to convert the slot to be based on the relation descriptor, as
 			 * ExecPartitionCheck uses the partition bounds defined on the relation, not the slot.
 			 * The tuple slot returned by the scan however only includes only the projection columns.
+			 *
+			 * WHPG: map the scan's tuple to the partition's columns by
+			 * name.  attno_map is sized and numbered for the root, and a
+			 * partition with dropped columns has more columns than the
+			 * root: applying it here read past its end.  The map and the
+			 * slot are kept in the partition's routing info, built for the
+			 * scan's descriptor on its first row.
 			 */
 			if (IsDynamicScan(mtstate->ps.plan)
 				&& mtstate->operation == CMD_DELETE)
 			{
-				TupleTableSlot *slotOut = MakeSingleTupleTableSlot(RelationGetDescr(rri->ri_RelationDesc), &TTSOpsVirtual);
-				slot = execute_attr_map_slot(attno_map, slot, slotOut);
-				ExecPartitionCheck(rri, slot, estate, true);
+				TupleDesc	scandesc = rootslot->tts_tupleDescriptor;
+				TupleDesc	defaultdesc = RelationGetDescr(rri->ri_RelationDesc);
 
-				/*
-				 * Drop the slot. Note that this slot points to slotOut and myslot,
-				 * so we drop it to properly clean up the slot and relation descriptor
-				 */
-				ExecDropSingleTupleTableSlot(slot);
+				if (partrouteinfo == NULL)
+				{
+					AttrNumber *partmap;
+					TupleTableSlot *slotOut;
+
+					partmap = convert_tuples_by_name_map_missing_ok(scandesc, defaultdesc);
+					slotOut = MakeSingleTupleTableSlot(defaultdesc, &TTSOpsVirtual);
+					slot = execute_attr_map_slot(partmap, rootslot, slotOut);
+					ExecPartitionCheck(rri, slot, estate, true);
+
+					ExecDropSingleTupleTableSlot(slotOut);
+					pfree(partmap);
+				}
+				else
+				{
+					if (partrouteinfo->pi_DeleteScanDesc != scandesc)
+					{
+						MemoryContext oldmapcxt;
+
+						oldmapcxt = MemoryContextSwitchTo(proute->memcxt);
+						if (partrouteinfo->pi_DeleteScanMap)
+							pfree(partrouteinfo->pi_DeleteScanMap);
+						partrouteinfo->pi_DeleteScanMap =
+							convert_tuples_by_name_map_missing_ok(scandesc, defaultdesc);
+						if (partrouteinfo->pi_DeleteScanSlot == NULL)
+							partrouteinfo->pi_DeleteScanSlot =
+								ExecInitExtraTupleSlot(estate, defaultdesc,
+													   &TTSOpsVirtual);
+						partrouteinfo->pi_DeleteScanDesc = scandesc;
+						MemoryContextSwitchTo(oldmapcxt);
+					}
+					slot = execute_attr_map_slot(partrouteinfo->pi_DeleteScanMap,
+												 rootslot,
+												 partrouteinfo->pi_DeleteScanSlot);
+					ExecPartitionCheck(rri, slot, estate, true);
+					ExecClearTuple(slot);
+				}
 			}
 			else
 			{
+				if (partrouteinfo)
+				{
+					TupleConversionMap *map = partrouteinfo->pi_RootToPartitionMap;
+
+					if (map)
+						slot = execute_attr_map_slot(map->attrMap, rootslot,
+													 partrouteinfo->pi_PartitionTupleSlot);
+					else
+						slot = rootslot;
+				}
 				ExecPartitionCheck(rri, slot, estate, true);
 			}
 		}
@@ -1065,6 +1103,10 @@ ExecInitRoutingInfo(ModifyTableState *mtstate,
 	}
 	else
 		partrouteinfo->pi_PartitionToRootMap = NULL;
+
+	partrouteinfo->pi_DeleteScanDesc = NULL;
+	partrouteinfo->pi_DeleteScanMap = NULL;
+	partrouteinfo->pi_DeleteScanSlot = NULL;
 
 	/*
 	 * If the partition is a foreign table, let the FDW init itself for

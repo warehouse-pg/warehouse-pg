@@ -43,6 +43,12 @@ private:
 	// segmentId column
 	CColRef *m_pcrSegmentId;
 
+	// WHPG: the target's "tableoid" column -- the leaf partition each row
+	// came from -- carried to the ModifyTable as a junk column, so that the
+	// executor can tell the rows of different leaves apart; nullptr unless
+	// the target is a partitioned table
+	CColRef *m_pcrTableOid{nullptr};
+
 public:
 	CLogicalDelete(const CLogicalDelete &) = delete;
 
@@ -52,7 +58,7 @@ public:
 	// ctor
 	CLogicalDelete(CMemoryPool *mp, CTableDescriptor *ptabdesc,
 				   CColRefArray *colref_array, CColRef *pcrCtid,
-				   CColRef *pcrSegmentId);
+				   CColRef *pcrSegmentId, CColRef *pcrTableOid = nullptr);
 
 	// dtor
 	~CLogicalDelete() override;
@@ -90,6 +96,13 @@ public:
 	PcrSegmentId() const
 	{
 		return m_pcrSegmentId;
+	}
+
+	// WHPG: tableoid column (nullptr if the target is not partitioned)
+	CColRef *
+	PcrTableOid() const
+	{
+		return m_pcrTableOid;
 	}
 
 	// return table's descriptor

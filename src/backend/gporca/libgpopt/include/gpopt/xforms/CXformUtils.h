@@ -327,7 +327,8 @@ public:
 	static CExpression *PexprLogicalDMLOverProject(
 		CMemoryPool *mp, CExpression *pexprChild,
 		CLogicalDML::EDMLOperator edmlop, CTableDescriptor *ptabdesc,
-		CColRefArray *colref_array, CColRef *pcrCtid, CColRef *pcrSegmentId);
+		CColRefArray *colref_array, CColRef *pcrCtid, CColRef *pcrSegmentId,
+		CColRef *pcrTableOid = nullptr);
 
 	// return partition filter expressions given a table
 	// descriptor and the given column references

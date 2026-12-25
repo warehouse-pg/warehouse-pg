@@ -32,11 +32,13 @@ using namespace gpdxl;
 CDXLLogicalDelete::CDXLLogicalDelete(CMemoryPool *mp,
 									 CDXLTableDescr *table_descr,
 									 ULONG ctid_colid, ULONG segid_colid,
-									 ULongPtrArray *delete_colid_array)
+									 ULongPtrArray *delete_colid_array,
+									 ULONG tableoid_colid)
 	: CDXLLogical(mp),
 	  m_dxl_table_descr(table_descr),
 	  m_ctid_colid(ctid_colid),
 	  m_segid_colid(segid_colid),
+	  m_tableoid_colid(tableoid_colid),
 	  m_deletion_colid_array(delete_colid_array)
 {
 	GPOS_ASSERT(nullptr != table_descr);
@@ -111,6 +113,15 @@ CDXLLogicalDelete::SerializeToDXL(CXMLSerializer *xml_serializer,
 								 m_ctid_colid);
 	xml_serializer->AddAttribute(
 		CDXLTokens::GetDXLTokenStr(EdxltokenGpSegmentIdColId), m_segid_colid);
+
+	// WHPG: optional, so plans of non-partitioned targets and
+	// older minidumps are unchanged
+	if (gpos::ulong_max != m_tableoid_colid)
+	{
+		xml_serializer->AddAttribute(
+			CDXLTokens::GetDXLTokenStr(EdxltokenTableOidColId),
+			m_tableoid_colid);
+	}
 
 	m_dxl_table_descr->SerializeToDXL(xml_serializer);
 	node->SerializeChildrenToDXL(xml_serializer);

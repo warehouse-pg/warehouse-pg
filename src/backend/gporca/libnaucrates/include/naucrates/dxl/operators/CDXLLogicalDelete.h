@@ -43,6 +43,11 @@ private:
 	// segmentId column id
 	ULONG m_segid_colid;
 
+	// WHPG: colid of the target's "tableoid" column, i.e. the
+	// leaf partition each row came from; gpos::ulong_max if the target is
+	// not partitioned
+	ULONG m_tableoid_colid;
+
 	// list of deletion column ids
 	ULongPtrArray *m_deletion_colid_array;
 
@@ -52,7 +57,8 @@ public:
 	// ctor
 	CDXLLogicalDelete(CMemoryPool *mp, CDXLTableDescr *table_descr,
 					  ULONG ctid_colid, ULONG segid_colid,
-					  ULongPtrArray *delete_colid_array);
+					  ULongPtrArray *delete_colid_array,
+					  ULONG tableoid_colid = gpos::ulong_max);
 
 	// dtor
 	~CDXLLogicalDelete() override;
@@ -82,6 +88,13 @@ public:
 	GetSegmentIdColId() const
 	{
 		return m_segid_colid;
+	}
+
+	// WHPG: tableoid column id (gpos::ulong_max if none)
+	ULONG
+	GetTableOidColId() const
+	{
+		return m_tableoid_colid;
 	}
 
 	// deletion column ids

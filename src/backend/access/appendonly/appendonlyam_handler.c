@@ -591,7 +591,8 @@ appendonly_index_fetch_tuple(struct IndexFetchTableData *scan,
 	 */
 	Assert(aoscan->aofetch->snapshot == snapshot);
 
-	appendonly_fetch(aoscan->aofetch, (AOTupleId *) tid, slot);
+	if (appendonly_fetch(aoscan->aofetch, (AOTupleId *) tid, slot))
+		slot->tts_tableOid = RelationGetRelid(scan->rel);
 
 	/*
 	 * Currently, we don't determine this parameter. By contract, it is to be
@@ -2271,6 +2272,7 @@ appendonly_scan_bitmap_next_tuple(TableScanDesc scan,
 		if(appendonly_fetch(aoscan->aofetch, &aoTid, slot))
 		{
 			/* OK to return this tuple */
+			slot->tts_tableOid = RelationGetRelid(scan->rs_rd);
 			pgstat_count_heap_fetch(aoscan->aos_rd);
 
 			return true;
@@ -2395,7 +2397,10 @@ appendonly_scan_sample_next_tuple(TableScanDesc scan, SampleScanState *scanstate
 			Assert(aoscan->targrow < totalrows);
 
 			if (appendonly_get_target_tuple(aoscan, aoscan->targrow, slot))
+			{
+				slot->tts_tableOid = RelationGetRelid(scan->rs_rd);
 				return true;
+			}
 
 			/* tuple was deleted, loop around to try the next one */
 		}
