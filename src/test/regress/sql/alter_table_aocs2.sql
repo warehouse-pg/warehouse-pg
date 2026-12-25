@@ -633,3 +633,49 @@ SELECT count(*) FROM (SELECT * FROM relfilebeforetestaddcol UNION SELECT * FROM 
 
 -- data is intact
 SELECT * FROM testaddcol;
+
+-- WHPG: the column-only rewrite must replicate every hole in the row
+-- numbering.  gp_fastsequence hands out row numbers in chunks of 100, so
+-- each INSERT that ends mid-chunk leaves a hole before the next one.  The
+-- rewrite used to detect the first hole (row 1 -> 101) but then ran ahead by
+-- that block's row count and missed the second one (3099 -> 3101), numbering
+-- the last row 3100 in the rewritten column and 3101 everywhere else: scans
+-- projecting both columns, index fetches and the visimap then disagreed.
+-- DISTRIBUTED REPLICATED gives every segment the same three-insert layout.
+CREATE TABLE aoco_rewrite_holes (id int, k int) USING ao_column DISTRIBUTED REPLICATED;
+INSERT INTO aoco_rewrite_holes VALUES (1, 1);
+INSERT INTO aoco_rewrite_holes SELECT g, g FROM generate_series(2, 3000) g;
+INSERT INTO aoco_rewrite_holes VALUES (3001, 3001);
+-- An index before the rewrite gives the table a block directory, so the
+-- rewrite also has to write the rewritten column's entries, one per varblock
+-- including those the replicated holes force.
+CREATE INDEX aoco_rewrite_holes_id ON aoco_rewrite_holes (id);
+ALTER TABLE aoco_rewrite_holes ALTER COLUMN k TYPE bigint;
+
+-- Seq scan projecting the rewritten column together with another one.
+SELECT count(*) FROM aoco_rewrite_holes WHERE id = 3001 AND k = 3001;
+
+-- Fetch the rewritten column through the pre-existing index (block directory
+-- entries written by the rewrite), then the other column through an index
+-- built from the rewritten column.
+CREATE INDEX aoco_rewrite_holes_k ON aoco_rewrite_holes (k);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SELECT id, k FROM aoco_rewrite_holes WHERE id = 3001;
+SELECT id, k FROM aoco_rewrite_holes WHERE k = 3001;
+SET enable_bitmapscan = on;
+SET enable_indexscan = off;
+SELECT id, k FROM aoco_rewrite_holes WHERE id = 3001;
+SELECT id, k FROM aoco_rewrite_holes WHERE k = 3001;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+RESET enable_indexscan;
+DROP INDEX aoco_rewrite_holes_id;
+DROP INDEX aoco_rewrite_holes_k;
+
+-- Delete through id, then look for the row through k alone: the visimap is
+-- keyed by row number, so the row must be gone from every projection.
+DELETE FROM aoco_rewrite_holes WHERE id = 3001;
+SELECT count(*) FROM aoco_rewrite_holes WHERE id = 3001;
+SELECT count(*) FROM aoco_rewrite_holes WHERE k = 3001;
+DROP TABLE aoco_rewrite_holes;
