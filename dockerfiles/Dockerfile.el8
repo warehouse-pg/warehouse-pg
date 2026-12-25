@@ -103,6 +103,17 @@ RUN arch=$(uname -m) \
        | tar -xz -C /usr/local/bin just \
     && just --version
 
+# Rust toolchain pinned in-image, so CI jobs that build Rust code do not
+# download one at job time: rustc, cargo, clippy, rustfmt and cargo-deny
+# under /usr/local, installed by install-rust.bash next to this file, which
+# checks every download against a recorded sha256.  RUST_VERSION has no
+# default: build-docker-image.yml pins it and passes it via --build-arg.
+ARG RUST_VERSION
+COPY install-rust.bash /tmp/install-rust.bash
+RUN : "${RUST_VERSION:?pass --build-arg RUST_VERSION=<ver> (see build-docker-image.yml)}" \
+    && bash /tmp/install-rust.bash "${RUST_VERSION}" \
+    && rm /tmp/install-rust.bash
+
 # add gpadmin user for building the database
 RUN groupadd gpadmin \
     && useradd -m -d /home/gpadmin -s /bin/bash -c "WarehousePG Database" -g gpadmin gpadmin \

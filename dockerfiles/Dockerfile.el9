@@ -83,6 +83,12 @@ RUN dnf install -y \
     zlib-devel \
     && dnf clean all
 
+# gcc 15 next to the system gcc 11, for C23 builds: gcc 15 is the first gcc
+# that builds as C23 by default.  It lives under /opt/rh/gcc-toolset-15 and
+# is not on PATH, so every other build keeps using the system gcc.
+RUN dnf install -y gcc-toolset-15-gcc gcc-toolset-15-gcc-c++ \
+    && dnf clean all
+
 # Vanilla PostgreSQL 18 server, baked at image build.
 # It serves as the postgres_fdw gp2pg remote; PGDG installs to /usr/pgsql-18.
 RUN dnf install -y "https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm" \
@@ -104,6 +110,17 @@ RUN arch=$(uname -m) \
     && pip3 install --no-cache-dir meson ninja \
     && meson --version \
     && ninja --version
+
+# Rust toolchain pinned in-image, so CI jobs that build Rust code do not
+# download one at job time: rustc, cargo, clippy, rustfmt and cargo-deny
+# under /usr/local, installed by install-rust.bash next to this file, which
+# checks every download against a recorded sha256.  RUST_VERSION has no
+# default: build-docker-image.yml pins it and passes it via --build-arg.
+ARG RUST_VERSION
+COPY install-rust.bash /tmp/install-rust.bash
+RUN : "${RUST_VERSION:?pass --build-arg RUST_VERSION=<ver> (see build-docker-image.yml)}" \
+    && bash /tmp/install-rust.bash "${RUST_VERSION}" \
+    && rm /tmp/install-rust.bash
 
 # add gpadmin user for building the database
 RUN groupadd gpadmin \

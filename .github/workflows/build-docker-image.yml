@@ -43,6 +43,9 @@ jobs:
       IMAGE_NAME: ghcr.io/warehouse-pg/whpg-rocky${{ matrix.el_version }}-build
       # Version of `just` baked into both images.
       JUST_VERSION: '1.57.0'
+      # Version of the Rust toolchain baked into both images; install-rust.bash
+      # needs its sha256.
+      RUST_VERSION: '1.100.0'
 
     steps:
       - name: Checkout source repo
@@ -66,6 +69,7 @@ jobs:
           cd src/dockerfiles
           docker build -t $IMAGE_NAME \
             --build-arg JUST_VERSION=${JUST_VERSION} \
+            --build-arg RUST_VERSION=${RUST_VERSION} \
             --file Dockerfile.el${{ matrix.el_version }} .
 
       - name: Validate Image
@@ -73,6 +77,13 @@ jobs:
           docker run --rm $IMAGE_NAME bash -c "
             cat /etc/os-release | grep PRETTY_NAME
             gcc --version | head -1
+            ${{ matrix.el_version == '9' && '/opt/rh/gcc-toolset-15/root/usr/bin/gcc --version | head -1' || 'true' }}
+            just --version
+            rustc --version
+            cargo --version
+            cargo clippy --version
+            cargo fmt --version
+            cargo deny --version
             id gpadmin
           "
 
