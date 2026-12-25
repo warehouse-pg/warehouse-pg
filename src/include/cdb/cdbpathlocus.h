@@ -278,6 +278,11 @@ cdbpathlocus_from_exprs(struct PlannerInfo     *root,
 						List *hash_sortrefs,
                         int                     numsegments);
 CdbPathLocus
+cdbpathlocus_for_colocating_exprs(struct PlannerInfo *root,
+								  struct RelOptInfo *rel,
+								  List *exprs,
+								  int numsegments);
+CdbPathLocus
 cdbpathlocus_from_subquery(struct PlannerInfo  *root,
 						   struct RelOptInfo   *rel,
 						   struct Path         *subpath);
