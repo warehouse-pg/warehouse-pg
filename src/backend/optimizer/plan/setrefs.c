@@ -36,6 +36,7 @@
 #include "utils/syscache.h"
 
 #include "cdb/cdbhash.h"
+#include "cdb/cdbmutate.h"
 #include "optimizer/walkers.h"
 
 
@@ -445,8 +446,15 @@ set_plan_references(PlannerInfo *root, Plan *plan)
 			 * but wasn't selected as best by any AlternativeSubPlan, then we
 			 * don't need it.  Do not touch subplans that aren't parts of
 			 * AlternativeSubPlans.
+			 *
+			 * WHPG: upstream drops every such subplan. Keep one that holds
+			 * the producer of a shared scan: the selected SubPlan may only
+			 * have a consumer of it. relocate_orphaned_shareinput_producers()
+			 * moves the shared subtree over, after the subplan has been
+			 * through set_plan_references() like the others.
 			 */
-			if (root->isAltSubplan[ndx] && !root->isUsedSubplan[ndx])
+			if (root->isAltSubplan[ndx] && !root->isUsedSubplan[ndx] &&
+				!shareinput_plan_has_producer((Plan *) lfirst(lc)))
 				lfirst(lc) = NULL;
 			ndx ++;
 		}

@@ -759,6 +759,12 @@ standard_planner(Query *parse, int cursorOptions, ParamListInfo boundParams)
 		lfirst(lp) = set_plan_references(subroot, subplan);
 	}
 
+	/*
+	 * WHPG: give a new producer to shared scans whose producer was in a
+	 * SubPlan that set_plan_references() did not select.
+	 */
+	relocate_orphaned_shareinput_producers(root, top_plan);
+
 	/* fix ShareInputScans for EXPLAIN */
 	foreach(lp, glob->subplans)
 	{
