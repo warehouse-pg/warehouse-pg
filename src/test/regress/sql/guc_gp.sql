@@ -397,6 +397,17 @@ SELECT count(nspname) FROM gp_dist_random('pg_namespace') WHERE nspname LIKE 'pg
 DROP TABLE just_a_temp_table;
 RESET search_path;
 
+-- debug_burn_xids makes every XID assignment skip ahead to the next 4096
+-- boundary.  It exists for the XID wraparound tests, and only a superuser
+-- may change it.
+CREATE ROLE guc_gp_test_burn_xids_role;
+SET ROLE guc_gp_test_burn_xids_role;
+SET debug_burn_xids = on;
+SELECT set_config('debug_burn_xids', 'on', false);
+ALTER ROLE guc_gp_test_burn_xids_role SET debug_burn_xids = on;
+RESET ROLE;
+DROP ROLE guc_gp_test_burn_xids_role;
+
 -- Try to set statement_mem > max_statement_mem
 SET statement_mem = '4000MB';
 RESET statement_mem;
