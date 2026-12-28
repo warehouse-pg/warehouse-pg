@@ -5144,6 +5144,18 @@ DefineDispatchSavepoint(char *name)
 {
 	TransactionState s = CurrentTransactionState;
 
+	/*
+	 * Savepoints are not allowed in an implicit transaction block, see
+	 * DefineSavepoint().  Raise its error here, before the savepoint is
+	 * created on the QEs.
+	 */
+	if (s->blockState == TBLOCK_IMPLICIT_INPROGRESS)
+		ereport(ERROR,
+				(errcode(ERRCODE_NO_ACTIVE_SQL_TRANSACTION),
+		/* translator: %s represents an SQL statement name */
+				 errmsg("%s can only be used in transaction blocks",
+						"SAVEPOINT")));
+
 	if ((s->blockState != TBLOCK_INPROGRESS) &&
 	    (s->blockState != TBLOCK_SUBINPROGRESS))
 	{
