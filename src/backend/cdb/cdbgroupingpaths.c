@@ -2353,6 +2353,16 @@ choose_grouping_locus(PlannerInfo *root, Path *path,
 	return locus;
 }
 
+/*
+ * recognize_dqa_type
+ *		Classify the DISTINCT-qualified aggregates (DQAs) of the query.
+ *
+ * The result tells the callers which multi-stage plans can be built.  Those
+ * plans hash the DQA arguments, to de-duplicate them or to check that the
+ * input is distributed by them, and they handle all DQAs of the query
+ * together.  So if any DQA cannot be handled, the result is INVALID_DQA,
+ * whatever the other DQAs look like.
+ */
 static DQAType
 recognize_dqa_type(cdb_agg_planning_context *ctx)
 {
@@ -2360,6 +2370,7 @@ recognize_dqa_type(cdb_agg_planning_context *ctx)
 	List        *dqaArgs = NIL;
 	ctx->type = INVALID_DQA;
 
+	/* Check that every DQA can be handled, before looking at their number. */
 	foreach (lc, ctx->agg_costs->distinctAggrefs)
 	{
 		Aggref *aggref = (Aggref *) lfirst(lc);
@@ -2382,6 +2393,11 @@ recognize_dqa_type(cdb_agg_planning_context *ctx)
 				return ctx->type;
 			}
 		}
+	}
+
+	foreach (lc, ctx->agg_costs->distinctAggrefs)
+	{
+		Aggref *aggref = (Aggref *) lfirst(lc);
 
 		/* get the first dqa arguments */
 		if (dqaArgs == NIL)
@@ -3002,7 +3018,19 @@ fetch_single_dqa_info(PlannerInfo *root,
 	ListCell   *lc;
 	ListCell   *lcc;
 
-	info->hasAggFilter = (aggref->aggfilter != NULL);
+	/*
+	 * All DQAs have the same arguments here, but each of them can have a
+	 * FILTER of its own.
+	 */
+	info->hasAggFilter = false;
+	foreach (lc, ctx->agg_costs->distinctAggrefs)
+	{
+		if (((Aggref *) lfirst(lc))->aggfilter != NULL)
+		{
+			info->hasAggFilter = true;
+			break;
+		}
+	}
 
 	foreach (lc, aggref->aggdistinct)
 	{
