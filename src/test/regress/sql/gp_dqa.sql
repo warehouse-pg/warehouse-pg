@@ -1100,3 +1100,70 @@ RESET optimizer_enable_multiple_distinct_aggs;
 -----------------------------------------------------------------------------
 -- End of tests for multiple distinct-qualified aggregates
 -----------------------------------------------------------------------------
+
+-----------------------------------------------------------------------------
+-- A DISTINCT argument that cannot be hashed (money, a row value) after one
+-- that can.  The multi-stage plans de-duplicate the DISTINCT arguments by
+-- hashing, so they must not be used for any of the aggregates.
+-----------------------------------------------------------------------------
+create table dqa_nohash (id int, c int, r int, p money) distributed by (id);
+insert into dqa_nohash
+  select g, g % 50, g % 3, ((g % 97) || '.50')::money
+  from generate_series(1, 2000) g;
+analyze dqa_nohash;
+-- distributed by the first DISTINCT argument
+create table dqa_nohash_c (like dqa_nohash) distributed by (c);
+insert into dqa_nohash_c select * from dqa_nohash;
+analyze dqa_nohash_c;
+
+explain (costs off)
+select count(*), count(distinct c), count(distinct p) from dqa_nohash;
+select count(*), count(distinct c), count(distinct p) from dqa_nohash;
+select count(*), count(distinct c), count(distinct (c, r)) from dqa_nohash;
+select r, count(*), count(distinct c), count(distinct p) from dqa_nohash
+  group by r order by r;
+explain (costs off)
+select count(*), count(distinct c), count(distinct p) from dqa_nohash_c;
+select count(*), count(distinct c), count(distinct p) from dqa_nohash_c;
+-- the argument that cannot be hashed is third.  The planner picks the
+-- plan in question only with gp_enable_agg_distinct_pruning on.
+reset gp_enable_agg_distinct_pruning;
+select count(distinct c), count(distinct r), count(distinct (c, p))
+  from dqa_nohash;
+-- and only in HAVING
+select count(distinct c) from dqa_nohash having count(distinct p) = 97;
+select count(distinct c) filter (where r = 1), count(distinct p)
+  from dqa_nohash;
+-- the argument that cannot be hashed is first
+select count(distinct p), count(distinct c), count(*) from dqa_nohash;
+
+drop table dqa_nohash;
+drop table dqa_nohash_c;
+
+-----------------------------------------------------------------------------
+-- DISTINCT aggregates with the same argument, where only a later one has a
+-- FILTER.  The plan that keeps one row per value of the argument must not
+-- be used: the FILTER has to see all rows.
+-----------------------------------------------------------------------------
+create table dqa_filter_later (id int, c int, r int) distributed by (id);
+insert into dqa_filter_later
+  select g, g % 50, g % 3 from generate_series(1, 2000) g;
+analyze dqa_filter_later;
+
+explain (costs off)
+select count(distinct c), count(distinct c) filter (where r = 1)
+  from dqa_filter_later;
+select count(distinct c), count(distinct c) filter (where r = 1)
+  from dqa_filter_later;
+select count(distinct c), sum(distinct c) filter (where id <= 10), count(*)
+  from dqa_filter_later;
+select count(distinct c), count(distinct c) filter (where r = 1),
+       count(distinct c) filter (where id < 10)
+  from dqa_filter_later;
+select r, count(distinct c), count(distinct c) filter (where id % 7 = 0)
+  from dqa_filter_later group by r order by r;
+-- the FILTER on the first one
+select count(distinct c) filter (where r = 1), count(distinct c)
+  from dqa_filter_later;
+
+drop table dqa_filter_later;
