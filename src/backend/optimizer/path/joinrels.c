@@ -17,6 +17,9 @@
 #include "postgres.h"
 
 #include "miscadmin.h"
+#include "cdb/cdbpath.h"
+#include "optimizer/clauses.h"
+#include "optimizer/optimizer.h"
 #include "optimizer/appendinfo.h"
 #include "optimizer/joininfo.h"
 #include "optimizer/pathnode.h"
@@ -34,6 +37,7 @@ static void make_rels_by_clauseless_joins(PlannerInfo *root,
 										  ListCell *other_rels);
 static bool has_join_restriction(PlannerInfo *root, RelOptInfo *rel);
 static bool has_legal_joinclause(PlannerInfo *root, RelOptInfo *rel);
+static const char *member_differs_between_segments(PlannerInfo *root, int relid);
 static bool restriction_is_constant_false(List *restrictlist,
 										  RelOptInfo *joinrel,
 										  bool only_pushed_down);
@@ -651,22 +655,79 @@ join_is_legal(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2,
 	/*
 	 * The target of an UPDATE/DELETE on a replicated table is scanned on
 	 * every segment, and the rels it joins are brought to it with a Motion.
-	 * A LATERAL item cannot take its parameters across that Motion.  So the
-	 * target joins only a rel whose LATERAL references are all satisfied
-	 * inside that rel; a LATERAL item is joined with the rels it refers to
-	 * first.
+	 * A LATERAL item cannot take its parameters across that Motion.  So a
+	 * LATERAL item is joined with the rels it refers to first, and the
+	 * result, evaluated once, is brought to the target: the target does not
+	 * join a rel that still has LATERAL references to satisfy.
+	 *
+	 * The exception is a rel that cannot be evaluated before the target is
+	 * joined:
+	 *
+	 * - one that refers to the target itself;
+	 * - one on the nullable or inner side of an outer join or semi-join
+	 *   whose other side needs the target;
+	 * - one that refers to a rel which, in this join search, only comes
+	 *   joined with the target already, because the join order is fixed
+	 *   (join_collapse_limit).
+	 *
+	 * Such a rel runs on every segment below the join that holds the target,
+	 * so its parameters cross no Motion.  It joins once everything it refers
+	 * to has been joined to the target.
+	 *
+	 * Every segment then computes the rel for itself, from rows that reach
+	 * it in an order of its own.  A subquery whose result depends on that
+	 * order would give the segments different rows and leave the copies of
+	 * the target different, so it is not let through.
 	 */
 	if (root->upd_del_replicated_table > 0)
 	{
+		Index		target_relid = root->upd_del_replicated_table;
+		RelOptInfo *target = NULL;
 		RelOptInfo *other = NULL;
 
-		if (bms_is_member(root->upd_del_replicated_table, rel1->relids))
+		if (bms_is_member(target_relid, rel1->relids))
+		{
+			target = rel1;
 			other = rel2;
-		else if (bms_is_member(root->upd_del_replicated_table, rel2->relids))
+		}
+		else if (bms_is_member(target_relid, rel2->relids))
+		{
+			target = rel2;
 			other = rel1;
+		}
 
 		if (other != NULL && other->lateral_relids != NULL)
-			return false;
+		{
+			bool		after_target;
+
+			after_target = bms_is_member(target_relid, other->lateral_relids);
+			foreach(l, root->join_info_list)
+			{
+				SpecialJoinInfo *sjinfo = (SpecialJoinInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_subset(other->relids, sjinfo->syn_righthand) &&
+					bms_is_member(target_relid, sjinfo->min_lefthand))
+					after_target = true;
+			}
+			foreach(l, root->initial_rels)
+			{
+				RelOptInfo *initial = (RelOptInfo *) lfirst(l);
+
+				if (after_target)
+					break;
+				if (bms_is_member(target_relid, initial->relids) &&
+					bms_overlap(initial->relids, other->lateral_relids))
+					after_target = true;
+			}
+
+			if (!after_target ||
+				!bms_is_subset(other->lateral_relids, target->relids) ||
+				rel_differs_between_segments(root, other) ||
+				rel_has_single_process_member(root, other))
+				return false;
+		}
 	}
 
 	/* Otherwise, it's a valid join */
@@ -1112,6 +1173,160 @@ have_join_order_restriction(PlannerInfo *root,
 	return result;
 }
 
+
+/*
+ * member_differs_between_segments
+ *		Is this rel a subquery that every segment computes for itself from
+ *		rows it receives, with a result that can differ from one segment to
+ *		the next?  Returns the reason, or NULL.
+ *
+ * A member with lateral references is computed on every segment.  When rows
+ * reach the segments through a Motion, every segment gets the same rows, and
+ * fix_outer_query_motions_mutator() sees to it that they come in the same
+ * order.  The segments then compute the same, unless there is a volatile
+ * function in the subquery or in a clause of the query.
+ *
+ * A member that reads no Motion reads the segment's copy of replicated
+ * tables, like any other statement on them.  A member without lateral
+ * references is either that, or is computed once and its rows are sent to
+ * the segments, which all get the same.
+ */
+static const char *
+member_differs_between_segments(PlannerInfo *root, int relid)
+{
+	RangeTblEntry *rte = root->simple_rte_array[relid];
+	RelOptInfo *member = root->simple_rel_array[relid];
+	bool		has_motion = false;
+	ListCell   *lc;
+
+	if (rte->rtekind != RTE_SUBQUERY || member == NULL ||
+		member->lateral_relids == NULL)
+		return NULL;
+
+	foreach(lc, member->pathlist)
+	{
+		Path	   *path = (Path *) lfirst(lc);
+
+		if (cdbpath_contains_inner_motion(path))
+			return gettext_noop("A part of the subquery that refers to the table runs in one process.");
+		if (cdbpath_contains_motion(path))
+			has_motion = true;
+	}
+	if (!has_motion)
+		return NULL;
+
+	/*
+	 * A volatile clause that restricts the member need not be among its own
+	 * clauses: one without a Var is a clause of some join.  Look at all the
+	 * clauses of the query.
+	 */
+	if (contain_volatile_functions((Node *) rte->subquery) ||
+		contain_volatile_functions((Node *) root->parse->jointree))
+		return gettext_noop("A volatile function would give a different result on each segment.");
+
+	return NULL;
+}
+
+/*
+ * rel_differs_between_segments
+ *		Does member_differs_between_segments() hold for one of the rels?
+ */
+bool
+rel_differs_between_segments(PlannerInfo *root, RelOptInfo *rel)
+{
+	int			relid = -1;
+
+	while ((relid = bms_next_member(rel->relids, relid)) > 0)
+	{
+		if (member_differs_between_segments(root, relid) != NULL)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * report_replicated_dml_refusal
+ *		The planner found no way to join the rels of the query.  If that is
+ *		because of what an UPDATE or DELETE on a replicated table must not
+ *		do, say so.
+ *
+ * Such a join is turned down where it would be built, in join_is_legal() and
+ * in the functions that create join paths, so that another join order can be
+ * tried.  Nothing is remembered there: the conditions are looked at again
+ * here.  Returns if they do not hold, for the caller to report its own error.
+ */
+void
+report_replicated_dml_refusal(PlannerInfo *root)
+{
+	const char *reason = NULL;
+	int			relid;
+
+	if (root->upd_del_replicated_table <= 0)
+		return;
+
+	for (relid = 1; relid < root->simple_rel_array_size && reason == NULL; relid++)
+	{
+		if (root->simple_rte_array[relid] != NULL)
+			reason = member_differs_between_segments(root, relid);
+	}
+	if (reason == NULL &&
+		contain_volatile_functions((Node *) root->parse->jointree))
+		reason = gettext_noop("A volatile function would give a different result on each segment.");
+	if (reason == NULL)
+	{
+		bool		has_lateral = false;
+		bool		has_single = false;
+
+		/* see rel_has_single_process_member() */
+		for (relid = 1; relid < root->simple_rel_array_size; relid++)
+		{
+			RelOptInfo *member = root->simple_rel_array[relid];
+
+			if (member == NULL || relid == root->upd_del_replicated_table)
+				continue;
+			if (member->lateral_relids != NULL)
+				has_lateral = true;
+			else if (member->cheapest_total_path != NULL &&
+					 CdbPathLocus_IsBottleneck(member->cheapest_total_path->locus))
+				has_single = true;
+		}
+		if (has_lateral && has_single)
+			reason = gettext_noop("A subquery that runs in one process is joined with one that refers to the table.");
+	}
+
+	if (reason != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot plan this UPDATE or DELETE on a replicated table"),
+				 errdetail("%s", _(reason))));
+}
+
+/*
+ * rel_has_single_process_member
+ *		Is one of the rels computed in a single process, without lateral
+ *		references?
+ *
+ * Such a rel, a subquery with a LIMIT for example, ends with a Motion to
+ * one process.  Joined below the target it would be planned as if that
+ * process were the one of each segment, and only one segment would get its
+ * rows.
+ */
+bool
+rel_has_single_process_member(PlannerInfo *root, RelOptInfo *rel)
+{
+	int			relid = -1;
+
+	while ((relid = bms_next_member(rel->relids, relid)) > 0)
+	{
+		RelOptInfo *member = root->simple_rel_array[relid];
+
+		if (member != NULL && member->lateral_relids == NULL &&
+			member->cheapest_total_path != NULL &&
+			CdbPathLocus_IsBottleneck(member->cheapest_total_path->locus))
+			return true;
+	}
+	return false;
+}
 
 /*
  * has_join_restriction

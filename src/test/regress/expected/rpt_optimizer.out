@@ -1632,8 +1632,13 @@ update rpt_lat_tgt set c = s.c + z.w
                ->  Hash
                      ->  Seq Scan on rpt_lat_tgt
          ->  Hash
-               ->  Broadcast Motion 3:3  (slice4; segments: 3)
-                     ->  Seq Scan on rpt_lat_z z
+               ->  Materialize
+                     ->  Result
+                           ->  Sort
+                                 Sort Key: (ROW(z.w, z.ctid, z.id)) USING *<
+                                 ->  Result
+                                       ->  Broadcast Motion 3:3  (slice4; segments: 3)
+                                             ->  Seq Scan on rpt_lat_z z
  Optimizer: Postgres-based planner
 (24 rows)
 
@@ -1717,8 +1722,626 @@ select * from rpt_lat_diff;
 ----+---+--------
 (0 rows)
 
+-- A subquery that takes its parameters from the target itself cannot be
+-- evaluated before the target is joined, so it is not broadcast: it runs on
+-- every segment, below the join that holds the target.  The target is still
+-- scanned in place and the copies stay the same.
+truncate rpt_lat_tgt;
+insert into rpt_lat_tgt select g, g % 5 from generate_series(1, 20) g;
+create table rpt_lat_r(k int, v int) distributed replicated;
+insert into rpt_lat_r select g, g % 5 from generate_series(1, 20) g;
+analyze rpt_lat_tgt;
+analyze rpt_lat_r;
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1) s);
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         ->  Seq Scan on rpt_lat_tgt
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (rpt_lat_tgt.id = s.k)
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: r.k
+                                 ->  Result
+                                       Filter: (r.v = rpt_lat_tgt.c)
+                                       ->  Materialize
+                                             ->  Broadcast Motion 1:3  (slice1; segments: 1)
+                                                   ->  Seq Scan on rpt_lat_r r
+ Optimizer: Postgres-based planner
+(15 rows)
+
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+ id 
+----
+  6
+  7
+  8
+  9
+ 10
+ 11
+ 12
+ 13
+ 14
+ 15
+ 16
+ 17
+ 18
+ 19
+ 20
+(15 rows)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+update rpt_lat_tgt set c = c + 100 where id in
+  (select s.k from (select k from rpt_lat_r r where r.v = rpt_lat_tgt.c order by k limit 1 offset 1) s);
+select id, c from rpt_lat_tgt where c >= 100 order by 1;
+ id |  c  
+----+-----
+  6 | 101
+  7 | 102
+  8 | 103
+  9 | 104
+ 10 | 100
+(5 rows)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- the subquery also refers to another rel of the join
+explain (costs off)
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r
+                     where r.v = rpt_lat_tgt.c and r.k > o.k + 10 order by k limit 1) s);
+                                          QUERY PLAN                                          
+----------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         ->  Hash Join
+               Hash Cond: (rpt_lat_tgt.id = o.id)
+               ->  Seq Scan on rpt_lat_tgt
+               ->  Hash
+                     ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                           ->  Seq Scan on rpt_lat_o o
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (rpt_lat_tgt.id = s.k)
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: r.k
+                                 ->  Result
+                                       Filter: ((r.v = rpt_lat_tgt.c) AND (r.k > (o.k + 10)))
+                                       ->  Materialize
+                                             ->  Broadcast Motion 1:3  (slice2; segments: 1)
+                                                   ->  Seq Scan on rpt_lat_r r
+ Optimizer: Postgres-based planner
+(20 rows)
+
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r
+                     where r.v = rpt_lat_tgt.c and r.k > o.k + 10 order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+ id 
+----
+  6
+  7
+  8
+  9
+ 10
+ 11
+ 12
+ 13
+ 14
+ 20
+(10 rows)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- an IN subquery that refers to another rel of the join and not to the
+-- target cannot be evaluated first either: its semi-join needs the target
+explain (costs off)
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= o.k + 10 order by k limit 1) s);
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         Join Filter: (rpt_lat_tgt.id = s.k)
+         ->  Hash Join
+               Hash Cond: (rpt_lat_tgt.id = o.id)
+               ->  Seq Scan on rpt_lat_tgt
+               ->  Hash
+                     ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                           ->  Seq Scan on rpt_lat_o o
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (o.id = s.k)
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: r.k
+                                 ->  Result
+                                       Filter: (r.k >= (o.k + 10))
+                                       ->  Materialize
+                                             ->  Broadcast Motion 1:3  (slice2; segments: 1)
+                                                   ->  Seq Scan on rpt_lat_r r
+ Optimizer: Postgres-based planner
+(21 rows)
+
+delete from rpt_lat_tgt using rpt_lat_o o
+ where rpt_lat_tgt.id = o.id and rpt_lat_tgt.id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= o.k + 10 order by k limit 1) s);
+select id from rpt_lat_tgt order by 1;
+ id 
+----
+  6
+  7
+  8
+  9
+ 20
+(5 rows)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- the subquery scans a hash-distributed table, or a replicated table on fewer
+-- segments than the target: its rows are sent to every segment
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 1 offset 1) s);
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         ->  Seq Scan on rpt_lat_tgt
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (rpt_lat_tgt.id = s.k)
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: h.k
+                                 ->  Result
+                                       Filter: (h.v = (rpt_lat_tgt.c - 100))
+                                       ->  Materialize
+                                             ->  Result
+                                                   ->  Sort
+                                                         Sort Key: (ROW(h.k, h.v)) USING *<
+                                                         ->  Result
+                                                               ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                                                                     ->  Seq Scan on rpt_lat_h h
+ Optimizer: Postgres-based planner
+(15 rows)
+
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 1 offset 1) s);
+select id from rpt_lat_tgt order by 1;
+ id 
+----
+ 20
+(1 row)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 1 offset 3) s);
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         ->  Seq Scan on rpt_lat_tgt
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (rpt_lat_tgt.id = s.v)
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: r.v
+                                 ->  Result
+                                       Filter: (r.k = rpt_lat_tgt.c)
+                                       ->  Materialize
+                                             ->  Broadcast Motion 1:3  (slice1; segments: 1)
+                                                   ->  Seq Scan on rpt_lat_r1 r
+ Optimizer: Postgres-based planner
+(15 rows)
+
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 1 offset 3) s);
+select id from rpt_lat_tgt order by 1;
+ id 
+----
+(0 rows)
+
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- Every segment computes such a subquery for itself, from the rows that are
+-- sent to it.  The rows are sorted on all their columns first, so that every
+-- segment reads them in the same order and a subquery whose result depends on
+-- that order computes the same everywhere: LIMIT or OFFSET without ORDER BY,
+-- an ORDER BY that leaves ties, DISTINCT ON, a window function, an aggregate
+-- like array_agg or a sum of floats.
+explain (costs off)
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 limit 1) s);
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Delete on rpt_lat_tgt
+   ->  Nested Loop Semi Join
+         ->  Seq Scan on rpt_lat_tgt
+         ->  Materialize
+               ->  Subquery Scan on s
+                     Filter: (rpt_lat_tgt.id = s.k)
+                     ->  Limit
+                           ->  Result
+                                 Filter: (h.v = (rpt_lat_tgt.c - 100))
+                                 ->  Materialize
+                                       ->  Result
+                                             ->  Sort
+                                                   Sort Key: (ROW(h.k, h.v)) USING *<
+                                                   ->  Result
+                                                         ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                                                               ->  Seq Scan on rpt_lat_h h
+ Optimizer: Postgres-based planner
+(15 rows)
+
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 offset 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by v limit 3) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select distinct on (v) k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k, row_number() over () as rn from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s where s.rn = 1);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select (array_agg(k))[1] as k from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select sum(k::float8)::int as k from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100) s);
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- A volatile function is evaluated by every segment for itself, whatever the
+-- order of the rows, so such a subquery is not planned this way.
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_h h where h.v = rpt_lat_tgt.c - 100 order by k limit 3) s
+    where random() < 0.5);
+ERROR:  cannot plan this UPDATE or DELETE on a replicated table
+DETAIL:  A volatile function would give a different result on each segment.
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k, random() as r from rpt_lat_h h
+                     where h.v = rpt_lat_tgt.c - 100 order by k limit 3) s where s.r < 0.5);
+ERROR:  cannot plan this UPDATE or DELETE on a replicated table
+DETAIL:  A volatile function would give a different result on each segment.
+-- A column without a sort operator does not matter: the rows are compared
+-- as bytes.
+create table rpt_lat_j(k int, v int, j json) distributed by (k);
+insert into rpt_lat_j select g, g % 5, '{}' from generate_series(1, 20) g;
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_j h
+                     where h.v = rpt_lat_tgt.c - 100 and h.j::text <> rpt_lat_tgt.c::text limit 1) s);
+drop table rpt_lat_j;
+-- A subquery that reads replicated tables only gets no rows sent: every
+-- segment reads its own copy of them, as any statement on them does.
+delete from rpt_lat_tgt where id in
+  (select s.k from (select k from rpt_lat_r r where r.k >= rpt_lat_tgt.c limit 1) s);
+delete from rpt_lat_tgt where id in
+  (select s.k from (select (array_agg(k))[1] as k from rpt_lat_r r where r.k >= rpt_lat_tgt.c) s);
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+-- A subquery in the same join that is computed in one process, as one with
+-- a LIMIT is, would reach one segment only.  It is not planned this way
+-- either.
+delete from rpt_lat_tgt where id in
+  (select s.v from (select v from rpt_lat_r1 r where r.k = rpt_lat_tgt.c order by v limit 3) s,
+                   (select k from rpt_lat_h order by k limit 1000) l
+    where s.v = l.k);
+ERROR:  cannot plan this UPDATE or DELETE on a replicated table
+DETAIL:  A subquery that runs in one process is joined with one that refers to the table.
+select * from rpt_lat_diff;
+ id | c | copies 
+----+---+--------
+(0 rows)
+
+drop table rpt_lat_r;
 drop view rpt_lat_diff;
 drop table rpt_lat_o, rpt_lat_x, rpt_lat_h, rpt_lat_z, rpt_lat_r1, rpt_lat_tgt;
+-- Every segment computes the whole statement on its own copy of the
+-- target, so what the statement reads has to be the same rows in the same
+-- order on every segment.  The rows of a Broadcast Motion and the rows of
+-- another replicated table are sorted on all their columns for that.
+create table rpt_ord_t(id int, c int) distributed replicated;
+create table rpt_ord_h(k int, v int) distributed by (k);
+create table rpt_ord_z(id int, w int) distributed randomly;
+create table rpt_ord_r(id int, w int) distributed replicated;
+insert into rpt_ord_t select g, (g - 1) % 5 from generate_series(1, 40) g;
+insert into rpt_ord_h select g % 40 + 1, g % 5 from generate_series(1, 400) g;
+insert into rpt_ord_z select g % 40 + 1, g from generate_series(1, 3000) g;
+-- the copies of rpt_ord_r get these rows in different physical orders
+insert into rpt_ord_r select * from rpt_ord_z;
+create view rpt_ord_diff as
+  select count(*) as differing
+    from (select id, c from gp_dist_random('rpt_ord_t')
+           group by id, c having count(*) <> 3) x;
+-- A subquery that stays a SubPlan, in the WHERE clause and in SET.
+explain (costs off)
+update rpt_ord_t set c = c + 100 where exists
+  (select 1 from (select k from rpt_ord_h h where h.v = rpt_ord_t.c limit 3) s
+    where s.k = rpt_ord_t.id);
+                                       QUERY PLAN                                        
+-----------------------------------------------------------------------------------------
+ Update on rpt_ord_t
+   ->  Seq Scan on rpt_ord_t
+         Filter: (SubPlan 1)
+         SubPlan 1
+           ->  Result
+                 Filter: (h.k = rpt_ord_t.id)
+                 ->  Limit
+                       ->  Result
+                             Filter: (h.v = rpt_ord_t.c)
+                             ->  Materialize
+                                   ->  Result
+                                         ->  Sort
+                                               Sort Key: (ROW(h.k, h.v)) USING *<
+                                               ->  Result
+                                                     ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                                                           ->  Seq Scan on rpt_ord_h h
+ Optimizer: Postgres-based planner
+(15 rows)
+
+update rpt_ord_t set c = c + 100 where exists
+  (select 1 from (select k from rpt_ord_h h where h.v = rpt_ord_t.c limit 3) s
+    where s.k = rpt_ord_t.id);
+update rpt_ord_t set c = c + 100 where id not in
+  (select s.k from (select k from rpt_ord_h h where h.v = rpt_ord_t.c % 100 limit 3) s
+    where s.k is not null);
+update rpt_ord_t set c = 1000 + (select k from rpt_ord_h h where h.v = rpt_ord_t.id % 5 limit 1);
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+-- Several source rows match one target row, and the UPDATE takes the first.
+explain (costs off)
+update rpt_ord_t set c = z.w from rpt_ord_z z where rpt_ord_t.id = z.id;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Update on rpt_ord_t
+   ->  Hash Join
+         Hash Cond: (z.id = rpt_ord_t.id)
+         ->  Materialize
+               ->  Result
+                     ->  Sort
+                           Sort Key: (ROW(z.w, z.ctid, z.id)) USING *<
+                           ->  Result
+                                 ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                                       ->  Seq Scan on rpt_ord_z z
+         ->  Hash
+               ->  Seq Scan on rpt_ord_t
+ Optimizer: Postgres-based planner
+(11 rows)
+
+update rpt_ord_t set c = z.w from rpt_ord_z z where rpt_ord_t.id = z.id;
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+-- The same from a replicated table, which every segment reads from its own
+-- copy.
+explain (costs off)
+update rpt_ord_t set c = r.w + 1 from rpt_ord_r r where rpt_ord_t.id = r.id;
+                   QUERY PLAN                    
+-------------------------------------------------
+ Update on rpt_ord_t
+   ->  Hash Join
+         Hash Cond: (rpt_ord_t.id = r.id)
+         ->  Seq Scan on rpt_ord_t
+               Runtime Filter: id
+         ->  Hash
+               ->  Result
+                     ->  Sort
+                           Sort Key: (ROW(r.w, r.id)) USING *<
+                           ->  Result
+                                 ->  Seq Scan on rpt_ord_r r
+ Optimizer: Postgres-based planner
+(10 rows)
+
+update rpt_ord_t set c = r.w + 1 from rpt_ord_r r where rpt_ord_t.id = r.id;
+update rpt_ord_t set c = (select w from rpt_ord_r r where r.id = rpt_ord_t.id limit 1);
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+-- A DELETE that only joins gives the same result for any order: no sort.
+explain (costs off)
+delete from rpt_ord_t using rpt_ord_z z where rpt_ord_t.id = z.id and z.w < 0;
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Delete on rpt_ord_t
+   ->  Hash Join
+         Hash Cond: (rpt_ord_t.id = z.id)
+         ->  Seq Scan on rpt_ord_t
+               Runtime Filter: id
+         ->  Hash
+               ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                     ->  Seq Scan on rpt_ord_z z
+                           Filter: (w < 0)
+ Optimizer: Postgres-based planner
+(10 rows)
+
+-- With a LIMIT below, the order matters again.
+explain (costs off)
+delete from rpt_ord_t where exists
+  (select 1 from (select id from rpt_ord_z z where z.w % 5 = rpt_ord_t.id % 5 limit 3) s
+    where s.id = rpt_ord_t.id);
+                                       QUERY PLAN                                        
+-----------------------------------------------------------------------------------------
+ Delete on rpt_ord_t
+   ->  Seq Scan on rpt_ord_t
+         Filter: (SubPlan 1)
+         SubPlan 1
+           ->  Result
+                 Filter: (z.id = rpt_ord_t.id)
+                 ->  Limit
+                       ->  Result
+                             Filter: ((z.w % 5) = (rpt_ord_t.id % 5))
+                             ->  Materialize
+                                   ->  Result
+                                         ->  Sort
+                                               Sort Key: (ROW(z.id, z.w)) USING *<
+                                               ->  Result
+                                                     ->  Broadcast Motion 3:3  (slice1; segments: 3)
+                                                           ->  Seq Scan on rpt_ord_z z
+ Optimizer: Postgres-based planner
+(15 rows)
+
+delete from rpt_ord_t where exists
+  (select 1 from (select id from rpt_ord_z z where z.w % 5 = rpt_ord_t.id % 5 limit 3) s
+    where s.id = rpt_ord_t.id);
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+-- A volatile function that every segment would evaluate is refused, also in
+-- a SubPlan.  One that is evaluated once, below a Motion, is not.
+update rpt_ord_t set c = (select count(*) + (random() * 10)::int from rpt_ord_h h where h.v = rpt_ord_t.id % 5);
+ERROR:  cannot plan this UPDATE or DELETE on a replicated table
+DETAIL:  A volatile function would give a different result on each segment.
+delete from rpt_ord_t where exists
+  (select 1 from rpt_ord_r r where r.id = rpt_ord_t.id and random() < 0.5);
+ERROR:  correlated subquery parameter cannot be passed across a Motion
+DETAIL:  A value of the outer query is referenced below a Motion node, in a slice that does not have it.
+delete from rpt_ord_t where id in (select k from rpt_ord_h where random() < 2);
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+select count(*) from rpt_ord_t;
+ count 
+-------
+     0
+(1 row)
+
+-- A source with a unique key has at most one row for a row of the target,
+-- and a semi join returns a row of the target once: no sort.
+create table rpt_ord_u(k int primary key, w int) distributed replicated;
+insert into rpt_ord_u select g, g % 7 from generate_series(1, 12) g;
+insert into rpt_ord_t select g, (g - 1) % 5 from generate_series(1, 40) g;
+analyze rpt_ord_t;
+analyze rpt_ord_u;
+explain (costs off)
+update rpt_ord_t set c = u.w from rpt_ord_u u where rpt_ord_t.id = u.k;
+                QUERY PLAN                 
+-------------------------------------------
+ Update on rpt_ord_t
+   ->  Hash Join
+         Hash Cond: (rpt_ord_t.id = u.k)
+         ->  Seq Scan on rpt_ord_t
+         ->  Hash
+               ->  Seq Scan on rpt_ord_u u
+ Optimizer: Postgres-based planner
+(7 rows)
+
+update rpt_ord_t set c = u.w from rpt_ord_u u where rpt_ord_t.id = u.k;
+explain (costs off)
+update rpt_ord_t set c = c + 1 where exists
+  (select 1 from rpt_ord_u u where u.w = rpt_ord_t.c);
+                QUERY PLAN                 
+-------------------------------------------
+ Update on rpt_ord_t
+   ->  Hash Semi Join
+         Hash Cond: (rpt_ord_t.c = u.w)
+         ->  Seq Scan on rpt_ord_t
+         ->  Hash
+               ->  Seq Scan on rpt_ord_u u
+ Optimizer: Postgres-based planner
+(7 rows)
+
+update rpt_ord_t set c = c + 1 where exists
+  (select 1 from rpt_ord_u u where u.w = rpt_ord_t.c);
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+-- What RETURNING computes does not go into the table, so a volatile function
+-- is fine there.
+update rpt_ord_t set c = c + 1 where id < 10 returning id, random() < 2 as r;
+ id | r 
+----+---
+  1 | t
+  2 | t
+  3 | t
+  4 | t
+  5 | t
+  6 | t
+  7 | t
+  8 | t
+  9 | t
+(9 rows)
+
+with d as (delete from rpt_ord_t where id < 5 returning random() as r)
+select count(*) from d;
+ count 
+-------
+     4
+(1 row)
+
+-- A TABLESAMPLE picks its rows by their physical place, which is not the
+-- same in every copy: refused.
+update rpt_ord_t set c = c + 1 where id in
+  (select id from rpt_ord_r tablesample system (50) repeatable (1));
+ERROR:  cannot plan this UPDATE or DELETE on a replicated table
+DETAIL:  A TABLESAMPLE would return different rows on each segment.
+select * from rpt_ord_diff;
+ differing 
+-----------
+         0
+(1 row)
+
+drop table rpt_ord_u;
+drop view rpt_ord_diff;
+drop table rpt_ord_t, rpt_ord_h, rpt_ord_z, rpt_ord_r;
 -- start_ignore
 drop schema rpt cascade;
 NOTICE:  drop cascades to 7 other objects

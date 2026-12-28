@@ -40,6 +40,7 @@
 #include "optimizer/subselect.h"
 #include "parser/parsetree.h"
 #include "utils/index_selfuncs.h"
+#include "cdb/cdbpath.h"
 #include "cdb/cdbvars.h"
 
 /* source-code-compatibility hacks for pull_varnos() API change */
@@ -1002,6 +1003,18 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	pathkeys_possibly_useful = (scantype != ST_BITMAPSCAN &&
 								!found_lower_saop_clause &&
 								has_useful_pathkeys(root, rel));
+
+	/*
+	 * In an UPDATE or DELETE on a replicated table every segment reads its
+	 * own copy of the other replicated tables, and rows with equal index
+	 * keys come in an order that depends on the copy.  The rows of such a
+	 * scan are sorted on all their columns instead (see
+	 * fix_outer_query_motions_mutator()), so its index order is not used.
+	 */
+	if (cdbpath_in_replicated_upd_del(root) &&
+		!(root->upd_del_replicated_table > 0 &&
+		  rel->relid == root->upd_del_replicated_table))
+		pathkeys_possibly_useful = false;
 	index_is_ordered = (index->sortopfamily != NULL);
 	if (index_is_ordered && pathkeys_possibly_useful)
 	{

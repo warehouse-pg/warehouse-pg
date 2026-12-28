@@ -63,8 +63,10 @@
 #include "catalog/pg_stat_last_operation.h"
 #include "catalog/pg_stat_last_shoperation.h"
 #include "commands/defrem.h"
+#include "miscadmin.h"
 #include "foreign/foreign.h"	/* rel_is_external_table() */
 #include "optimizer/clauses.h"
+#include "optimizer/cost.h"
 #include "optimizer/pathnode.h"
 #include "nodes/primnodes.h"
 #include "nodes/parsenodes.h"
@@ -74,6 +76,7 @@
 #include "optimizer/paths.h"
 #include "optimizer/planmain.h" /* for make_result() */
 #include "parser/parsetree.h"	/* for rt_fetch() */
+#include "nodes/nodeFuncs.h"
 #include "nodes/makefuncs.h"	/* for makeTargetEntry() */
 #include "utils/guc.h"			/* for Debug_pretty_print */
 #include "utils/lsyscache.h"
@@ -111,6 +114,9 @@ typedef struct decorate_subplan_info
 	 */
 	bool		parent_on_coordinator;
 	bool		parent_in_dist_random;
+
+	/* was the reference in the slice of a replicated UPDATE/DELETE? */
+	bool		parent_in_repl_dml;
 } decorate_subplan_info;
 
 typedef struct decorate_subplans_with_motions_context
@@ -133,6 +139,34 @@ typedef struct decorate_subplans_with_motions_context
 
 	/* Does the top slice of the main plan run on the coordinator? */
 	bool		top_on_coordinator;
+
+	/*
+	 * Are we below the ModifyTable of an UPDATE or DELETE on a replicated
+	 * table, in its slice?  Every segment computes that part on its own
+	 * copy, see repl_dml_sort_input().  'replDmlOrderMatters' says whether a
+	 * node above the current one depends on the order of its input,
+	 * 'replDmlTopLevel' whether we are in the query level of the ModifyTable
+	 * itself, and 'replDmlResultRelations' has its result relations.
+	 */
+	bool		replDmlSlice;
+	bool		replDmlOrderMatters;
+	bool		replDmlTopLevel;
+	List	   *replDmlResultRelations;
+	PlannerInfo *replDmlRoot;
+
+	/*
+	 * Can the current node be rescanned?  It can below the inner side of a
+	 * nested loop, whose plans are in 'replDmlRescanRoots', and in a
+	 * SubPlan.
+	 */
+	bool		replDmlRescan;
+	List	   *replDmlRescanRoots;
+
+	/*
+	 * The RETURNING lists of that ModifyTable, until they are reached.  What
+	 * they compute does not go into the table.
+	 */
+	List	   *replDmlReturning;
 
 	/*
 	 * WHPG: does the slice being walked run on the coordinator?
@@ -839,6 +873,14 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 	context.cur_root = root;
 	context.under_dist_random = false;
 	context.correlation_params = NULL;
+	context.replDmlRoot = NULL;
+	context.replDmlRescan = false;
+	context.replDmlRescanRoots = NIL;
+	context.replDmlReturning = NIL;
+	context.replDmlSlice = false;
+	context.replDmlOrderMatters = false;
+	context.replDmlTopLevel = false;
+	context.replDmlResultRelations = NIL;
 
 	nsubplans = list_length(root->glob->subplans);
 	context.subplans = (decorate_subplan_info *)
@@ -853,6 +895,7 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 		sstate->processed = false;
 		sstate->parent_on_coordinator = false;
 		sstate->parent_in_dist_random = false;
+		sstate->parent_in_repl_dml = false;
 	}
 
 	/*
@@ -867,6 +910,11 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 	 * They will be added to the working queue, so keep going until the
 	 * working queue is empty.
 	 */
+	/* a SubPlan is not in the top query level, and may be a scalar */
+	context.replDmlTopLevel = false;
+	context.replDmlOrderMatters = true;
+	context.replDmlRescan = true;
+
 	while (context.subplan_workingQueue)
 	{
 		int			plan_id = linitial_int(context.subplan_workingQueue);
@@ -898,6 +946,7 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 			context.currentPlanFlow = topFlow;
 			context.slice_on_coordinator = true;
 			context.under_dist_random = false;
+			context.replDmlSlice = false;
 		}
 		else
 		{
@@ -905,6 +954,7 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 			context.currentPlanFlow = sstate->parentFlow;
 			context.slice_on_coordinator = sstate->parent_on_coordinator;
 			context.under_dist_random = sstate->parent_in_dist_random;
+			context.replDmlSlice = sstate->parent_in_repl_dml;
 		}
 
 		/*
@@ -956,17 +1006,332 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 /*
  * Workhorse for cdbllize_fix_outer_query_motions().
  */
+/*
+ * UPDATE and DELETE on a replicated table.
+ *
+ * Every segment runs the slice that modifies the table on its own copy, and
+ * the copies must stay the same.  They do if every segment computes that
+ * slice from the same rows in the same order, so everything that could differ
+ * between the segments is removed here, after the plan has been chosen:
+ *
+ * - the rows of a Motion from several senders arrive in an order of their
+ *   own on every segment: they are sorted on all their columns;
+ * - so are the rows of a scan of another table in that slice, since the
+ *   copies of a replicated table need not hold their rows in the same
+ *   physical order;
+ * - a node that returns its rows in the order of a hash table gets its
+ *   output sorted, see repl_dml_hash_ordered();
+ * - a volatile function evaluated in that slice is refused, and so is a
+ *   TABLESAMPLE, which picks its rows by their physical place.
+ *
+ * The sort is left out where no node above depends on the order of its
+ * input.  The RETURNING list is left alone: what it computes does not go
+ * into the table.
+ */
+static bool repl_dml_is_table_scan(Plan *plan);
+
+static bool
+repl_dml_volatile_checker(Oid func_id, void *context)
+{
+	return func_volatile(func_id) == PROVOLATILE_VOLATILE;
+}
+
+static void
+repl_dml_refuse(const char *reason)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("cannot plan this UPDATE or DELETE on a replicated table"),
+			 errdetail("%s", _(reason))));
+}
+
+/* Does the output of this node not depend on the order of its input? */
+static bool
+repl_dml_order_insensitive(Plan *plan)
+{
+	switch (nodeTag(plan))
+	{
+		case T_ModifyTable:
+			return ((ModifyTable *) plan)->operation == CMD_DELETE;
+		case T_Result:
+		case T_Append:
+		case T_SubqueryScan:
+		case T_NestLoop:
+		case T_MergeJoin:
+		case T_HashJoin:
+		case T_Hash:
+		case T_Material:
+		case T_Sort:
+		case T_Motion:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/*
+ * Does 'plan' return every row of the target at most once?
+ *
+ * An UPDATE takes the first of several rows that match one row of the
+ * target, so the order of its input matters.  It does not if there is never
+ * more than one: that is so if the target is scanned on the outer side of
+ * joins that return an outer row at most once, down from the ModifyTable.
+ * The inner sides of these joins only decide whether and with what an outer
+ * row is returned, whatever order their rows come in.
+ */
+static bool
+repl_dml_target_once(Plan *plan, PlannerInfo *dmlRoot, List *resultRelations)
+{
+	if (plan == NULL)
+		return false;
+
+	switch (nodeTag(plan))
+	{
+		case T_Result:
+		case T_Material:
+		case T_Sort:
+		case T_Hash:
+			return repl_dml_target_once(plan->lefttree, dmlRoot, resultRelations);
+
+		case T_NestLoop:
+		case T_MergeJoin:
+		case T_HashJoin:
+			{
+				Join	   *join = (Join *) plan;
+
+				if (join->inner_unique ||
+					join->jointype == JOIN_SEMI ||
+					join->jointype == JOIN_ANTI ||
+					join->jointype == JOIN_LASJ_NOTIN)
+					return repl_dml_target_once(plan->lefttree, dmlRoot, resultRelations);
+
+				return false;
+			}
+
+		default:
+			if (repl_dml_is_table_scan(plan))
+			{
+				Index		scanrelid = ((Scan *) plan)->scanrelid;
+
+				return scanrelid == dmlRoot->upd_del_replicated_table ||
+					list_member_int(resultRelations, scanrelid);
+			}
+			return false;
+	}
+}
+
+/* The same for all the plans of a ModifyTable. */
+static bool
+repl_dml_targets_once(ModifyTable *mt, PlannerInfo *dmlRoot)
+{
+	ListCell   *lc;
+
+	foreach(lc, mt->plans)
+	{
+		if (!repl_dml_target_once((Plan *) lfirst(lc), dmlRoot, mt->resultRelations))
+			return false;
+	}
+	return true;
+}
+
+/* A scan of a table, whose rows come in the physical order of a copy? */
+static bool
+repl_dml_is_table_scan(Plan *plan)
+{
+	switch (nodeTag(plan))
+	{
+		case T_SeqScan:
+		case T_SampleScan:
+		case T_IndexScan:
+		case T_IndexOnlyScan:
+		case T_BitmapHeapScan:
+		case T_TidScan:
+		case T_ForeignScan:
+		case T_DynamicSeqScan:
+		case T_DynamicIndexScan:
+		case T_DynamicIndexOnlyScan:
+		case T_DynamicBitmapHeapScan:
+		case T_DynamicForeignScan:
+			return ((Scan *) plan)->scanrelid > 0;
+		default:
+			return false;
+	}
+}
+
+/* Give a node made here what its input has. */
+static void
+repl_dml_copy_plan_info(Plan *plan, Plan *input)
+{
+	plan->startup_cost = input->startup_cost;
+	plan->total_cost = input->total_cost;
+	plan->plan_rows = input->plan_rows;
+	plan->plan_width = input->plan_width;
+	plan->flow = input->flow;
+	/* the parameters were assigned before; it depends on what its input does */
+	plan->extParam = bms_copy(input->extParam);
+	plan->allParam = bms_copy(input->allParam);
+}
+
+/*
+ * A node that returns its rows in the order of a hash table?  That order
+ * depends on how large the table has grown, which depends on the rows the
+ * node has seen in earlier rescans, and so on the physical order of the
+ * target's copy.
+ */
+static bool
+repl_dml_hash_ordered(Plan *plan)
+{
+	if (IsA(plan, Agg))
+		return ((Agg *) plan)->aggstrategy == AGG_HASHED ||
+			((Agg *) plan)->aggstrategy == AGG_MIXED;
+	if (IsA(plan, SetOp))
+		return ((SetOp *) plan)->strategy == SETOP_HASHED;
+	return false;
+}
+
+/* Keep 'plan', which has a Motion right below, from being rescanned. */
+static Plan *
+repl_dml_shield(Plan *plan)
+{
+	Material   *mat = make_material(plan);
+
+	mat->cdb_shield_child_from_rescans = true;
+	repl_dml_copy_plan_info(&mat->plan, plan);
+
+	return (Plan *) mat;
+}
+
+/*
+ * Put the rows of 'plan' in an order that is the same on every segment.
+ *
+ * They are sorted on the binary image of all their columns, as the row
+ * comparison operator *< does it.  The order has no meaning, but two rows
+ * come out next to each other in either order only if nothing can tell them
+ * apart, and it exists for every type.  The sort operator of a type would
+ * leave numeric 1.0 and 1.00 in the order they arrived in.
+ *
+ * The system columns of a table that is scanned here are left out: they
+ * belong to the copy.  Those that come through a Motion are the same for
+ * every segment that receives them, and count.  A Result below the Sort
+ * computes the row that is compared, and one above it takes that row away
+ * again.
+ *
+ * The Sort shows what it costs, but the plan was chosen without it and the
+ * nodes above keep their cost.
+ */
+static Plan *
+repl_dml_sort_input(PlannerInfo *root, Plan *plan, bool system_columns)
+{
+	Path		sort_path;
+	List	   *args = NIL;
+	List	   *colnames = NIL;
+	List	   *tlist = NIL;
+	ListCell   *lc;
+	RowExpr    *row;
+	Result	   *below;
+	Result	   *above;
+	Sort	   *sort;
+	AttrNumber *sortColIdx = (AttrNumber *) palloc(sizeof(AttrNumber));
+	Oid		   *sortOperators = (Oid *) palloc(sizeof(Oid));
+	Oid		   *collations = (Oid *) palloc(sizeof(Oid));
+	bool	   *nullsFirst = (bool *) palloc(sizeof(bool));
+	Oid			opclass;
+
+	foreach(lc, plan->targetlist)
+	{
+		TargetEntry *tle = (TargetEntry *) lfirst(lc);
+
+		tlist = lappend(tlist, flatCopyTargetEntry(tle));
+		if (!system_columns &&
+			IsA(tle->expr, Var) && ((Var *) tle->expr)->varattno < 0)
+			continue;
+		args = lappend(args, copyObject(tle->expr));
+		colnames = lappend(colnames, makeString(psprintf("f%d", list_length(args))));
+	}
+	if (args == NIL)
+		return plan;
+
+	row = makeNode(RowExpr);
+	row->args = args;
+	row->row_typeid = RECORDOID;
+	row->row_format = COERCE_IMPLICIT_CAST;
+	row->colnames = colnames;
+	row->location = -1;
+	tlist = lappend(tlist, makeTargetEntry((Expr *) row,
+										   list_length(tlist) + 1,
+										   NULL, true));
+
+	below = make_result(tlist, NULL, plan);
+	repl_dml_copy_plan_info(&below->plan, plan);
+
+	opclass = get_opclass_oid(BTREE_AM_OID,
+							  list_make2(makeString("pg_catalog"),
+										 makeString("record_image_ops")),
+							  false);
+	sortColIdx[0] = list_length(tlist);
+	sortOperators[0] = get_opfamily_member(get_opclass_family(opclass),
+										   RECORDOID, RECORDOID,
+										   BTLessStrategyNumber);
+	collations[0] = InvalidOid;
+	nullsFirst[0] = false;
+	sort = make_sort(&below->plan, 1, sortColIdx, sortOperators, collations, nullsFirst);
+	repl_dml_copy_plan_info(&sort->plan, plan);
+	cost_sort(&sort_path, root, NIL,
+			  plan->total_cost, plan->plan_rows, plan->plan_width,
+			  0.0, work_mem, -1.0);
+	sort->plan.startup_cost = sort_path.startup_cost;
+	sort->plan.total_cost = sort_path.total_cost;
+
+	above = make_result(copyObject(plan->targetlist), NULL, &sort->plan);
+	repl_dml_copy_plan_info(&above->plan, &sort->plan);
+
+	return (Plan *) above;
+}
+
+/* The same for a Motion, which must not be rescanned. */
+static Plan *
+repl_dml_sort_motion(PlannerInfo *root, Plan *motion)
+{
+	Plan	   *sorted = repl_dml_sort_input(root, motion, true);
+
+	if (sorted == motion)
+		return motion;
+
+	return repl_dml_shield(sorted);
+}
+
 static Node *
 fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_context *context)
 {
 	Node	   *newnode;
 	Plan	   *plan;
 	Flow	   *saveCurrentPlanFlow;
-
-#ifdef USE_ASSERT_CHECKING
 	PlannerInfo *root = (PlannerInfo *) context->base.node;
+	bool		in_repl_dml = context->replDmlSlice;
+
 	Assert(root && IsA(root, PlannerInfo));
-#endif
+
+	if (node != NULL && context->replDmlReturning != NIL &&
+		node == (Node *) context->replDmlReturning)
+	{
+		context->replDmlReturning = NIL;
+		context->replDmlSlice = false;
+		newnode = fix_outer_query_motions_mutator(node, context);
+		context->replDmlSlice = in_repl_dml;
+		return newnode;
+	}
+
+	if (node != NULL && context->replDmlRescanRoots != NIL &&
+		list_member_ptr(context->replDmlRescanRoots, node))
+	{
+		bool		saveRescan = context->replDmlRescan;
+
+		context->replDmlRescanRoots = list_delete_ptr(context->replDmlRescanRoots, node);
+		context->replDmlRescan = true;
+		newnode = fix_outer_query_motions_mutator(node, context);
+		context->replDmlRescan = saveRescan;
+		return newnode;
+	}
 
 	if (node == NULL)
 		return NULL;
@@ -974,6 +1339,11 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 	/* An expression node might have subtrees containing plans to be mutated. */
 	if (!is_plan_node(node))
 	{
+		if (in_repl_dml &&
+			(IsA(node, NextValueExpr) ||
+			 check_functions_in_node(node, repl_dml_volatile_checker, NULL)))
+			repl_dml_refuse(gettext_noop("A volatile function would give a different result on each segment."));
+
 		node = plan_tree_mutator(node, fix_outer_query_motions_mutator, context, false);
 
 		/*
@@ -1016,6 +1386,8 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 				sstate->parent_on_coordinator = context->slice_on_coordinator;
 				sstate->parent_in_dist_random = context->under_dist_random;
 			}
+			if (!spexpr->is_initplan && context->replDmlSlice)
+				sstate->parent_in_repl_dml = true;
 		}
 		return node;
 	}
@@ -1060,6 +1432,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 				flow_runs_on_coordinator(plan->lefttree->flow);
 		}
 		context->sliceDepth++;
+		context->replDmlSlice = false;
 
 		plan = (Plan *) plan_tree_mutator((Node *) plan,
 										  fix_outer_query_motions_mutator,
@@ -1067,6 +1440,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 										  false);
 		motion = (Motion *) plan;
 		context->sliceDepth--;
+		context->replDmlSlice = in_repl_dml;
 		context->currentPlanFlow = saveCurrentPlanFlow;
 		context->slice_on_coordinator = saveSliceOnCoordinator;
 
@@ -1096,8 +1470,14 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 				 */
 				if (motion->sendSorted)
 				{
+					Plan	   *input = (Plan *) motion;
+
 					motion->sendSorted = false;
-					newnode = (Node *)make_sort((Plan *)motion, motion->numSortCols,
+					if (in_repl_dml && context->replDmlOrderMatters)
+						input = repl_dml_sort_motion(root, input);
+					else if (in_repl_dml && context->replDmlRescan)
+						input = repl_dml_shield(input);
+					newnode = (Node *)make_sort(input, motion->numSortCols,
 						 motion->sortColIdx, motion->sortOperators,
 						 motion->collations, motion->nullsFirst);
 					return newnode;
@@ -1136,6 +1516,13 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 			check_param_across_motion(motion->plan.lefttree, context);
 
 			newnode = (Node *) motion;
+
+			/* see repl_dml_volatile_checker() */
+			if (in_repl_dml && context->replDmlOrderMatters &&
+				motion->plan.lefttree->flow->flotype != FLOW_SINGLETON)
+				newnode = (Node *) repl_dml_sort_motion(root, (Plan *) motion);
+			else if (in_repl_dml && context->replDmlRescan)
+				newnode = (Node *) repl_dml_shield((Plan *) motion);
 		}
 	}
 	else
@@ -1147,6 +1534,48 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		 */
 		PlannerInfo *saveCurRoot = context->cur_root;
 		bool		saveUnderDistRandom = context->under_dist_random;
+		bool		saveOrderMatters = context->replDmlOrderMatters;
+		bool		saveTopLevel = context->replDmlTopLevel;
+		bool		saveRegion = context->replDmlSlice;
+		List	   *saveResultRelations = context->replDmlResultRelations;
+		PlannerInfo *saveDmlRoot = context->replDmlRoot;
+		PlannerInfo *dmlRoot;
+		List	   *dmlResultRelations;
+		bool		is_dml_top = false;
+
+		/*
+		 * See repl_dml_volatile_checker().  The ModifyTable need not be at
+		 * the top: it can be that of a data-modifying CTE.
+		 */
+		if (IsA(plan, ModifyTable) &&
+			context->cur_root != NULL &&
+			context->cur_root->upd_del_replicated_table > 0 &&
+			(((ModifyTable *) plan)->operation == CMD_UPDATE ||
+			 ((ModifyTable *) plan)->operation == CMD_DELETE))
+		{
+			is_dml_top = true;
+			context->replDmlSlice = true;
+			context->replDmlRoot = context->cur_root;
+			context->replDmlOrderMatters = false;
+			context->replDmlTopLevel = true;
+			context->replDmlResultRelations = ((ModifyTable *) plan)->resultRelations;
+			context->replDmlReturning = ((ModifyTable *) plan)->returningLists;
+			in_repl_dml = true;
+		}
+		if (in_repl_dml)
+		{
+			if (IsA(plan, SampleScan))
+				repl_dml_refuse(gettext_noop("A TABLESAMPLE would return different rows on each segment."));
+			if (!repl_dml_order_insensitive(plan) &&
+				!(is_dml_top &&
+				  repl_dml_targets_once((ModifyTable *) plan, context->replDmlRoot)))
+				context->replDmlOrderMatters = true;
+			if (IsA(plan, SubqueryScan))
+				context->replDmlTopLevel = false;
+			if (IsA(plan, NestLoop) && plan->righttree != NULL)
+				context->replDmlRescanRoots = lappend(context->replDmlRescanRoots,
+													  plan->righttree);
+		}
 
 		saveCurrentPlanFlow = context->currentPlanFlow;
 		if (plan->flow != NULL && plan->flow->locustype != CdbLocusType_OuterQuery)
@@ -1182,6 +1611,38 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		context->currentPlanFlow = saveCurrentPlanFlow;
 		context->cur_root = saveCurRoot;
 		context->under_dist_random = saveUnderDistRandom;
+		dmlRoot = context->replDmlRoot;
+		dmlResultRelations = context->replDmlResultRelations;
+		context->replDmlOrderMatters = saveOrderMatters;
+		context->replDmlTopLevel = saveTopLevel;
+		context->replDmlSlice = saveRegion;
+		context->replDmlRoot = saveDmlRoot;
+		context->replDmlResultRelations = saveResultRelations;
+
+		if (in_repl_dml && !is_dml_top)
+		{
+			Plan	   *newplan = (Plan *) newnode;
+
+			/* one Material is enough */
+			if (IsA(newplan, Material) &&
+				newplan->lefttree != NULL && IsA(newplan->lefttree, Material) &&
+				((Material *) newplan->lefttree)->cdb_shield_child_from_rescans)
+			{
+				newplan->lefttree = newplan->lefttree->lefttree;
+				((Material *) newplan)->cdb_shield_child_from_rescans = true;
+			}
+
+			if (saveOrderMatters &&
+				repl_dml_is_table_scan(newplan) &&
+				!(saveTopLevel && dmlRoot != NULL &&
+				  (((Scan *) newplan)->scanrelid == dmlRoot->upd_del_replicated_table ||
+				   list_member_int(dmlResultRelations,
+								   ((Scan *) newplan)->scanrelid))))
+				newnode = (Node *) repl_dml_sort_input(root, newplan, false);
+
+			if (saveOrderMatters && repl_dml_hash_ordered(newplan))
+				newnode = (Node *) repl_dml_sort_input(root, newplan, false);
+		}
 	}
 
 	return newnode;
