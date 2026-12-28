@@ -400,3 +400,26 @@ RESET search_path;
 -- Try to set statement_mem > max_statement_mem
 SET statement_mem = '4000MB';
 RESET statement_mem;
+
+-- A parameter name that needs quoting has to reach the segments as one quoted
+-- identifier in the RESET that is sent for RESET, SET ... TO DEFAULT and
+-- SET ... FROM CURRENT, as it does in a SET.  The function shows the value on
+-- the segments.
+CREATE FUNCTION guc_quoted_name_on_segments(text) RETURNS SETOF text VOLATILE
+LANGUAGE plpgsql EXECUTE ON ALL SEGMENTS
+AS $$ BEGIN RETURN NEXT '[' || current_setting($1) || ']'; END; $$;
+SET "guc_gp.name with space" = 'one';
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+RESET "guc_gp.name with space";
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+SET "guc_gp.name with space" = 'two';
+SET "guc_gp.name with space" TO DEFAULT;
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.name with space') s;
+SET "guc_gp.name with space" = 'three';
+SET "guc_gp.name with space" FROM CURRENT;
+SHOW "guc_gp.name with space";
+SET "guc_gp.quote""d; name" = 'four';
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.quote"d; name') s;
+RESET "guc_gp.quote""d; name";
+SELECT min(s) AS lowest, max(s) AS highest FROM guc_quoted_name_on_segments('guc_gp.quote"d; name') s;
+DROP FUNCTION guc_quoted_name_on_segments(text);
