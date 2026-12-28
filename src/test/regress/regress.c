@@ -1667,7 +1667,7 @@ clear_attribute_versions(PG_FUNCTION_ARGS)
  * without BGWORKER_WHPG_UTILITY_MODE, from whatever backend runs it.  The
  * worker connects to the regression database and reports its gp_role,
  * whether it can read, and what happens when it tries to write or to go
- * read-write.  A worker that is refused a connection reports nothing.
+ * read-write, in its first transaction and in the next one.  A worker that is refused a connection reports nothing.
  */
 typedef struct RegressUWReport
 {
@@ -1749,6 +1749,19 @@ regress_utility_worker_main(Datum main_arg)
 	SPI_finish();
 	PopActiveSnapshot();
 	CommitTransactionCommand();
+
+	/*
+	 * The transaction above committed, so a SET of the default that went
+	 * through is kept: see what the next transaction can do.  It is rolled
+	 * back, so that a write that went through leaves nothing behind.
+	 */
+	StartTransactionCommand();
+	SPI_connect();
+	PushActiveSnapshot(GetTransactionSnapshot());
+	regress_uw_try(rep, "next transaction", "CREATE SCHEMA regress_uw_schema");
+	SPI_finish();
+	PopActiveSnapshot();
+	AbortCurrentTransaction();
 
 	rep->done = true;
 	dsm_detach(seg);
