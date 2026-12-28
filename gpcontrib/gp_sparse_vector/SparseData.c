@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
+#include <limits.h>
 
 #include "SparseData.h"
 
@@ -226,6 +227,78 @@ SparseData arr_to_sdata(char *array, size_t width, Oid type_of_data, int count) 
 }
 
 /*------------------------------------------------------------------------------
+ * Check that a SparseData describes its own storage correctly.
+ *
+ * The routines working on a SparseData walk the values and the run lengths
+ * without looking at the size of either area, so a SparseData that arrives
+ * from outside the server has to pass through here before anything else
+ * touches it.  The values are float8 and there is at least one of them.
+ * There is either one positive run length per value, and they add up to the
+ * element count, or there are no run lengths at all, which stands for a run
+ * length of one for every value.
+ *------------------------------------------------------------------------------
+ */
+static void
+sdata_invalid(const char *detail)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+			 errmsg("invalid sparse vector"),
+			 errdetail("%s", detail)));
+}
+
+void
+check_sdata_consistency(SparseData sdata)
+{
+	char *iptr = sdata->index->data;
+	char *iend = iptr + sdata->index->len;
+	int64 total = 0;
+
+	if (sdata->type_of_data != FLOAT8OID)
+		sdata_invalid("The values are not of type float8.");
+
+	if (sdata->unique_value_count < 1 ||
+		(Size) sdata->vals->len !=
+		(Size) sdata->unique_value_count * sizeof(float8))
+		sdata_invalid("The number of values does not match the size of the values.");
+
+	if (sdata->index->len == 0)
+	{
+		/* No run lengths, every value is an element of its own */
+		if (sdata->total_value_count != sdata->unique_value_count)
+			sdata_invalid("The run lengths do not add up to the number of elements.");
+		return;
+	}
+
+	for (int i=0; i<sdata->unique_value_count; i++)
+	{
+		int size;
+		int64 run_length;
+
+		/* The first byte of a run length tells how many bytes it takes */
+		if (iptr >= iend)
+			sdata_invalid("The run lengths do not match the number of values.");
+		size = int8compstoragesize(iptr);
+		if ((size != 1 && size != 3 && size != 5 && size != 9) ||
+			size > iend - iptr)
+			sdata_invalid("The run lengths do not match the number of values.");
+
+		run_length = compword_to_int8(iptr);
+		if (run_length < 1)
+			sdata_invalid("A run length is not positive.");
+		if (run_length > INT_MAX - total)
+			sdata_invalid("The run lengths do not add up to the number of elements.");
+		total += run_length;
+		iptr += size;
+	}
+
+	if (iptr != iend)
+		sdata_invalid("The run lengths do not match the number of values.");
+	if (total != sdata->total_value_count)
+		sdata_invalid("The run lengths do not add up to the number of elements.");
+}
+
+/*------------------------------------------------------------------------------
  * Convert a SparseData compressed structure to a float8[]
  *------------------------------------------------------------------------------
  */
@@ -245,7 +318,20 @@ double *sdata_to_float8arr(SparseData sdata) {
 	iptr = sdata->index->data;
 	aptr = 0;
 	for (int i=0; i<sdata->unique_value_count; i++) {
-		for (j=0;j<compword_to_int8(iptr);j++,aptr++) {
+		int64 run_length = compword_to_int8(iptr);
+
+		/*
+		 * The array has room for total_value_count elements.  Never write
+		 * more than that, whatever the run lengths say.
+		 */
+		if (run_length < 0 || run_length > sdata->total_value_count - aptr)
+		{
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("array size is incorrect, run lengths exceed %d",
+							sdata->total_value_count)));
+		}
+		for (j=0;j<run_length;j++,aptr++) {
 			array[aptr] = ((double *)(sdata->vals->data))[i];
 		}
 		iptr+=int8compstoragesize(iptr);

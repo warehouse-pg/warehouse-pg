@@ -141,6 +141,7 @@ void freeSparseDataAndData(SparseData sdata);
 SparseData float8arr_to_sdata(double *array, int count);
 SparseData arr_to_sdata(char *array, size_t width, Oid type_of_data, int count);
 double *sdata_to_float8arr(SparseData sdata);
+void check_sdata_consistency(SparseData sdata);
 StringInfo copyStringInfo(StringInfo source_sinfo);
 StringInfo makeStringInfoFromData(char *data,int len);
 static inline void int8_to_compword(int64 num, char entry[9]);
@@ -692,6 +693,12 @@ static inline SparseData op_sdata_by_sdata(int operation,SparseData left,
 	size_t width = size_of_type(left->type_of_data);
 
 	check_sdata_dimensions(left,right);
+
+	/* There is no value to start from in a vector without elements */
+	if (left->total_value_count < 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("operation undefined on a vector without elements")));
 
 	new_value      = (char *)palloc(width);
 	last_new_value = (char *)palloc(width);
