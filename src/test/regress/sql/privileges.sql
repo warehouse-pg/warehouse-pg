@@ -502,6 +502,20 @@ DROP FUNCTION testfunc1(int); -- ok
 -- restore to sanity
 GRANT ALL PRIVILEGES ON LANGUAGE sql TO PUBLIC;
 
+-- verify privilege checks on cast functions used by to_json()
+CREATE TYPE priv_testenum1 AS ENUM ('a');
+CREATE FUNCTION priv_testenum1_to_json(priv_testenum1) RETURNS json
+  LANGUAGE sql IMMUTABLE AS $$ SELECT to_json($1::text) $$;
+CREATE CAST (priv_testenum1 AS json) WITH FUNCTION priv_testenum1_to_json(priv_testenum1);
+REVOKE ALL ON FUNCTION priv_testenum1_to_json(priv_testenum1) FROM PUBLIC;
+SELECT to_json('a'::priv_testenum1); -- superuser, succeed
+SET SESSION AUTHORIZATION regressuser4;
+SELECT to_json('a'::priv_testenum1); -- other user, fail
+RESET SESSION AUTHORIZATION;
+DROP CAST (priv_testenum1 AS json);
+DROP FUNCTION priv_testenum1_to_json(priv_testenum1);
+DROP TYPE priv_testenum1;
+
 -- privileges on types
 
 -- switch to superuser
