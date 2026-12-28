@@ -838,6 +838,18 @@ read_extension_script_file(const ExtensionControlFile *control,
 void
 execute_sql_string(const char *sql)
 {
+	execute_sql_string_extended(sql, false);
+}
+
+/*
+ * As execute_sql_string().  use_latest_snapshot is for a caller that moves
+ * the rows of a table it holds AccessExclusiveLock on: the queries read every
+ * committed row, at any isolation level (see
+ * QueryDispatchDesc.useLatestSnapshot).
+ */
+void
+execute_sql_string_extended(const char *sql, bool use_latest_snapshot)
+{
 	List	   *raw_parsetree_list;
 	DestReceiver *dest;
 	ListCell   *lc1;
@@ -877,7 +889,13 @@ execute_sql_string(const char *sql)
 
 			CommandCounterIncrement();
 
-			PushActiveSnapshot(GetTransactionSnapshot());
+			if (use_latest_snapshot)
+			{
+				PushCopiedSnapshot(GetLatestSnapshot());
+				UpdateActiveSnapshotCommandId();
+			}
+			else
+				PushActiveSnapshot(GetTransactionSnapshot());
 
 			if (stmt->utilityStmt == NULL)
 			{
@@ -887,6 +905,12 @@ execute_sql_string(const char *sql)
 										sql,
 										GetActiveSnapshot(), NULL,
 										dest, NULL, NULL, GP_INSTRUMENT_OPTS);
+				if (use_latest_snapshot)
+				{
+					qdesc->ddesc = makeNode(QueryDispatchDesc);
+					qdesc->ddesc->useChangedAOOpts = true;	/* as ExecutorStart sets it */
+					qdesc->ddesc->useLatestSnapshot = true;
+				}
 
 				ExecutorStart(qdesc, 0);
 				ExecutorRun(qdesc, ForwardScanDirection, 0, true);

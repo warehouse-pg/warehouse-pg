@@ -1664,6 +1664,7 @@ aoco_relation_cluster_internals(Relation OldHeap, Relation NewHeap, TupleDesc ol
 						 double *tups_vacuumed, double *tups_recently_dead, 
 						 Tuplesortstate *tuplesort)
 {
+	Snapshot	snapshot;
 	TupleDesc	newTupDesc;
 	int			natts;
 	Datum	   *values;
@@ -1742,10 +1743,17 @@ aoco_relation_cluster_internals(Relation OldHeap, Relation NewHeap, TupleDesc ol
 					get_namespace_name(RelationGetNamespace(OldHeap)),
 					RelationGetRelationName(OldHeap))));
 
+	/*
+	 * Scan with a snapshot taken now, when AccessExclusiveLock is held.  The
+	 * active snapshot can be older than the lock: the rows committed while
+	 * the statement waited for it would not be copied, and lost.
+	 */
+	snapshot = RegisterSnapshot(GetLatestSnapshot());
+
 	/* Scan through old table to convert data into tuples for sorting */
 	slot = table_slot_create(OldHeap, NULL);
 
-	scan = aocs_beginscan(OldHeap, GetActiveSnapshot(),
+	scan = aocs_beginscan(OldHeap, snapshot,
 						  NULL /* proj */,
 						  AOCS_PROJ_ALL,
 						  0 /* flags */);
@@ -1759,7 +1767,7 @@ aoco_relation_cluster_internals(Relation OldHeap, Relation NewHeap, TupleDesc ol
 		};
 		int64		prog_val[2];
 
-		fstotal = GetAOCSSSegFilesTotals(OldHeap, GetActiveSnapshot());
+		fstotal = GetAOCSSSegFilesTotals(OldHeap, snapshot);
 
 		/* Set phase and total heap-size blocks to columns */
 		prog_val[0] = PROGRESS_CLUSTER_PHASE_SEQ_SCAN_AO;
@@ -1800,6 +1808,7 @@ aoco_relation_cluster_internals(Relation OldHeap, Relation NewHeap, TupleDesc ol
 
 	ExecDropSingleTupleTableSlot(slot);
 	aocs_endscan(scan);
+	UnregisterSnapshot(snapshot);
 
 	/* Report that we are now sorting tuples */
 	pgstat_progress_update_param(PROGRESS_CLUSTER_PHASE,

@@ -202,7 +202,7 @@ private:
 	// Set the bitmapset of a plan to the list of param_ids defined by the plan
 	static void SetParamIds(Plan *);
 
-	static List *TranslatePartOids(IMdIdArray *parts, INT lockmode);
+	List *TranslatePartOids(IMdIdArray *parts, INT lockmode);
 
 	static List *TranslateJoinPruneParamids(
 		const ULongPtrArray *selector_ids, OID oid_type,

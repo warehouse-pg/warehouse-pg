@@ -164,6 +164,15 @@ typedef struct PlannedStmt
 	 * (AnchorSnapshotCheckPlanParents).
 	 */
 	List	   *inhRelationOids;
+
+	/*
+	 * OIDs of the partitions that the Dynamic Scan nodes of a GPORCA plan can
+	 * scan, and the lock mode of each.  These partitions have no range table
+	 * entry, so this is what tells AcquireExecutorLocks() to lock them when
+	 * the plan is reused.
+	 */
+	List	   *dynamicScanRelids;
+	List	   *dynamicScanLockmodes;
 } PlannedStmt;
 
 /*

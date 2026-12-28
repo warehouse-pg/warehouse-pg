@@ -239,6 +239,14 @@ typedef struct QueryDispatchDesc
 	 * Security context flags.
 	 */
 	int		secContext;
+
+	/*
+	 * Set for a query that ALTER TABLE runs to move the rows of a table, for
+	 * which the QD holds AccessExclusiveLock, to new storage.  The QEs must
+	 * read the table with their latest snapshot at every isolation level;
+	 * see GetQueryExecSnapshot() in pquery.c.
+	 */
+	bool		useLatestSnapshot;
 } QueryDispatchDesc;
 
 /*

@@ -487,8 +487,10 @@ refresh_matview_datafill(DestReceiver *dest, Query *query,
 	 * results of any previously executed queries.  (This could only matter if
 	 * the planner executed an allegedly-stable function that changed the
 	 * database contents, but let's do it anyway to be safe.)
+	 *
+	 * WHPG: the tables are locked now; see GetSnapshotAfterLocks().
 	 */
-	PushCopiedSnapshot(GetActiveSnapshot());
+	PushCopiedSnapshot(GetSnapshotAfterLocks());
 	UpdateActiveSnapshotCommandId();
 
 	/* Create a QueryDesc, redirecting output to our tuple receiver */

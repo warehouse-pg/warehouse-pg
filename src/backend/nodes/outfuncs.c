@@ -394,6 +394,8 @@ _outPlannedStmt(StringInfo str, const PlannedStmt *node)
 	WRITE_NODE_FIELD(copyIntoClause);
 	WRITE_NODE_FIELD(refreshClause);
 	WRITE_INT_FIELD(metricsQueryType);
+	WRITE_NODE_FIELD(dynamicScanRelids);
+	WRITE_NODE_FIELD(dynamicScanLockmodes);
 }
 
 
@@ -410,6 +412,7 @@ _outQueryDispatchDesc(StringInfo str, const QueryDispatchDesc *node)
 	WRITE_STRING_FIELD(parallelCursorName);
 	WRITE_BOOL_FIELD(useChangedAOOpts);
 	WRITE_INT_FIELD(secContext);
+	WRITE_BOOL_FIELD(useLatestSnapshot);
 }
 
 static void

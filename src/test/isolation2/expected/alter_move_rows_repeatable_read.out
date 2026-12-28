@@ -1,0 +1,670 @@
+-- ALTER TABLE commands that move the rows of a table to new storage must copy
+-- every committed row, also in a REPEATABLE READ transaction whose snapshot is
+-- older than the change of another session.  The other statements of the
+-- transaction keep that snapshot.
+
+CREATE TABLE alter_move_other (x int) DISTRIBUTED BY (x);
+CREATE TABLE
+
+CREATE TABLE alter_move_heap (a int, b int) DISTRIBUTED BY (a);
+CREATE TABLE
+INSERT INTO alter_move_heap SELECT i, i FROM generate_series(1, 10) i;
+INSERT 0 10
+
+-- SET DISTRIBUTED BY
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 10    
+(1 row)
+2: DELETE FROM alter_move_heap WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_heap SELECT i, i FROM generate_series(111, 113) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_heap VALUES (114, 114);
+INSERT 0 1
+1: ALTER TABLE alter_move_heap SET DISTRIBUTED BY (b);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 13    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_heap ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+(13 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- reorganize
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 13    
+(1 row)
+2: DELETE FROM alter_move_heap WHERE b = 2;
+DELETE 1
+2: INSERT INTO alter_move_heap SELECT i, i FROM generate_series(121, 123) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_heap VALUES (124, 124);
+INSERT 0 1
+1: ALTER TABLE alter_move_heap SET WITH (reorganize=true);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 16    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_heap ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+(16 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- SET DISTRIBUTED REPLICATED
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 16    
+(1 row)
+2: DELETE FROM alter_move_heap WHERE b = 3;
+DELETE 1
+2: INSERT INTO alter_move_heap SELECT i, i FROM generate_series(131, 133) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_heap VALUES (134, 134);
+INSERT 0 1
+1: ALTER TABLE alter_move_heap SET DISTRIBUTED REPLICATED;
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_heap;
+ count 
+-------
+ 19    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_heap ORDER BY b;
+ a   | b   
+-----+-----
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+ 134 | 134 
+(19 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+2: DROP TABLE alter_move_heap;
+DROP TABLE
+
+-- SPLIT PARTITION
+CREATE TABLE alter_move_heap_part (a int, b int) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (200) EVERY (200));
+CREATE TABLE
+INSERT INTO alter_move_heap_part SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_heap_part;
+ count 
+-------
+ 5     
+(1 row)
+2: DELETE FROM alter_move_heap_part WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_heap_part SELECT i, i FROM generate_series(101, 103) i;
+INSERT 0 3
+1: INSERT INTO alter_move_heap_part VALUES (104, 104);
+INSERT 0 1
+1: ALTER TABLE alter_move_heap_part SPLIT PARTITION FOR (5) AT (100);
+ALTER TABLE
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_heap_part ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 101 | 101 
+ 102 | 102 
+ 103 | 103 
+ 104 | 104 
+(8 rows)
+2: DROP TABLE alter_move_heap_part;
+DROP TABLE
+
+CREATE TABLE alter_move_row (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a);
+CREATE TABLE
+INSERT INTO alter_move_row SELECT i, i FROM generate_series(1, 10) i;
+INSERT 0 10
+
+-- SET DISTRIBUTED BY
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 10    
+(1 row)
+2: DELETE FROM alter_move_row WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_row SELECT i, i FROM generate_series(111, 113) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_row VALUES (114, 114);
+INSERT 0 1
+1: ALTER TABLE alter_move_row SET DISTRIBUTED BY (b);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 13    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_row ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+(13 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- reorganize
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 13    
+(1 row)
+2: DELETE FROM alter_move_row WHERE b = 2;
+DELETE 1
+2: INSERT INTO alter_move_row SELECT i, i FROM generate_series(121, 123) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_row VALUES (124, 124);
+INSERT 0 1
+1: ALTER TABLE alter_move_row SET WITH (reorganize=true);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 16    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_row ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+(16 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- SET DISTRIBUTED REPLICATED
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 16    
+(1 row)
+2: DELETE FROM alter_move_row WHERE b = 3;
+DELETE 1
+2: INSERT INTO alter_move_row SELECT i, i FROM generate_series(131, 133) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_row VALUES (134, 134);
+INSERT 0 1
+1: ALTER TABLE alter_move_row SET DISTRIBUTED REPLICATED;
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_row;
+ count 
+-------
+ 19    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_row ORDER BY b;
+ a   | b   
+-----+-----
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+ 134 | 134 
+(19 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+2: DROP TABLE alter_move_row;
+DROP TABLE
+
+-- SPLIT PARTITION
+CREATE TABLE alter_move_row_part (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (200) EVERY (200));
+CREATE TABLE
+INSERT INTO alter_move_row_part SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_row_part;
+ count 
+-------
+ 5     
+(1 row)
+2: DELETE FROM alter_move_row_part WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_row_part SELECT i, i FROM generate_series(101, 103) i;
+INSERT 0 3
+1: INSERT INTO alter_move_row_part VALUES (104, 104);
+INSERT 0 1
+1: ALTER TABLE alter_move_row_part SPLIT PARTITION FOR (5) AT (100);
+ALTER TABLE
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_row_part ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 101 | 101 
+ 102 | 102 
+ 103 | 103 
+ 104 | 104 
+(8 rows)
+2: DROP TABLE alter_move_row_part;
+DROP TABLE
+
+CREATE TABLE alter_move_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+INSERT INTO alter_move_col SELECT i, i FROM generate_series(1, 10) i;
+INSERT 0 10
+
+-- SET DISTRIBUTED BY
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 10    
+(1 row)
+2: DELETE FROM alter_move_col WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_col SELECT i, i FROM generate_series(111, 113) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_col VALUES (114, 114);
+INSERT 0 1
+1: ALTER TABLE alter_move_col SET DISTRIBUTED BY (b);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 13    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_col ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+(13 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- reorganize
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 13    
+(1 row)
+2: DELETE FROM alter_move_col WHERE b = 2;
+DELETE 1
+2: INSERT INTO alter_move_col SELECT i, i FROM generate_series(121, 123) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_col VALUES (124, 124);
+INSERT 0 1
+1: ALTER TABLE alter_move_col SET WITH (reorganize=true);
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 16    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_col ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+(16 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+-- SET DISTRIBUTED REPLICATED
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 16    
+(1 row)
+2: DELETE FROM alter_move_col WHERE b = 3;
+DELETE 1
+2: INSERT INTO alter_move_col SELECT i, i FROM generate_series(131, 133) i;
+INSERT 0 3
+2: INSERT INTO alter_move_other SELECT generate_series(1, 10);
+INSERT 0 10
+1: INSERT INTO alter_move_col VALUES (134, 134);
+INSERT 0 1
+1: ALTER TABLE alter_move_col SET DISTRIBUTED REPLICATED;
+ALTER TABLE
+1: SELECT count(*) FROM alter_move_other;
+ count 
+-------
+ 0     
+(1 row)
+1: SELECT count(*) FROM alter_move_col;
+ count 
+-------
+ 19    
+(1 row)
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_col ORDER BY b;
+ a   | b   
+-----+-----
+ 4   | 4   
+ 5   | 5   
+ 6   | 6   
+ 7   | 7   
+ 8   | 8   
+ 9   | 9   
+ 10  | 10  
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 114 | 114 
+ 121 | 121 
+ 122 | 122 
+ 123 | 123 
+ 124 | 124 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+ 134 | 134 
+(19 rows)
+2: TRUNCATE alter_move_other;
+TRUNCATE TABLE
+
+2: DROP TABLE alter_move_col;
+DROP TABLE
+
+-- SPLIT PARTITION
+CREATE TABLE alter_move_col_part (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (200) EVERY (200));
+CREATE TABLE
+INSERT INTO alter_move_col_part SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM alter_move_col_part;
+ count 
+-------
+ 5     
+(1 row)
+2: DELETE FROM alter_move_col_part WHERE b = 1;
+DELETE 1
+2: INSERT INTO alter_move_col_part SELECT i, i FROM generate_series(101, 103) i;
+INSERT 0 3
+1: INSERT INTO alter_move_col_part VALUES (104, 104);
+INSERT 0 1
+1: ALTER TABLE alter_move_col_part SPLIT PARTITION FOR (5) AT (100);
+ALTER TABLE
+1: COMMIT;
+COMMIT
+2: SELECT * FROM alter_move_col_part ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 101 | 101 
+ 102 | 102 
+ 103 | 103 
+ 104 | 104 
+(8 rows)
+2: DROP TABLE alter_move_col_part;
+DROP TABLE
+
+2: DROP TABLE alter_move_other;
+DROP TABLE
+
+1q: ... <quitting>
+2q: ... <quitting>

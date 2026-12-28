@@ -523,6 +523,27 @@ GetOldestSnapshot(void)
 }
 
 /*
+ * GetSnapshotAfterLocks
+ *		Get the snapshot for a query that a utility statement runs, once the
+ *		tables that the query reads are locked
+ *
+ * PortalRunUtility() takes the active snapshot before the statement locks any
+ * table.  If another transaction rewrote a table while the statement waited
+ * for the lock, the new storage holds only rows that this snapshot does not
+ * see, and the query would find the table empty.  In READ COMMITTED take a
+ * new snapshot, as a plain SELECT does after planning.  A transaction that
+ * keeps one snapshot keeps it here too, and a QE uses what the QD sent.
+ */
+Snapshot
+GetSnapshotAfterLocks(void)
+{
+	if (Gp_role == GP_ROLE_EXECUTE || IsolationUsesXactSnapshot())
+		return GetActiveSnapshot();
+
+	return GetTransactionSnapshot();
+}
+
+/*
  * GetCatalogSnapshot
  *		Get a snapshot that is sufficiently up-to-date for scan of the
  *		system catalog with the specified OID.

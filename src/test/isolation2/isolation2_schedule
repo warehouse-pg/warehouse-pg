@@ -77,6 +77,12 @@ test: misc
 
 test: starve_case pg_views_concurrent_drop alter_blocks_for_update_and_viceversa drop_rename reader_waits_for_lock lock_wait_reresolve_name bitmap_index_ao_sparse
 
+# snapshots that are older than the change of a table by another session
+test: aoco_alter_repeatable_read
+test: ao_cluster_concurrent_commit
+test: alter_move_rows_repeatable_read aoco_read_repeatable_read
+test: copy_to_waits_for_rewrite utility_waits_for_rewrite
+
 test: create_index_deadlock
 
 # below test(s) inject faults so each of them need to be in a separate group

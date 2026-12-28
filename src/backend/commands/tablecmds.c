@@ -18706,6 +18706,7 @@ ATExecExpandTableCTAS(AlterTableCmd *rootCmd, Relation rel, AlterTableCmd *cmd)
 		/* Step (c) - run on all nodes */
 		queryDesc->ddesc = makeNode(QueryDispatchDesc);
 		queryDesc->ddesc->useChangedAOOpts = false;
+		queryDesc->ddesc->useLatestSnapshot = true;
 
 		check_and_unassign_from_resgroup(queryDesc->plannedstmt);
 		queryDesc->plannedstmt->query_mem =
@@ -19458,6 +19459,7 @@ ATExecSetDistributedBy(Relation rel, Node *node, AlterTableCmd *cmd)
 			/* Step (c) - run on all nodes */
 			queryDesc->ddesc = makeNode(QueryDispatchDesc);
 			queryDesc->ddesc->useChangedAOOpts = false;
+			queryDesc->ddesc->useLatestSnapshot = true;
 		
 			/* GPDB hook for collecting query info */
 			if (query_info_collect_hook)
