@@ -236,6 +236,9 @@ typedef struct AOCSScanDescData
 	 */ 
 	Snapshot	appendOnlyMetaDataSnapshot;
 
+	/* CheckAOCSColumnsSerializable() has passed for this scan */
+	bool		columnsChecked;
+
 	/*
 	 * Anonymous struct containing column level informations. In AOCS relations,
 	 * it is possible to only scan a subset of the columns. That subset is

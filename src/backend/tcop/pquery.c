@@ -152,6 +152,37 @@ FreeQueryDesc(QueryDesc *qdesc)
 
 
 /*
+ * GetQueryExecSnapshot
+ *		Get the snapshot to execute a plannable query with
+ *
+ * Normally that is the transaction snapshot.  A query that ALTER TABLE runs
+ * to move the rows of a table to new storage must read every committed row,
+ * or the row is lost.  The QD runs it with GetLatestSnapshot(), but in a
+ * transaction that keeps one snapshot, GetTransactionSnapshot() returns the
+ * old one on a QE, whatever the QD sent.  The latest local snapshot is the
+ * right one there: the QD holds AccessExclusiveLock on the table, so any
+ * other transaction that changed it has committed on this segment as well.
+ */
+static Snapshot
+GetQueryExecSnapshot(QueryDispatchDesc *ddesc)
+{
+	Snapshot	snapshot = GetTransactionSnapshot();
+
+	if (Gp_role == GP_ROLE_EXECUTE &&
+		ddesc && ddesc->useLatestSnapshot &&
+		IsolationUsesXactSnapshot())
+	{
+		/* A reader gang gets the command ID from the writer's snapshot */
+		CommandId	curcid = snapshot->curcid;
+
+		snapshot = GetLatestSnapshot();
+		snapshot->curcid = curcid;
+	}
+
+	return snapshot;
+}
+
+/*
  * ProcessQuery
  *		Execute a single plannable query within a PORTAL_MULTI_QUERY,
  *		PORTAL_ONE_RETURNING, or PORTAL_ONE_MOD_WITH portal
@@ -635,7 +666,7 @@ PortalStart(Portal portal, ParamListInfo params,
 				if (snapshot)
 					PushActiveSnapshot(snapshot);
 				else
-					PushActiveSnapshot(GetTransactionSnapshot());
+					PushActiveSnapshot(GetQueryExecSnapshot(ddesc));
 
 				/* reset value */
 				needDistributedSnapshot = true;
@@ -1472,7 +1503,7 @@ PortalRunMulti(Portal portal,
 			 */
 			if (!active_snapshot_set)
 			{
-				Snapshot	snapshot = GetTransactionSnapshot();
+				Snapshot	snapshot = GetQueryExecSnapshot(portal->ddesc);
 
 				/* If told to, register the snapshot and save in portal */
 				if (setHoldSnapshot)

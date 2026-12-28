@@ -660,8 +660,10 @@ ExplainOnePlan(PlannedStmt *plannedstmt, IntoClause *into, ExplainState *es,
 	/*
 	 * Use a snapshot with an updated command ID to ensure this query sees
 	 * results of any previously executed queries.
+	 *
+	 * WHPG: the tables are locked now; see GetSnapshotAfterLocks().
 	 */
-	PushCopiedSnapshot(GetActiveSnapshot());
+	PushCopiedSnapshot(GetSnapshotAfterLocks());
 	UpdateActiveSnapshotCommandId();
 
 	/*

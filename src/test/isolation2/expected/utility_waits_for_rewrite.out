@@ -1,0 +1,745 @@
+-- A utility statement that runs a query, and that waits for a transaction which
+-- rewrites a table of that query, must read the rows of the rewritten table.
+
+-- the rows that the top node of a plan returned
+CREATE FUNCTION utility_wait_rows(q text) RETURNS text AS $$ DECLARE l text; /* in func */ BEGIN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q INTO l; /* in func */ RETURN substring(l from 'actual rows=[0-9]+'); /* in func */ END; /* in func */ $$ LANGUAGE plpgsql;
+CREATE FUNCTION
+
+-- heap table
+CREATE TABLE utility_wait_heap (a int, b int) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX utility_wait_heap_b ON utility_wait_heap (b);
+CREATE INDEX
+INSERT INTO utility_wait_heap SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+CREATE MATERIALIZED VIEW utility_wait_heap_mv AS SELECT a, b FROM utility_wait_heap DISTRIBUTED BY (a);
+SELECT 5
+CREATE UNIQUE INDEX utility_wait_heap_mv_a ON utility_wait_heap_mv (a);
+CREATE INDEX
+2: PREPARE p_heap AS SELECT count(b) FROM utility_wait_heap;
+PREPARE
+2: PREPARE q_heap AS SELECT a, b FROM utility_wait_heap;
+PREPARE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW utility_wait_heap_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_heap_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW CONCURRENTLY utility_wait_heap_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_heap_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_heap USING utility_wait_heap_b;
+CLUSTER
+2&: REFRESH MATERIALIZED VIEW utility_wait_heap_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_heap_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: EXECUTE p_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_heap USING utility_wait_heap_b;
+CLUSTER
+2&: EXECUTE p_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_heap_ctas AS EXECUTE q_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 5
+2: SELECT count(*) FROM utility_wait_heap_ctas;
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE utility_wait_heap_ctas;
+DROP TABLE
+2: DROP TABLE utility_wait_heap CASCADE;
+DROP TABLE
+
+-- only a partition is rewritten; it is locked when the query is planned
+CREATE TABLE utility_wait_heap (a int, b int) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (10) EVERY (5));
+CREATE TABLE
+INSERT INTO utility_wait_heap SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_heap_ctas AS SELECT a, b FROM utility_wait_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_heap_ctas;
+ count 
+-------
+ 8     
+(1 row)
+2: DROP TABLE utility_wait_heap_ctas;
+DROP TABLE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE MATERIALIZED VIEW utility_wait_heap_mv AS SELECT a, b FROM utility_wait_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_heap_mv;
+ count 
+-------
+ 8     
+(1 row)
+
+2: BEGIN;
+BEGIN
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: DECLARE c CURSOR FOR SELECT count(b) FROM utility_wait_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+DECLARE CURSOR
+2: FETCH c;
+ count 
+-------
+ 8     
+(1 row)
+2: COMMIT;
+COMMIT
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: SELECT utility_wait_rows('SELECT a, b FROM utility_wait_heap');  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ utility_wait_rows 
+-------------------
+ actual rows=8     
+(1 row)
+2: DROP TABLE utility_wait_heap CASCADE;
+DROP TABLE
+
+-- row-oriented append-optimized table
+CREATE TABLE utility_wait_row (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX utility_wait_row_b ON utility_wait_row (b);
+CREATE INDEX
+INSERT INTO utility_wait_row SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+CREATE MATERIALIZED VIEW utility_wait_row_mv AS SELECT a, b FROM utility_wait_row DISTRIBUTED BY (a);
+SELECT 5
+CREATE UNIQUE INDEX utility_wait_row_mv_a ON utility_wait_row_mv (a);
+CREATE INDEX
+2: PREPARE p_row AS SELECT count(b) FROM utility_wait_row;
+PREPARE
+2: PREPARE q_row AS SELECT a, b FROM utility_wait_row;
+PREPARE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW utility_wait_row_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_row_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW CONCURRENTLY utility_wait_row_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_row_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_row USING utility_wait_row_b;
+CLUSTER
+2&: REFRESH MATERIALIZED VIEW utility_wait_row_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_row_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: EXECUTE p_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_row USING utility_wait_row_b;
+CLUSTER
+2&: EXECUTE p_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_row_ctas AS EXECUTE q_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 5
+2: SELECT count(*) FROM utility_wait_row_ctas;
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE utility_wait_row_ctas;
+DROP TABLE
+2: DROP TABLE utility_wait_row CASCADE;
+DROP TABLE
+
+-- only a partition is rewritten; it is locked when the query is planned
+CREATE TABLE utility_wait_row (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (10) EVERY (5));
+CREATE TABLE
+INSERT INTO utility_wait_row SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_row_ctas AS SELECT a, b FROM utility_wait_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_row_ctas;
+ count 
+-------
+ 8     
+(1 row)
+2: DROP TABLE utility_wait_row_ctas;
+DROP TABLE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE MATERIALIZED VIEW utility_wait_row_mv AS SELECT a, b FROM utility_wait_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_row_mv;
+ count 
+-------
+ 8     
+(1 row)
+
+2: BEGIN;
+BEGIN
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: DECLARE c CURSOR FOR SELECT count(b) FROM utility_wait_row;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+DECLARE CURSOR
+2: FETCH c;
+ count 
+-------
+ 8     
+(1 row)
+2: COMMIT;
+COMMIT
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_row_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: SELECT utility_wait_rows('SELECT a, b FROM utility_wait_row');  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ utility_wait_rows 
+-------------------
+ actual rows=8     
+(1 row)
+2: DROP TABLE utility_wait_row CASCADE;
+DROP TABLE
+
+-- column-oriented append-optimized table
+CREATE TABLE utility_wait_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX utility_wait_col_b ON utility_wait_col (b);
+CREATE INDEX
+INSERT INTO utility_wait_col SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+CREATE MATERIALIZED VIEW utility_wait_col_mv AS SELECT a, b FROM utility_wait_col DISTRIBUTED BY (a);
+SELECT 5
+CREATE UNIQUE INDEX utility_wait_col_mv_a ON utility_wait_col_mv (a);
+CREATE INDEX
+2: PREPARE p_col AS SELECT count(b) FROM utility_wait_col;
+PREPARE
+2: PREPARE q_col AS SELECT a, b FROM utility_wait_col;
+PREPARE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW utility_wait_col_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_col_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: REFRESH MATERIALIZED VIEW CONCURRENTLY utility_wait_col_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_col_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_col USING utility_wait_col_b;
+CLUSTER
+2&: REFRESH MATERIALIZED VIEW utility_wait_col_mv;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+REFRESH MATERIALIZED VIEW
+2: SELECT count(*) FROM utility_wait_col_mv;
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: EXECUTE p_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER utility_wait_col USING utility_wait_col_b;
+CLUSTER
+2&: EXECUTE p_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col SET DISTRIBUTED BY (a);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_col_ctas AS EXECUTE q_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 5
+2: SELECT count(*) FROM utility_wait_col_ctas;
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE utility_wait_col_ctas;
+DROP TABLE
+2: DROP TABLE utility_wait_col CASCADE;
+DROP TABLE
+
+-- only a partition is rewritten; it is locked when the query is planned
+CREATE TABLE utility_wait_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a) PARTITION BY RANGE (b) (START (0) END (10) EVERY (5));
+CREATE TABLE
+INSERT INTO utility_wait_col SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE TABLE utility_wait_col_ctas AS SELECT a, b FROM utility_wait_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_col_ctas;
+ count 
+-------
+ 8     
+(1 row)
+2: DROP TABLE utility_wait_col_ctas;
+DROP TABLE
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: CREATE MATERIALIZED VIEW utility_wait_col_mv AS SELECT a, b FROM utility_wait_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+SELECT 8
+2: SELECT count(*) FROM utility_wait_col_mv;
+ count 
+-------
+ 8     
+(1 row)
+
+2: BEGIN;
+BEGIN
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: DECLARE c CURSOR FOR SELECT count(b) FROM utility_wait_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+DECLARE CURSOR
+2: FETCH c;
+ count 
+-------
+ 8     
+(1 row)
+2: COMMIT;
+COMMIT
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: SELECT utility_wait_rows('SELECT a, b FROM utility_wait_col');  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ utility_wait_rows 
+-------------------
+ actual rows=8     
+(1 row)
+2: DROP TABLE utility_wait_col CASCADE;
+DROP TABLE
+
+-- Only a partition is rewritten, and the scan of GPORCA has no range table
+-- entry for it.  The coordinator must lock the partition before it takes the
+-- snapshot: when it reuses a plan, and for a bitmap scan.
+2: SET optimizer = on;
+SET
+2: SET plan_cache_mode = force_generic_plan;
+SET
+CREATE TABLE utility_wait_orca_heap (a int, b int) DISTRIBUTED BY (a) PARTITION BY RANGE (a) (START (1) END (9) EVERY (4));
+CREATE TABLE
+CREATE INDEX utility_wait_orca_heap_b ON utility_wait_orca_heap USING brin (b);
+CREATE INDEX
+INSERT INTO utility_wait_orca_heap SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+ANALYZE utility_wait_orca_heap;
+ANALYZE
+2: SET optimizer_enable_dynamictablescan = off;
+SET
+2: EXPLAIN (COSTS OFF) SELECT count(b) FROM utility_wait_orca_heap WHERE b > 0;
+ QUERY PLAN                                                                    
+-------------------------------------------------------------------------------
+ Finalize Aggregate                                                            
+   ->  Gather Motion 3:1  (slice1; segments: 3)                                
+         ->  Partial Aggregate                                                 
+               ->  Dynamic Bitmap Heap Scan on utility_wait_orca_heap          
+                     Number of partitions to scan: 2 (out of 2)                
+                     Recheck Cond: (b > 0)                                     
+                     Filter: (b > 0)                                           
+                     ->  Dynamic Bitmap Index Scan on utility_wait_orca_heap_b 
+                           Index Cond: (b > 0)                                 
+ Optimizer: GPORCA                                                             
+(10 rows)
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_orca_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: SELECT count(b) FROM utility_wait_orca_heap WHERE b > 0;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 8     
+(1 row)
+2: RESET optimizer_enable_dynamictablescan;
+RESET
+2: PREPARE p_orca_heap AS SELECT count(b) FROM utility_wait_orca_heap;
+PREPARE
+2: EXPLAIN (COSTS OFF) EXECUTE p_orca_heap;
+ QUERY PLAN                                                     
+----------------------------------------------------------------
+ Finalize Aggregate                                             
+   ->  Gather Motion 3:1  (slice1; segments: 3)                 
+         ->  Partial Aggregate                                  
+               ->  Dynamic Seq Scan on utility_wait_orca_heap   
+                     Number of partitions to scan: 2 (out of 2) 
+ Optimizer: GPORCA                                              
+(6 rows)
+2: EXECUTE p_orca_heap;
+ count 
+-------
+ 8     
+(1 row)
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_orca_heap_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: EXECUTE p_orca_heap;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 8     
+(1 row)
+2: DROP TABLE utility_wait_orca_heap;
+DROP TABLE
+CREATE TABLE utility_wait_orca_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a) PARTITION BY RANGE (a) (START (1) END (9) EVERY (4));
+CREATE TABLE
+CREATE INDEX utility_wait_orca_col_b ON utility_wait_orca_col USING brin (b);
+CREATE INDEX
+INSERT INTO utility_wait_orca_col SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+ANALYZE utility_wait_orca_col;
+ANALYZE
+2: SET optimizer_enable_dynamictablescan = off;
+SET
+2: EXPLAIN (COSTS OFF) SELECT count(b) FROM utility_wait_orca_col WHERE b > 0;
+ QUERY PLAN                                                                   
+------------------------------------------------------------------------------
+ Finalize Aggregate                                                           
+   ->  Gather Motion 3:1  (slice1; segments: 3)                               
+         ->  Partial Aggregate                                                
+               ->  Dynamic Bitmap Heap Scan on utility_wait_orca_col          
+                     Number of partitions to scan: 2 (out of 2)               
+                     Recheck Cond: (b > 0)                                    
+                     Filter: (b > 0)                                          
+                     ->  Dynamic Bitmap Index Scan on utility_wait_orca_col_b 
+                           Index Cond: (b > 0)                                
+ Optimizer: GPORCA                                                            
+(10 rows)
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_orca_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: SELECT count(b) FROM utility_wait_orca_col WHERE b > 0;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 8     
+(1 row)
+2: RESET optimizer_enable_dynamictablescan;
+RESET
+2: PREPARE p_orca_col AS SELECT count(b) FROM utility_wait_orca_col;
+PREPARE
+2: EXPLAIN (COSTS OFF) EXECUTE p_orca_col;
+ QUERY PLAN                                                     
+----------------------------------------------------------------
+ Finalize Aggregate                                             
+   ->  Gather Motion 3:1  (slice1; segments: 3)                 
+         ->  Partial Aggregate                                  
+               ->  Dynamic Seq Scan on utility_wait_orca_col    
+                     Number of partitions to scan: 2 (out of 2) 
+ Optimizer: GPORCA                                              
+(6 rows)
+2: EXECUTE p_orca_col;
+ count 
+-------
+ 8     
+(1 row)
+1: BEGIN;
+BEGIN
+1: ALTER TABLE utility_wait_orca_col_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: EXECUTE p_orca_col;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ count 
+-------
+ 8     
+(1 row)
+2: DROP TABLE utility_wait_orca_col;
+DROP TABLE
+2: RESET plan_cache_mode;
+RESET
+2: RESET optimizer;
+RESET
+
+-- a REPEATABLE READ transaction keeps its snapshot
+CREATE TABLE utility_wait_rr (a int, b int) DISTRIBUTED BY (a);
+CREATE TABLE
+INSERT INTO utility_wait_rr SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+2: PREPARE p_rr AS SELECT count(b) FROM utility_wait_rr;
+PREPARE
+2: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+2: SELECT count(*) FROM utility_wait_rr;
+ count 
+-------
+ 5     
+(1 row)
+1: INSERT INTO utility_wait_rr VALUES (6, 6);
+INSERT 0 1
+2: EXECUTE p_rr;
+ count 
+-------
+ 5     
+(1 row)
+2: DECLARE c CURSOR FOR SELECT count(b) FROM utility_wait_rr;
+DECLARE CURSOR
+2: FETCH c;
+ count 
+-------
+ 5     
+(1 row)
+2: CREATE TABLE utility_wait_rr_ctas AS SELECT * FROM utility_wait_rr;
+SELECT 5
+2: SELECT count(*) FROM utility_wait_rr_ctas;
+ count 
+-------
+ 5     
+(1 row)
+2: SELECT utility_wait_rows('SELECT a, b FROM utility_wait_rr');
+ utility_wait_rows 
+-------------------
+ actual rows=5     
+(1 row)
+2: COMMIT;
+COMMIT
+2: EXECUTE p_rr;
+ count 
+-------
+ 6     
+(1 row)
+2: DROP TABLE utility_wait_rr, utility_wait_rr_ctas;
+DROP TABLE
+2: DROP FUNCTION utility_wait_rows(text);
+DROP FUNCTION
+
+1q: ... <quitting>
+2q: ... <quitting>

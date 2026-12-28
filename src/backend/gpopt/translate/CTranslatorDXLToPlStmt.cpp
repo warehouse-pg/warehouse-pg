@@ -257,6 +257,10 @@ CTranslatorDXLToPlStmt::GetPlannedStmtFromDXL(const CDXLNode *dxlnode,
 
 	planned_stmt->canSetTag = can_set_tag;
 	planned_stmt->relationOids = oids_list;
+	planned_stmt->dynamicScanRelids =
+		m_dxl_to_plstmt_context->GetDynamicScanRelids();
+	planned_stmt->dynamicScanLockmodes =
+		m_dxl_to_plstmt_context->GetDynamicScanLockmodes();
 
 	planned_stmt->commandType = m_cmd_type;
 
@@ -1202,6 +1206,11 @@ CTranslatorDXLToPlStmt::SetParamIds(Plan *plan)
 	plan->allParam = bitmapset;
 }
 
+// Return the OIDs of the partitions of a dynamic scan, and lock them.  The
+// coordinator must hold the locks before the snapshot of the query is taken,
+// like the planner does for the partitions it expands: a scan that first
+// meets the lock on a segment reads with a snapshot that is older than a
+// rewrite of the partition it waited for.
 List *
 CTranslatorDXLToPlStmt::TranslatePartOids(IMdIdArray *parts, INT lockmode)
 {
@@ -1211,9 +1220,7 @@ CTranslatorDXLToPlStmt::TranslatePartOids(IMdIdArray *parts, INT lockmode)
 	{
 		Oid part = CMDIdGPDB::CastMdid((*parts)[ul])->Oid();
 		oids_list = gpdb::LAppendOid(oids_list, part);
-		// Since parser locks only root partition, locking the leaf
-		// partitions which we have to scan.
-		gpdb::GPDBLockRelationOid(part, lockmode);
+		m_dxl_to_plstmt_context->LockDynamicScanPartition(part, lockmode);
 	}
 	return oids_list;
 }
@@ -5363,14 +5370,8 @@ CTranslatorDXLToPlStmt::TranslateDXLDynForeignScan(
 
 	IMdIdArray *parts = dyn_foreign_scan_dxlop->GetParts();
 
-	List *oids_list = NIL;
-	for (ULONG ul = 0; ul < parts->Size(); ul++)
-	{
-		Oid part = CMDIdGPDB::CastMdid((*parts)[ul])->Oid();
-		oids_list = gpdb::LAppendOid(oids_list, part);
-	}
-
-	dyn_foreign_scan->partOids = oids_list;
+	dyn_foreign_scan->partOids = TranslatePartOids(
+		parts, dyn_foreign_scan_dxlop->GetDXLTableDescr()->LockMode());
 
 	OID oid_type =
 		CMDIdGPDB::CastMdid(m_md_accessor->PtMDType<IMDTypeInt4>()->MDId())
@@ -7477,17 +7478,9 @@ CTranslatorDXLToPlStmt::TranslateDXLBitmapTblScan(
 		CDXLPhysicalDynamicBitmapTableScan *phy_dyn_bitmap_tblscan_dxlop =
 			CDXLPhysicalDynamicBitmapTableScan::Cast(dxl_operator);
 
-		IMdIdArray *parts = phy_dyn_bitmap_tblscan_dxlop->GetParts();
-
-		List *oids_list = NIL;
-
-		for (ULONG ul = 0; ul < parts->Size(); ul++)
-		{
-			Oid part = CMDIdGPDB::CastMdid((*parts)[ul])->Oid();
-			oids_list = gpdb::LAppendOid(oids_list, part);
-		}
-
-		dscan->partOids = oids_list;
+		dscan->partOids =
+			TranslatePartOids(phy_dyn_bitmap_tblscan_dxlop->GetParts(),
+							  table_descr->LockMode());
 
 		OID oid_type =
 			CMDIdGPDB::CastMdid(m_md_accessor->PtMDType<IMDTypeInt4>()->MDId())

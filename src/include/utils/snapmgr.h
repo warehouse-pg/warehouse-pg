@@ -101,6 +101,7 @@ extern PGDLLIMPORT SnapshotData CatalogSnapshotData;
 
 extern Snapshot GetTransactionSnapshot(void);
 extern Snapshot GetLatestSnapshot(void);
+extern Snapshot GetSnapshotAfterLocks(void);
 extern void SnapshotSetCommandId(CommandId curcid);
 extern Snapshot GetOldestSnapshot(void);
 

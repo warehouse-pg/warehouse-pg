@@ -1708,6 +1708,7 @@ AcquireExecutorLocks(List *stmt_list, bool acquire)
 	{
 		PlannedStmt *plannedstmt = lfirst_node(PlannedStmt, lc1);
 		ListCell   *lc2;
+		ListCell   *lc3;
 
 		if (plannedstmt->commandType == CMD_UTILITY)
 		{
@@ -1742,6 +1743,21 @@ AcquireExecutorLocks(List *stmt_list, bool acquire)
 				LockRelationOid(rte->relid, rte->rellockmode);
 			else
 				UnlockRelationOid(rte->relid, rte->rellockmode);
+		}
+
+		/*
+		 * WHPG: the partitions that the Dynamic Scan nodes of a GPORCA plan
+		 * can scan are not in the range table.  Lock them here as well, so
+		 * that the coordinator holds the locks before the snapshot of the
+		 * execution is taken, as it does when the plan is created.
+		 */
+		forboth(lc2, plannedstmt->dynamicScanRelids,
+				lc3, plannedstmt->dynamicScanLockmodes)
+		{
+			if (acquire)
+				LockRelationOid(lfirst_oid(lc2), lfirst_int(lc3));
+			else
+				UnlockRelationOid(lfirst_oid(lc2), lfirst_int(lc3));
 		}
 	}
 }

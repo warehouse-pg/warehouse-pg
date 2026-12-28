@@ -72,6 +72,7 @@
 #include "catalog/catalog.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_extprotocol.h"
+#include "catalog/pg_inherits.h"
 #include "cdb/cdbappendonlyam.h"
 #include "cdb/cdbaocsam.h"
 #include "cdb/cdbconn.h"
@@ -1330,6 +1331,21 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 								 stmt->attlist, options);
 
 			/*
+			 * WHPG: take the snapshot when the table is locked; see
+			 * GetSnapshotAfterLocks().  BeginCopyTo() does this for a query.
+			 * The segments scan the partitions of a partitioned table, so
+			 * lock those first as well.
+			 */
+			if (cstate->rel)
+			{
+				if (Gp_role != GP_ROLE_EXECUTE &&
+					cstate->rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+					(void) find_all_inheritors(RelationGetRelid(cstate->rel),
+											   AccessShareLock, NULL);
+				PushActiveSnapshot(GetSnapshotAfterLocks());
+			}
+
+			/*
 			 * "copy t to file on segment"					CopyDispatchOnSegment
 			 * "copy (select * from t) to file on segment"	CopyToQueryOnSegment
 			 * "copy t/(select * from t) to file"			DoCopyTo
@@ -1343,6 +1359,9 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 			}
 			else
 				*processed = DoCopyTo(cstate);	/* copy from database to file */
+
+			if (cstate->rel)
+				PopActiveSnapshot();
 		}
 		PG_CATCH();
 		{
@@ -2089,8 +2108,10 @@ BeginCopy(ParseState *pstate,
 		/*
 		 * Use a snapshot with an updated command ID to ensure this query sees
 		 * results of any previously executed queries.
+		 *
+		 * WHPG: planning locked the tables; see GetSnapshotAfterLocks().
 		 */
-		PushCopiedSnapshot(GetActiveSnapshot());
+		PushCopiedSnapshot(GetSnapshotAfterLocks());
 		UpdateActiveSnapshotCommandId();
 
 		/* Create dest receiver for COPY OUT */

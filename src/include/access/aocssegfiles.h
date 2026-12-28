@@ -160,6 +160,10 @@ AOCSFileSegInfoWriteVpe(Relation prel,
 						int32 segno,
 						struct AOCSWriteColumnDescData *desc,
 						bool empty);
+extern void CheckAOCSFileSegInfoSerializable(Relation prel);
+extern void CheckAOCSIndexedColumnsSerializable(Relation prel, Snapshot snapshot);
+extern void CheckAOCSColumnsSerializable(Relation prel, Snapshot snapshot,
+										 AttrNumber *attnos, int nattnos);
 extern void AOCSFileSegInfoAddCount(Relation prel, int32 segno, int64 tupadded, int64 varblockadded, int64 modcount_added);
 extern void ClearAOCSFileSegInfo(Relation prel, int segno);
 extern void MarkAOCSFileSegInfoAwaitingDrop(Relation parentrel, int segno);

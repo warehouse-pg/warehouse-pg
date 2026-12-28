@@ -120,6 +120,8 @@ CContextDXLToPlStmt::CContextDXLToPlStmt(
 	  m_param_types_list(NIL),
 	  m_distribution_hashops(distribution_hashops),
 	  m_rtable_entries_list(nullptr),
+	  m_dynamic_scan_relids(NIL),
+	  m_dynamic_scan_lockmodes(NIL),
 	  m_subplan_entries_list(nullptr),
 	  m_subplan_sliceids_list(nullptr),
 	  m_slices_list(nullptr),
@@ -293,6 +295,26 @@ CContextDXLToPlStmt::AddRTE(RangeTblEntry *rte, BOOL is_result_relation)
 		rte->inFromCl = false;
 		m_result_relation_index = gpdb::ListLength(m_rtable_entries_list);
 	}
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CContextDXLToPlStmt::LockDynamicScanPartition
+//
+//	@doc:
+//		Lock a partition that a dynamic scan can scan.  The parser locked
+//		only the root, and the partition gets no range table entry, so it
+//		is also remembered: the plan cache must lock it again before every
+//		execution that reuses the plan
+//
+//---------------------------------------------------------------------------
+void
+CContextDXLToPlStmt::LockDynamicScanPartition(Oid relid, int lockmode)
+{
+	gpdb::GPDBLockRelationOid(relid, lockmode);
+	m_dynamic_scan_relids = gpdb::LAppendOid(m_dynamic_scan_relids, relid);
+	m_dynamic_scan_lockmodes =
+		gpdb::LAppendInt(m_dynamic_scan_lockmodes, lockmode);
 }
 
 //---------------------------------------------------------------------------

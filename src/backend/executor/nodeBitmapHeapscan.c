@@ -43,6 +43,7 @@
 
 #include <math.h>
 
+#include "access/aocssegfiles.h"
 #include "access/relscan.h"
 #include "access/tableam.h"
 #include "access/transam.h"
@@ -148,6 +149,16 @@ BitmapHeapNext(BitmapHeapScanState *node)
 	 */
 	if (!node->initialized)
 	{
+		/*
+		 * WHPG: the bitmap comes from an index, and an index of a
+		 * column-oriented append-optimized table can hold values that the
+		 * snapshot does not see.  Check before building the bitmap, as an
+		 * empty one can be wrong too.
+		 */
+		if (RelationIsAoCols(node->ss.ss_currentRelation))
+			CheckAOCSIndexedColumnsSerializable(node->ss.ss_currentRelation,
+												node->ss.ps.state->es_snapshot);
+
 		if (!pstate)
 		{
 			tbm = (Node *) MultiExecProcNode(outerPlanState(node));

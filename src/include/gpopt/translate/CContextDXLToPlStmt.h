@@ -152,6 +152,11 @@ private:
 	// list of all rtable entries
 	List *m_rtable_entries_list;
 
+	// partitions that the dynamic scans of the plan can scan, and the lock
+	// mode of each
+	List *m_dynamic_scan_relids;
+	List *m_dynamic_scan_lockmodes;
+
 	// list of all subplan entries
 	List *m_subplan_entries_list;
 	List *m_subplan_sliceids_list;
@@ -219,6 +224,22 @@ public:
 	GetRTableEntriesList() const
 	{
 		return m_rtable_entries_list;
+	}
+
+	// lock a partition that a dynamic scan can scan, and remember it for
+	// the executions that reuse the plan
+	void LockDynamicScanPartition(Oid relid, int lockmode);
+
+	List *
+	GetDynamicScanRelids() const
+	{
+		return m_dynamic_scan_relids;
+	}
+
+	List *
+	GetDynamicScanLockmodes() const
+	{
+		return m_dynamic_scan_lockmodes;
 	}
 
 	List *

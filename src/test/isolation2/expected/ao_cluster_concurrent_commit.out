@@ -1,0 +1,258 @@
+-- CLUSTER and ALTER TABLE REPACK of an append-optimized table must copy the
+-- rows that were committed while the command waited for the table lock, or
+-- after the snapshot of a REPEATABLE READ transaction.
+
+CREATE TABLE ao_cluster_row (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX ao_cluster_row_b ON ao_cluster_row (b);
+CREATE INDEX
+INSERT INTO ao_cluster_row SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+
+-- CLUSTER waits for the lock of a transaction that inserts and deletes rows
+1: BEGIN;
+BEGIN
+1: INSERT INTO ao_cluster_row SELECT i, i FROM generate_series(111, 113) i;
+INSERT 0 3
+1: DELETE FROM ao_cluster_row WHERE b = 1;
+DELETE 1
+2&: CLUSTER ao_cluster_row USING ao_cluster_row_b;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+CLUSTER
+2: SELECT * FROM ao_cluster_row ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+(7 rows)
+
+-- CLUSTER in a REPEATABLE READ transaction, which also wrote to the table
+2: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+2: SELECT count(*) FROM ao_cluster_row;
+ count 
+-------
+ 7     
+(1 row)
+1: INSERT INTO ao_cluster_row VALUES (121, 121);
+INSERT 0 1
+2: INSERT INTO ao_cluster_row VALUES (122, 122);
+INSERT 0 1
+2: CLUSTER ao_cluster_row USING ao_cluster_row_b;
+CLUSTER
+2: COMMIT;
+COMMIT
+2: SELECT * FROM ao_cluster_row ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+(9 rows)
+
+-- REPACK waits for the lock of a transaction that inserts and deletes rows
+1: BEGIN;
+BEGIN
+1: INSERT INTO ao_cluster_row SELECT i, i FROM generate_series(131, 133) i;
+INSERT 0 3
+1: DELETE FROM ao_cluster_row WHERE b = 2;
+DELETE 1
+2&: ALTER TABLE ao_cluster_row REPACK BY COLUMNS (b);  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ALTER TABLE
+2: SELECT * FROM ao_cluster_row ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+(11 rows)
+
+-- REPACK in a REPEATABLE READ transaction, which also wrote to the table
+2: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+2: SELECT count(*) FROM ao_cluster_row;
+ count 
+-------
+ 11    
+(1 row)
+1: INSERT INTO ao_cluster_row VALUES (141, 141);
+INSERT 0 1
+2: INSERT INTO ao_cluster_row VALUES (142, 142);
+INSERT 0 1
+2: ALTER TABLE ao_cluster_row REPACK BY COLUMNS (b);
+ALTER TABLE
+2: COMMIT;
+COMMIT
+2: SELECT * FROM ao_cluster_row ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+ 141 | 141 
+ 142 | 142 
+(13 rows)
+
+2: DROP TABLE ao_cluster_row;
+DROP TABLE
+
+CREATE TABLE ao_cluster_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX ao_cluster_col_b ON ao_cluster_col (b);
+CREATE INDEX
+INSERT INTO ao_cluster_col SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+
+-- CLUSTER waits for the lock of a transaction that inserts and deletes rows
+1: BEGIN;
+BEGIN
+1: INSERT INTO ao_cluster_col SELECT i, i FROM generate_series(111, 113) i;
+INSERT 0 3
+1: DELETE FROM ao_cluster_col WHERE b = 1;
+DELETE 1
+2&: CLUSTER ao_cluster_col USING ao_cluster_col_b;  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+CLUSTER
+2: SELECT * FROM ao_cluster_col ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+(7 rows)
+
+-- CLUSTER in a REPEATABLE READ transaction, which also wrote to the table
+2: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+2: SELECT count(*) FROM ao_cluster_col;
+ count 
+-------
+ 7     
+(1 row)
+1: INSERT INTO ao_cluster_col VALUES (121, 121);
+INSERT 0 1
+2: INSERT INTO ao_cluster_col VALUES (122, 122);
+INSERT 0 1
+2: CLUSTER ao_cluster_col USING ao_cluster_col_b;
+CLUSTER
+2: COMMIT;
+COMMIT
+2: SELECT * FROM ao_cluster_col ORDER BY b;
+ a   | b   
+-----+-----
+ 2   | 2   
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+(9 rows)
+
+-- REPACK waits for the lock of a transaction that inserts and deletes rows
+1: BEGIN;
+BEGIN
+1: INSERT INTO ao_cluster_col SELECT i, i FROM generate_series(131, 133) i;
+INSERT 0 3
+1: DELETE FROM ao_cluster_col WHERE b = 2;
+DELETE 1
+2&: ALTER TABLE ao_cluster_col REPACK BY COLUMNS (b);  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ALTER TABLE
+2: SELECT * FROM ao_cluster_col ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+(11 rows)
+
+-- REPACK in a REPEATABLE READ transaction, which also wrote to the table
+2: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+2: SELECT count(*) FROM ao_cluster_col;
+ count 
+-------
+ 11    
+(1 row)
+1: INSERT INTO ao_cluster_col VALUES (141, 141);
+INSERT 0 1
+2: INSERT INTO ao_cluster_col VALUES (142, 142);
+INSERT 0 1
+2: ALTER TABLE ao_cluster_col REPACK BY COLUMNS (b);
+ALTER TABLE
+2: COMMIT;
+COMMIT
+2: SELECT * FROM ao_cluster_col ORDER BY b;
+ a   | b   
+-----+-----
+ 3   | 3   
+ 4   | 4   
+ 5   | 5   
+ 111 | 111 
+ 112 | 112 
+ 113 | 113 
+ 121 | 121 
+ 122 | 122 
+ 131 | 131 
+ 132 | 132 
+ 133 | 133 
+ 141 | 141 
+ 142 | 142 
+(13 rows)
+
+2: DROP TABLE ao_cluster_col;
+DROP TABLE
+
+1q: ... <quitting>
+2q: ... <quitting>

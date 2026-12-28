@@ -415,6 +415,16 @@ initscan_with_colinfo(AOCSScanDesc scan)
 												scan->columnScanInfo.num_proj_atts,
 												anchor_colno);
 
+	/* A rescan reads the same columns with the same snapshot */
+	if (scan->total_seg > 0 && !scan->columnsChecked)
+	{
+		CheckAOCSColumnsSerializable(scan->rs_base.rs_rd,
+									 scan->appendOnlyMetaDataSnapshot,
+									 scan->columnScanInfo.proj_atts,
+									 scan->columnScanInfo.num_proj_atts);
+		scan->columnsChecked = true;
+	}
+
 	open_ds_read(scan->rs_base.rs_rd, scan->columnScanInfo.ds,
 				 scan->columnScanInfo.relationTupleDesc,
 				 scan->columnScanInfo.proj_atts, scan->columnScanInfo.num_proj_atts,
@@ -3119,6 +3129,11 @@ aocs_fetch_init(Relation relation,
 
 	Assert(relation->rd_att != NULL);
 
+	if (aocsFetchDesc->totalSegfiles > 0)
+		CheckAOCSColumnsSerializable(relation, appendOnlyMetaDataSnapshot,
+									 aocsFetchDesc->blockDirectory.proj_atts,
+									 aocsFetchDesc->blockDirectory.num_proj_atts);
+
 	aocsFetchDesc->datumStreamFetchDesc = (DatumStreamFetchDesc *)
 		palloc0(relation->rd_att->natts * sizeof(DatumStreamFetchDesc));
 
@@ -4445,6 +4460,8 @@ aocs_writecol_add(Oid relid, List *newvals, List *constraints, TupleDesc oldDesc
 	rel = heap_open(relid, NoLock);
 	Assert(RelationIsAoCols(rel));
 
+	CheckAOCSFileSegInfoSerializable(rel);
+
 	/*
 	 * There might be AWAITING_DROP segments occupying spaces for failing
 	 * to drop at VACUUM in the case of cleaning up happened concurrently
@@ -4745,6 +4762,9 @@ aocs_writecol_rewrite(Oid relid, List *newvals, TupleDesc oldDesc)
 
 	estate = CreateExecutorState();
 	Assert(newvals);
+
+	CheckAOCSFileSegInfoSerializable(rel);
+
 	segInfos = GetAllAOCSFileSegInfo(rel, snapshot, &nseg, NULL);
 
 	if (Gp_role != GP_ROLE_DISPATCH && nseg >= 1)

@@ -1053,7 +1053,8 @@ AtExecGPSplitPartition(Relation rel, AlterTableCmd *cmd)
 						 quote_identifier(RelationGetRelationName(rel)),
 						 quote_identifier(tmprv->schemaname),
 						 quote_identifier(tmprv->relname));
-		execute_sql_string(buf.data);
+		/* the old partition is dropped next: copy every committed row */
+		execute_sql_string_extended(buf.data, true);
 	}
 
 	/* drop tmp table */

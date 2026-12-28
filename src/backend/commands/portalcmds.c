@@ -205,8 +205,10 @@ PerformCursorOpen(DeclareCursorStmt *cstmt, ParamListInfo params,
 
 	/*
 	 * Start execution, inserting parameters if any.
+	 *
+	 * WHPG: planning locked the tables; see GetSnapshotAfterLocks().
 	 */
-	PortalStart(portal, params, 0, GetActiveSnapshot(), NULL);
+	PortalStart(portal, params, 0, GetSnapshotAfterLocks(), NULL);
 
 	Assert(portal->strategy == PORTAL_ONE_SELECT);
 

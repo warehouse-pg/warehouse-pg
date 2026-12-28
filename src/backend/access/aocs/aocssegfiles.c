@@ -909,6 +909,179 @@ UpdateAOCSFileSegInfo(AOCSInsertDesc idesc)
 }
 
 /*
+ * Raise a serialization failure if the transaction snapshot does not see the
+ * latest version of a pg_aocsseg_* row of 'prel'.
+ *
+ * WHPG: ALTER TABLE writes a new version of these rows when it adds or
+ * rewrites columns.  In a transaction that keeps one snapshot, a row that
+ * another transaction changed after that snapshot would then be visible
+ * twice: the version from before that change, and the one ALTER TABLE wrote.
+ * Scans would read the segment file twice.  Scanning with the latest versions
+ * instead does not help: the snapshot can need a segment file that VACUUM has
+ * compacted since, and ALTER TABLE does not write columns for those.
+ *
+ * The caller holds AccessExclusiveLock on 'prel', so the rows cannot change
+ * after this check.
+ */
+void
+CheckAOCSFileSegInfoSerializable(Relation prel)
+{
+	Snapshot	snapshot;
+	Relation	segrel;
+	SysScanDesc scan;
+	HeapTuple	tup;
+	Oid			segrelid;
+
+	if (!IsolationUsesXactSnapshot())
+		return;
+
+	Assert(CheckRelationLockedByMe(prel, AccessExclusiveLock, true));
+
+	snapshot = RegisterSnapshot(GetTransactionSnapshot());
+
+	GetAppendOnlyEntryAuxOids(prel, &segrelid, NULL, NULL);
+	segrel = heap_open(segrelid, AccessShareLock);
+	scan = systable_beginscan(segrel, InvalidOid, false, NULL, 0, NULL);
+	while ((tup = systable_getnext(scan)) != NULL)
+	{
+		HeapTupleData snaptup;
+		Buffer		buf;
+
+		snaptup.t_self = tup->t_self;
+		if (!heap_fetch(segrel, snapshot, &snaptup, &buf))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access due to concurrent update"),
+					 errdetail("Append-optimized relation \"%s\" was changed after the transaction's snapshot was taken.",
+							   RelationGetRelationName(prel)),
+					 errhint("Retry the transaction.")));
+		ReleaseBuffer(buf);
+	}
+	systable_endscan(scan);
+	heap_close(segrel, AccessShareLock);
+	UnregisterSnapshot(snapshot);
+}
+
+/*
+ * Does 'snapshot' see a pg_attribute_encoding row of any column of 'relid'?
+ */
+static bool
+AttributeEncodingVisible(Relation encrel, Oid relid, Snapshot snapshot)
+{
+	ScanKeyData key;
+	SysScanDesc scan;
+	bool		found;
+
+	ScanKeyInit(&key, Anum_pg_attribute_encoding_attrelid,
+				BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relid));
+	scan = systable_beginscan(encrel, AttributeEncodingAttrelidIndexId, true,
+							  snapshot, 1, &key);
+	found = HeapTupleIsValid(systable_getnext(scan));
+	systable_endscan(scan);
+
+	return found;
+}
+
+/*
+ * Raise a serialization failure if 'snapshot' does not see the latest version
+ * of the pg_attribute_encoding row of a column that a scan is going to read.
+ *
+ * WHPG: that row holds the number of the column's files, and ALTER TABLE
+ * writes a new version when it adds or rewrites the column.  The catalogs
+ * tell the scan to read the new files, but pg_aocsseg_* rows that are visible
+ * to an older snapshot describe the old ones, or do not know the column.
+ *
+ * In READ COMMITTED this happens to a query in a STABLE function, which uses
+ * the snapshot of the calling statement.
+ *
+ * 'attnos' are zero-based.  A scan of columns that did not change is fine.
+ * So is a table that is newer than the snapshot, where every visible
+ * pg_aocsseg_* row was written by this transaction.
+ */
+void
+CheckAOCSColumnsSerializable(Relation prel, Snapshot snapshot,
+							 AttrNumber *attnos, int nattnos)
+{
+	Relation	encrel;
+
+	/* A rewrite of columns by ALTER TABLE scans without a snapshot */
+	if (snapshot == InvalidSnapshot || !IsMVCCSnapshot(snapshot))
+		return;
+
+	encrel = table_open(AttributeEncodingRelationId, AccessShareLock);
+	for (int i = 0; i < nattnos; i++)
+	{
+		HeapTuple	tup;
+		HeapTupleData snaptup;
+		Buffer		buf;
+
+		tup = SearchSysCache2(ATTENCODINGNUM,
+							  ObjectIdGetDatum(RelationGetRelid(prel)),
+							  Int16GetDatum(attnos[i] + 1));
+		if (!HeapTupleIsValid(tup))
+			continue;
+
+		snaptup.t_self = tup->t_self;
+		ReleaseSysCache(tup);
+		if (heap_fetch(encrel, snapshot, &snaptup, &buf))
+		{
+			ReleaseBuffer(buf);
+			continue;
+		}
+
+		if (!AttributeEncodingVisible(encrel, RelationGetRelid(prel), snapshot))
+			break;
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent update"),
+				 errdetail("Column \"%s\" of append-optimized relation \"%s\" was added or rewritten after the snapshot was taken.",
+						   NameStr(TupleDescAttr(RelationGetDescr(prel), attnos[i])->attname),
+						   RelationGetRelationName(prel)),
+				 errhint("Retry the transaction.")));
+	}
+	table_close(encrel, AccessShareLock);
+}
+
+/*
+ * Like CheckAOCSColumnsSerializable(), for the columns of the indexes of the
+ * table.
+ *
+ * WHPG: a scan that gets its tuple IDs from an index needs this check in
+ * addition to the one of the columns that it fetches.  ALTER TABLE rebuilds
+ * an index when it rewrites one of its columns, and the new index holds the
+ * new values, also for the rows that 'snapshot' sees with the old ones.  The
+ * scan would find rows by the new values and miss them by the old ones, so
+ * this must run when the scan begins, not when it fetches its first row.
+ *
+ * A bitmap scan does not know its indexes, so the columns of all indexes of
+ * the table are checked.
+ */
+void
+CheckAOCSIndexedColumnsSerializable(Relation prel, Snapshot snapshot)
+{
+	Bitmapset  *indexattrs;
+	AttrNumber *attnos;
+	int			nattnos = 0;
+	int			i = -1;
+
+	indexattrs = RelationGetIndexAttrBitmap(prel, INDEX_ATTR_BITMAP_ALL);
+	attnos = palloc(sizeof(AttrNumber) * RelationGetNumberOfAttributes(prel));
+	while ((i = bms_next_member(indexattrs, i)) >= 0)
+	{
+		AttrNumber	attno = i + FirstLowInvalidHeapAttributeNumber;
+
+		/* skip system columns and whole-row references */
+		if (attno > 0)
+			attnos[nattnos++] = attno - 1;
+	}
+
+	CheckAOCSColumnsSerializable(prel, snapshot, attnos, nattnos);
+
+	pfree(attnos);
+	bms_free(indexattrs);
+}
+
+/*
  * Update vpinfo column of pg_aocsseg_* by adding new
  * AOCSVPInfoEntries.  One VPInfoEntry is added for each newly added
  * segfile (column).  If empty=true, add empty VPInfoEntry's having

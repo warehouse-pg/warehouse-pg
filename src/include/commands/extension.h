@@ -54,6 +54,8 @@ extern ObjectAddress AlterExtensionNamespace(const char *extensionName, const ch
 											 Oid *oldschema);
 
 extern void execute_sql_string(const char *sql);
+extern void execute_sql_string_extended(const char *sql,
+										bool use_latest_snapshot);
 
 extern void ResetExtensionCreatingGlobalVarsOnQE(void);
 

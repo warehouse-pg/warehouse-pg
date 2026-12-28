@@ -1,0 +1,219 @@
+-- ALTER TABLE ADD COLUMN and ALTER COLUMN TYPE on a column-oriented
+-- append-optimized table, in a REPEATABLE READ transaction, after another
+-- session changed the table.  The transaction snapshot would see the old and
+-- the new pg_aocsseg row of a segment file, and scans would return its rows
+-- twice.  The ALTER must fail with a serialization error instead.
+
+CREATE TABLE aoco_alter_rr (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+-- one segment holds all rows
+INSERT INTO aoco_alter_rr SELECT 1, i FROM generate_series(1, 10) i;
+INSERT 0 10
+DELETE FROM aoco_alter_rr WHERE b > 5;
+DELETE 5
+
+-- INSERT, then ADD COLUMN
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 5     
+(1 row)
+2: INSERT INTO aoco_alter_rr VALUES (1, 6);
+INSERT 0 1
+1: ALTER TABLE aoco_alter_rr ADD COLUMN c int DEFAULT 7;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- INSERT, then ALTER COLUMN TYPE
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 6     
+(1 row)
+2: INSERT INTO aoco_alter_rr VALUES (1, 6);
+INSERT 0 1
+1: ALTER TABLE aoco_alter_rr ALTER COLUMN b TYPE bigint;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- DELETE, then ADD COLUMN
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 7     
+(1 row)
+2: DELETE FROM aoco_alter_rr WHERE b = 5;
+DELETE 1
+1: ALTER TABLE aoco_alter_rr ADD COLUMN c int DEFAULT 7;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- DELETE, then ALTER COLUMN TYPE
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 6     
+(1 row)
+2: DELETE FROM aoco_alter_rr WHERE b = 4;
+DELETE 1
+1: ALTER TABLE aoco_alter_rr ALTER COLUMN b TYPE bigint;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- VACUUM, then ADD COLUMN
+-- (dead rows, so that VACUUM moves the live ones to another segment file)
+INSERT INTO aoco_alter_rr SELECT 1, i FROM generate_series(11, 20) i;
+INSERT 0 10
+DELETE FROM aoco_alter_rr WHERE b > 10;
+DELETE 10
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 5     
+(1 row)
+2: VACUUM aoco_alter_rr;
+VACUUM
+1: ALTER TABLE aoco_alter_rr ADD COLUMN c int DEFAULT 7;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- VACUUM, then ALTER COLUMN TYPE
+-- (dead rows, so that VACUUM moves the live ones to another segment file)
+INSERT INTO aoco_alter_rr SELECT 1, i FROM generate_series(11, 20) i;
+INSERT 0 10
+DELETE FROM aoco_alter_rr WHERE b > 10;
+DELETE 10
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 5     
+(1 row)
+2: VACUUM aoco_alter_rr;
+VACUUM
+1: ALTER TABLE aoco_alter_rr ALTER COLUMN b TYPE bigint;
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+-- A retry has a new snapshot.  The transaction's own writes, before the ALTER
+-- and by the ALTER itself, are no conflict.
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 5     
+(1 row)
+1: INSERT INTO aoco_alter_rr VALUES (1, 100);
+INSERT 0 1
+1: ALTER TABLE aoco_alter_rr ADD COLUMN c int DEFAULT 7;
+ALTER TABLE
+1: ALTER TABLE aoco_alter_rr ADD COLUMN d int DEFAULT 8, ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+1: SELECT * FROM aoco_alter_rr ORDER BY b;
+ a | b   | c | d 
+---+-----+---+---
+ 1 | 1   | 7 | 8 
+ 1 | 2   | 7 | 8 
+ 1 | 3   | 7 | 8 
+ 1 | 6   | 7 | 8 
+ 1 | 6   | 7 | 8 
+ 1 | 100 | 7 | 8 
+(6 rows)
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 6     
+(1 row)
+1: COMMIT;
+COMMIT
+
+-- A concurrent change is no conflict in a READ COMMITTED transaction.
+1: BEGIN;
+BEGIN
+1: SELECT count(*) FROM aoco_alter_rr;
+ count 
+-------
+ 6     
+(1 row)
+2: INSERT INTO aoco_alter_rr VALUES (1, 101, 7, 8);
+INSERT 0 1
+1: ALTER TABLE aoco_alter_rr ADD COLUMN e int DEFAULT 9, ALTER COLUMN c TYPE bigint;
+ALTER TABLE
+1: SELECT * FROM aoco_alter_rr ORDER BY b;
+ a | b   | c | d | e 
+---+-----+---+---+---
+ 1 | 1   | 7 | 8 | 9 
+ 1 | 2   | 7 | 8 | 9 
+ 1 | 3   | 7 | 8 | 9 
+ 1 | 6   | 7 | 8 | 9 
+ 1 | 6   | 7 | 8 | 9 
+ 1 | 100 | 7 | 8 | 9 
+ 1 | 101 | 7 | 8 | 9 
+(7 rows)
+1: COMMIT;
+COMMIT
+
+-- The ALTER is the first statement and waits for the table lock: its
+-- snapshot is older than the change it waited for.
+2: BEGIN;
+BEGIN
+2: INSERT INTO aoco_alter_rr VALUES (1, 102, 7, 8, 9);
+INSERT 0 1
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+1&: ALTER TABLE aoco_alter_rr ADD COLUMN f int DEFAULT 10;  <waiting ...>
+2: COMMIT;
+COMMIT
+1<:  <... completed>
+ERROR:  could not serialize access due to concurrent update  (seg1 127.0.0.1:9703 pid=2499178)
+DETAIL:  Append-optimized relation "aoco_alter_rr" was changed after the transaction's snapshot was taken.
+HINT:  Retry the transaction.
+1: ROLLBACK;
+ROLLBACK
+
+2: SELECT * FROM aoco_alter_rr ORDER BY b;
+ a | b   | c | d | e 
+---+-----+---+---+---
+ 1 | 1   | 7 | 8 | 9 
+ 1 | 2   | 7 | 8 | 9 
+ 1 | 3   | 7 | 8 | 9 
+ 1 | 6   | 7 | 8 | 9 
+ 1 | 6   | 7 | 8 | 9 
+ 1 | 100 | 7 | 8 | 9 
+ 1 | 101 | 7 | 8 | 9 
+ 1 | 102 | 7 | 8 | 9 
+(8 rows)
+1q: ... <quitting>
+2q: ... <quitting>
+DROP TABLE aoco_alter_rr;
+DROP TABLE

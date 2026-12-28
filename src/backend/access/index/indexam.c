@@ -45,6 +45,7 @@
 #include "postgres.h"
 
 #include "access/amapi.h"
+#include "access/aocssegfiles.h"
 #include "access/heapam.h"
 #include "access/relscan.h"
 #include "access/tableam.h"
@@ -229,6 +230,13 @@ index_beginscan(Relation heapRelation,
 				int nkeys, int norderbys)
 {
 	IndexScanDesc scan;
+
+	/*
+	 * WHPG: an index of a column-oriented append-optimized table can hold
+	 * values that the snapshot does not see.
+	 */
+	if (RelationIsAoCols(heapRelation))
+		CheckAOCSIndexedColumnsSerializable(heapRelation, snapshot);
 
 	scan = index_beginscan_internal(indexRelation, nkeys, norderbys, snapshot, NULL, false);
 

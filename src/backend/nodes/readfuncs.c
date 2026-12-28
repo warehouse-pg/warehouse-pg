@@ -2484,6 +2484,8 @@ _readPlannedStmt(void)
 	READ_NODE_FIELD(copyIntoClause);
 	READ_NODE_FIELD(refreshClause);
 	READ_INT_FIELD(metricsQueryType);
+	READ_NODE_FIELD(dynamicScanRelids);
+	READ_NODE_FIELD(dynamicScanLockmodes);
 
 	READ_DONE();
 }

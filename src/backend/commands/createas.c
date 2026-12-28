@@ -434,8 +434,10 @@ ExecCreateTableAs(CreateTableAsStmt *stmt, const char *queryString,
 		 * matter if the planner executed an allegedly-stable function that
 		 * changed the database contents, but let's do it anyway to be
 		 * parallel to the EXPLAIN code path.)
+		 *
+		 * WHPG: the tables are locked now; see GetSnapshotAfterLocks().
 		 */
-		PushCopiedSnapshot(GetActiveSnapshot());
+		PushCopiedSnapshot(GetSnapshotAfterLocks());
 		UpdateActiveSnapshotCommandId();
 
 		/* Create a QueryDesc, redirecting output to our tuple receiver */

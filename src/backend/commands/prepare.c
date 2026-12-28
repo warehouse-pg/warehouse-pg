@@ -326,8 +326,10 @@ ExecuteQuery(ExecuteStmt *stmt, IntoClause *intoClause,
 
 	/*
 	 * Run the portal as appropriate.
+	 *
+	 * WHPG: GetCachedPlan() locked the tables; see GetSnapshotAfterLocks().
 	 */
-	PortalStart(portal, paramLI, eflags, GetActiveSnapshot(), NULL);
+	PortalStart(portal, paramLI, eflags, GetSnapshotAfterLocks(), NULL);
 
 	(void) PortalRun(portal, count, false, true, dest, dest, completionTag);
 

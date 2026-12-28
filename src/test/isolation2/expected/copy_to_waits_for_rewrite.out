@@ -1,0 +1,330 @@
+-- COPY TO that waits for a transaction which rewrites the table must copy the
+-- rows of the rewritten table.
+
+CREATE TABLE copy_to_wait_heap (a int, b int) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX copy_to_wait_heap_b ON copy_to_wait_heap (b);
+CREATE INDEX
+INSERT INTO copy_to_wait_heap SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_heap ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY copy_to_wait_heap TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_heap ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_heap) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_heap SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: COPY copy_to_wait_heap TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER copy_to_wait_heap USING copy_to_wait_heap_b;
+CLUSTER
+2&: COPY copy_to_wait_heap TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_heap ADD COLUMN c int DEFAULT 7;
+ALTER TABLE
+2&: COPY copy_to_wait_heap TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_heap ADD COLUMN d int DEFAULT 7;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_heap) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE copy_to_wait_heap;
+DROP TABLE
+
+CREATE TABLE copy_to_wait_row (a int, b int) WITH (appendonly=true, orientation=row) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX copy_to_wait_row_b ON copy_to_wait_row (b);
+CREATE INDEX
+INSERT INTO copy_to_wait_row SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_row ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY copy_to_wait_row TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_row ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_row) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_row SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: COPY copy_to_wait_row TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER copy_to_wait_row USING copy_to_wait_row_b;
+CLUSTER
+2&: COPY copy_to_wait_row TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_row ADD COLUMN c int DEFAULT 7;
+ALTER TABLE
+2&: COPY copy_to_wait_row TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_row ADD COLUMN d int DEFAULT 7;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_row) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE copy_to_wait_row;
+DROP TABLE
+
+CREATE TABLE copy_to_wait_col (a int, b int) WITH (appendonly=true, orientation=column) DISTRIBUTED BY (a);
+CREATE TABLE
+CREATE INDEX copy_to_wait_col_b ON copy_to_wait_col (b);
+CREATE INDEX
+INSERT INTO copy_to_wait_col SELECT i, i FROM generate_series(1, 5) i;
+INSERT 0 5
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_col ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY copy_to_wait_col TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_col ALTER COLUMN b TYPE bigint;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_col) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_col SET DISTRIBUTED BY (b);
+ALTER TABLE
+2&: COPY copy_to_wait_col TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: CLUSTER copy_to_wait_col USING copy_to_wait_col_b;
+CLUSTER
+2&: COPY copy_to_wait_col TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_col ADD COLUMN c int DEFAULT 7;
+ALTER TABLE
+2&: COPY copy_to_wait_col TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_col ADD COLUMN d int DEFAULT 7;
+ALTER TABLE
+2&: COPY (SELECT * FROM copy_to_wait_col) TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 5
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 5     
+(1 row)
+2: DROP TABLE copy_to_wait_col;
+DROP TABLE
+
+-- a transaction that rewrites only one partition
+CREATE TABLE copy_to_wait_part (a int, b int) DISTRIBUTED BY (a) PARTITION BY RANGE (a) (START (0) END (10) EVERY (5));
+CREATE TABLE
+INSERT INTO copy_to_wait_part SELECT i, i FROM generate_series(1, 8) i;
+INSERT 0 8
+1: BEGIN;
+BEGIN
+1: ALTER TABLE copy_to_wait_part_1_prt_1 SET WITH (reorganize=true);
+ALTER TABLE
+2&: COPY copy_to_wait_part TO '/tmp/copy_to_wait.out';  <waiting ...>
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+COPY 8
+2: SELECT count(*) FROM regexp_split_to_table(rtrim(pg_read_file('/tmp/copy_to_wait.out'), E'\n'), E'\n') l WHERE l <> '';
+ count 
+-------
+ 8     
+(1 row)
+
+2: DROP TABLE copy_to_wait_part;
+DROP TABLE
+!\retcode rm -f /tmp/copy_to_wait.out;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+1q: ... <quitting>
+2q: ... <quitting>

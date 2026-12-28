@@ -152,6 +152,8 @@ _copyPlannedStmt(const PlannedStmt *from)
 	COPY_NODE_FIELD(copyIntoClause);
 	COPY_NODE_FIELD(refreshClause);
 	COPY_SCALAR_FIELD(metricsQueryType);
+	COPY_NODE_FIELD(dynamicScanRelids);
+	COPY_NODE_FIELD(dynamicScanLockmodes);
 
 	return newnode;
 }
@@ -166,6 +168,7 @@ _copyQueryDispatchDesc(const QueryDispatchDesc *from)
 	COPY_NODE_FIELD(cursorPositions);
 	COPY_SCALAR_FIELD(useChangedAOOpts);
 	COPY_SCALAR_FIELD(secContext);
+	COPY_SCALAR_FIELD(useLatestSnapshot);
 	COPY_NODE_FIELD(paramInfo);
 
 	return newnode;
