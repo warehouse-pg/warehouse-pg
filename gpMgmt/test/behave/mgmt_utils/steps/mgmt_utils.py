@@ -4484,7 +4484,13 @@ def impl(context, dbid):
     recomputed here from the catalog and from the mesh gpexpand wrote.
     """
     with closing(dbconn.connect(dbconn.DbURL(), unsetSearchPath=False)) as conn:
-        mesh = dbconn.queryRow(conn, "SHOW gp_interconnect_proxy_addresses")[0].strip()
+        # gpexpand writes the mesh with gpconfig and does not reload, so the
+        # value it wrote is the one in the configuration files; SHOW still
+        # gives the mesh the postmasters were started with.
+        mesh = dbconn.queryFileSetting(conn, 'gp_interconnect_proxy_addresses')
+        if mesh is None:
+            raise Exception("gp_interconnect_proxy_addresses is not set in the configuration files")
+        mesh = mesh.strip()
         rows = dbconn.query(conn, "SELECT dbid, address, port FROM gp_segment_configuration "
                                   "WHERE content >= 0 AND role = 'p'").fetchall()
     data_port = dict((str(r[0]), int(r[2])) for r in rows)

@@ -4,7 +4,18 @@
 which python3 > /dev/null
 if [ $? -eq 0 ] 
 then
-    python3 -m http.server $1 >/dev/null 2>&1 &
+    # WHPG (WHPGN-1938): the proxy that is to find the port taken listens on
+    # the address its host name resolves to, which is an IPv6 one on a host
+    # that has the name on ::1.  A server bound to :: holds the port for
+    # both families; where that does not start (no IPv6), the IPv4 wildcard
+    # address is all there is to hold.
+    python3 -m http.server $1 --bind :: >/dev/null 2>&1 &
+    pid=$!
+    sleep 1
+    if ! kill -0 $pid 2>/dev/null
+    then
+        python3 -m http.server $1 >/dev/null 2>&1 &
+    fi
     echo "started a http server"
     exit 0
 fi
