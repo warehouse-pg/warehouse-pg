@@ -1298,10 +1298,12 @@ exec_mpp_query(const char *query_string,
 
 	/*
 	 * Get (possibly 0) PARAM_EXTERN parameters. (PARAM_EXEC parameter
-	 * will be handled later, in InitPlan()).
+	 * will be handled later, in InitPlan(); their record values are mapped
+	 * to this process's typmods here, though.)
 	 */
 	if (ddesc && ddesc->paramInfo)
-		paramLI = deserializeExternParams(ddesc->paramInfo);
+		paramLI = deserializeExternParams(ddesc->paramInfo,
+											plan ? plan->paramExecTypes : NIL);
 	else
 		paramLI = NULL;
 

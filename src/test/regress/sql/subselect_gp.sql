@@ -2130,3 +2130,44 @@ drop table co_dim;
 drop table co_mid;
 drop table co_outer;
 reset optimizer;
+
+--
+-- A row value from an init plan is sent to the segments as an executor
+-- parameter.  It carries the record typmod of the QD, which the segments have
+-- to map to their own.  Start new sessions, so that the typmods are known.
+--
+create table initplan_record_t (a int, b int) distributed by (a);
+insert into initplan_record_t select i, i * 10 from generate_series(1, 10) i;
+analyze initplan_record_t;
+\c -
+set search_path to subselect_gp, public;
+-- the segments have not registered the type
+select a, (select row(a, b) from initplan_record_t where a = 3)::text as r
+from initplan_record_t order by a limit 2;
+\c -
+set search_path to subselect_gp, public;
+-- the QD registers (int, int) first and the segments (int, int, int), so
+-- both have a type with the first typmod
+select row(1, 2) as qd_first;
+select a, row(a, b, a) as seg_first from initplan_record_t order by a limit 2;
+select a, (select row(a, b) from initplan_record_t where a = 3)::text as r
+from initplan_record_t order by a limit 2;
+select count(*) from initplan_record_t
+where (select row(a, b) from initplan_record_t where a = 3)::text = '(3,30)';
+-- an array of rows, a row in a row, and a whole-row value
+select a, array(select row(a, b) from initplan_record_t where a < 3 order by a)::text as r
+from initplan_record_t order by a limit 1;
+select a, (select row(a, row(b, 'x'::text)) from initplan_record_t where a = 3)::text as r
+from initplan_record_t order by a limit 1;
+select a, (select t from initplan_record_t t where a = 3)::text as r
+from initplan_record_t order by a limit 1;
+-- two init plans, used in a slice below a join
+select count(*) from initplan_record_t t1 join initplan_record_t t2 on t1.b = t2.b
+where (select row(a, b) from initplan_record_t where a = 3)::text = '(3,30)'
+  and (select row(b) from initplan_record_t where a = 4)::text = '(40)';
+-- an array of rows as an external parameter
+prepare initplan_record_p(record[]) as
+  select count(*) from initplan_record_t where row(a, b)::text = ($1)[1]::text;
+execute initplan_record_p(array[row(3, 30)]);
+deallocate initplan_record_p;
+drop table initplan_record_t;
