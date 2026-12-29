@@ -3340,10 +3340,29 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 				targetlist_modified = true;
 			}
 
+			Oid typeoid = gpdb::ExprType((Node *) target_entry->expr);
+
 			result->hashFilterColIdx[ul] = target_entry->resno;
-			result->hashFilterFuncs[ul] =
-				m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
-					gpdb::ExprType((Node *) target_entry->expr));
+			if (GPOS_FTRACE(EopttraceConsiderOpfamiliesForDistribution))
+			{
+				// Take the hash function from the operator family of the hash
+				// expression, as a Redistribute Motion does. The rows that
+				// the filter keeps on a segment must be the rows that a
+				// Motion on the same expression would send there.
+				CDXLScalarHashExpr *hash_expr_dxlop =
+					CDXLScalarHashExpr::Cast(hash_expr_dxlnode->GetOperator());
+				Oid opfamily =
+					CMDIdGPDB::CastMdid(hash_expr_dxlop->MdidOpfamily())->Oid();
+
+				result->hashFilterFuncs[ul] =
+					gpdb::GetHashProcInOpfamily(opfamily, typeoid);
+			}
+			else
+			{
+				result->hashFilterFuncs[ul] =
+					m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
+						typeoid);
+			}
 		}
 	}
 	else

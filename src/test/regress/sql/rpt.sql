@@ -771,6 +771,26 @@ insert into rep_dedup_pk select i, i % 200 from generate_series(1, 20000) i;
 analyze rep_dedup_pk;
 select count(*) from rep_dedup_pk where id in (select k from rand_dedup);
 
+-- A join with a replicated table on a column whose type has no default hash
+-- operator class (money).  GPORCA puts a hash filter on the replicated side,
+-- and the filter has to hash like the Redistribute Motion on the other side
+-- of the join.
+create table rep_money (id int, k money) distributed replicated;
+insert into rep_money
+  select i, ((i % 50) / 2.0)::numeric::money from generate_series(1, 1000) i;
+create table rand_money (k money) distributed randomly;
+insert into rand_money
+  select (g / 2.0)::numeric::money from generate_series(0, 20) g;
+analyze rep_money;
+analyze rand_money;
+explain (costs off)
+select count(*) from rep_money r join rand_money d on r.k = d.k;
+select count(*) from rep_money r join rand_money d on r.k = d.k;
+select count(*) from rep_money where k in (select k from rand_money);
+-- A function scan gets the same kind of filter.
+select count(*) from generate_series(1, 100) g
+  join rand_money d on (g / 2.0)::numeric::money = d.k;
+
 -- start_ignore
 drop schema rpt cascade;
 -- end_ignore
