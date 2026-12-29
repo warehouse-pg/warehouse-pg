@@ -666,7 +666,21 @@ ic_proxy_peer_shutdown(ICProxyPeer *peer)
 
 	req = ic_proxy_new(uv_shutdown_t);
 
-	uv_shutdown(req, (uv_stream_t *) &peer->tcp, ic_proxy_peer_on_shutdown);
+	/*
+	 * libuv refuses to shut down a stream that is not writable, which is
+	 * what it makes of a stream after a read error such as a connection
+	 * reset.  No callback comes then, so go on to the close here: a peer
+	 * left in the shutting state is never connected again.
+	 */
+	if (uv_shutdown(req, (uv_stream_t *) &peer->tcp,
+					ic_proxy_peer_on_shutdown) < 0)
+	{
+		ic_proxy_free(req);
+
+		peer->state |= IC_PROXY_PEER_STATE_SHUTTED;
+
+		ic_proxy_peer_close(peer);
+	}
 }
 
 /*
