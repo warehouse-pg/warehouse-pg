@@ -132,9 +132,10 @@ def parseargs():
     optgrp.add_option('', '--hba-hostnames', action='store_true', dest='hba_hostnames',
                       help='use hostnames instead of CIDR in pg_hba.conf')
     optgrp.add_option('', '--standby-proxy-port', type='int', dest='standby_proxy_port',
-                      help='ic-proxy port of the standby coordinator when the cluster uses '
-                      'the ic-proxy interconnect; defaults to the coordinator\'s proxy port, '
-                      'which requires the standby to be on another host')
+                      help='ic-proxy port of the standby coordinator when the cluster has an '
+                      'ic-proxy mesh (gp_interconnect_proxy_addresses); defaults to the '
+                      'coordinator\'s proxy port on another host, and is required for a '
+                      'standby on the coordinator\'s host')
 
     # XXX - This option is added to keep backward compatibility with DCA tools.
     # But this option plays no role in the whole process, its a No-Op
@@ -334,8 +335,11 @@ def same_host(seg_a, seg_b):
     compare the resolved addresses too, falling back to the strings when a
     name does not resolve.
     """
-    names_a = set([seg_a.getSegmentHostName(), seg_a.getSegmentAddress()])
-    names_b = set([seg_b.getSegmentHostName(), seg_b.getSegmentAddress()])
+    return same_machine(set([seg_a.getSegmentHostName(), seg_a.getSegmentAddress()]),
+                        set([seg_b.getSegmentHostName(), seg_b.getSegmentAddress()]))
+
+def same_machine(names_a, names_b):
+    """same_host() for two sets of host names or addresses."""
     if names_a & names_b:
         return True
 
@@ -349,6 +353,39 @@ def same_host(seg_a, seg_b):
         return bool(resolve(names_a) & resolve(names_b))
     except socket.error:
         return False
+
+#-------------------------------------------------------------------------
+def icproxy_ports_taken(array, entries, standby_names, standby_host):
+    """
+    The ports that the ic-proxy of a standby coordinator cannot have, with
+    what holds each: the postmaster and the proxy of every instance of the
+    cluster that runs on the standby's machine, segments included.  A proxy
+    port that is a segment's postmaster port would be accepted by the mesh,
+    and the other proxies would then send their handshake to that
+    postmaster.  entries are the mesh entries to look at; standby_names are
+    the names of the standby's machine and standby_host the one its mesh
+    entry would carry.
+
+    Only what the catalog and the mesh record is known here, not what else
+    listens on that machine.
+    """
+    taken = {}
+    neighbours = {}     # (hostname, address) -> on the standby's machine
+    for seg in array.getDbList():
+        names = (seg.getSegmentHostName(), seg.getSegmentAddress())
+        if names not in neighbours:
+            neighbours[names] = same_machine(standby_names, set(names))
+        if not neighbours[names]:
+            continue
+        dbid = str(seg.getSegmentDbId())
+        taken[seg.getSegmentPort()] = 'the postmaster of dbid %s' % dbid
+        for e in entries:
+            if e[0] == dbid:
+                taken[int(e[3])] = 'the ic-proxy of dbid %s' % dbid
+    for e in entries:
+        if e[2] == standby_host:
+            taken.setdefault(int(e[3]), 'the ic-proxy of dbid %s' % e[0])
+    return taken
 
 #-------------------------------------------------------------------------
 def read_icproxy_addresses():
@@ -374,12 +411,21 @@ def read_icproxy_addresses():
     return mesh.strip()
 
 #-------------------------------------------------------------------------
-def check_icproxy_addresses(options):
+def check_icproxy_addresses(options, array=None):
     """
     Before anything is changed: stop when the ic-proxy mesh cannot be
     updated afterwards.  The standby would be added or removed all the same,
     but with a mesh that does not match it the ic-proxy interconnect hangs
     after an activation.
+
+    With array, for a standby that is to be created: it also needs a proxy
+    port.  On another host it takes the coordinator's; on the coordinator's
+    host that port is taken and there is none to choose for it, so the
+    operator has to give one, as gpinitsystem asks for STANDBY_PROXY_PORT.
+    An entry for a coordinator standby on that host that is in the mesh
+    already, put there by hand, is the other way to give it.  A port given
+    with --standby-proxy-port must not be one that an instance of the
+    cluster on the standby's machine has, see icproxy_ports_taken().
     """
     try:
         mesh = read_icproxy_addresses()
@@ -390,6 +436,48 @@ def check_icproxy_addresses(options):
     if not mesh and options.standby_proxy_port is not None:
         logger.warning('gp_interconnect_proxy_addresses is not set, the cluster has no '
                        'ic-proxy mesh: --standby-proxy-port is ignored')
+    if not mesh or array is None:
+        return
+
+    coordinator = array.coordinator
+    coordinator_names = set([coordinator.getSegmentHostName(), coordinator.getSegmentAddress()])
+    on_coordinator_host = same_machine(set([options.standby_host]), coordinator_names)
+    try:
+        entries = gparray.parse_icproxy_addresses(mesh)
+    except Exception:
+        return      # update_icproxy_addresses() reports a mesh it cannot read
+
+    if options.standby_proxy_port is not None:
+        # An entry for a coordinator standby is the one this standby is to
+        # get, left from one that was removed or put there by hand: it is
+        # kept or replaced, not a port that is taken.
+        others = [e for e in entries
+                  if not (e[1] == '-1' and e[0] != str(coordinator.getSegmentDbId()))]
+        taken = icproxy_ports_taken(array, others, set([options.standby_host]),
+                                    options.standby_host)
+        standby_port = options.standby_port or coordinator.getSegmentPort()
+        taken.setdefault(standby_port, 'the postmaster of the standby coordinator')
+        if options.standby_proxy_port in taken:
+            logger.error('ic-proxy port %d on %s is already used by %s.'
+                         % (options.standby_proxy_port, options.standby_host,
+                            taken[options.standby_proxy_port]))
+            logger.error('Rerun with another --standby-proxy-port.')
+            raise GpInitStandbyException('--standby-proxy-port %d is in use'
+                                         % options.standby_proxy_port)
+        return
+
+    if not on_coordinator_host:
+        return
+    for e in entries:
+        if e[1] == '-1' and e[0] != str(coordinator.getSegmentDbId()) and \
+                same_machine(set([e[2]]), coordinator_names):
+            return
+    logger.error('The cluster has an ic-proxy mesh (gp_interconnect_proxy_addresses) and the '
+                 'standby coordinator is to be on the coordinator\'s host %s, where it cannot '
+                 'reuse the coordinator\'s ic-proxy port.' % coordinator.getSegmentHostName())
+    logger.error('Rerun with --standby-proxy-port and a free port.')
+    raise GpInitStandbyException('--standby-proxy-port is required for a standby on the '
+                                 'coordinator\'s host')
 
 #-------------------------------------------------------------------------
 def reload_icproxy_addresses():
@@ -481,27 +569,13 @@ def update_icproxy_addresses(array, standby, add, proxy_port=None):
                     return
                 proxy_port = int(coord_entries[0][3])
             else:
-                # Ports taken on the standby's machine: the postmaster and
-                # the proxy of every instance that runs there, segments
-                # included.  A proxy port that is a segment's postmaster port
-                # would be accepted by the mesh, and the other proxies would
-                # then send their handshake to that postmaster.
-                taken = {}
-                neighbours = {}     # (hostname, address) -> on the standby's machine
-                for seg in array.getDbList():
-                    names = (seg.getSegmentHostName(), seg.getSegmentAddress())
-                    if names not in neighbours:
-                        neighbours[names] = same_host(standby, seg)
-                    if not neighbours[names]:
-                        continue
-                    dbid = str(seg.getSegmentDbId())
-                    taken[seg.getSegmentPort()] = 'the postmaster of dbid %s' % dbid
-                    for e in entries:
-                        if e[0] == dbid:
-                            taken[int(e[3])] = 'the ic-proxy of dbid %s' % dbid
-                for e in entries:
-                    if e[2] == standby_host:
-                        taken.setdefault(int(e[3]), 'the ic-proxy of dbid %s' % e[0])
+                # The checks before the standby was created refuse such a
+                # port, see check_icproxy_addresses(); this is for what they
+                # could not see.
+                taken = icproxy_ports_taken(
+                    array, entries,
+                    set([standby.getSegmentHostName(), standby.getSegmentAddress()]),
+                    standby_host)
                 if proxy_port in taken:
                     logger.warning('ic-proxy port %d on %s is already used by %s; rerun with '
                                    'another --standby-proxy-port, or add an entry for dbid %s '
@@ -857,7 +931,7 @@ def validate_standby_init(options, array, standby_datadir):
                 options.standby_port == array.coordinator.port)):
         raise GpInitStandbyException('cannot create standby on the same host and port')
 
-    check_icproxy_addresses(options)
+    check_icproxy_addresses(options, array)
 
 
 #-------------------------------------------------------------------------
