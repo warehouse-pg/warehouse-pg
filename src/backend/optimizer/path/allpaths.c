@@ -3040,6 +3040,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	bool		is_shared;
 	Query           *subquery = NULL;
 	bool            contain_volatile_function = false;
+	bool		has_other_ref;
 
 	/*
 	 * Find the referenced CTE based on the given range table entry
@@ -3147,19 +3148,39 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		is_shared = true;
 
 	/*
+	 * Has another reference to this CTE been planned, or will one be?
+	 *
+	 * cterefcount counts the references in the parse tree, and planning can
+	 * multiply them.  In
+	 *
+	 *     WITH x AS MATERIALIZED (...), y AS (SELECT ... FROM x)
+	 *     SELECT (SELECT ... FROM y) FROM y
+	 *
+	 * y is planned once in the InitPlan and once in the main plan, and the
+	 * lone reference to x with it.  So a shared plan already built for this
+	 * CTE (cteplaninfo->subroot) counts as another reference as well.
+	 */
+	has_other_ref = cte->cterefcount > 1 || cteplaninfo->subroot != NULL;
+
+	/*
 	 * ... unless a ShareInputScan cannot be placed here at all.
 	 *
 	 * A lone reference is always safe to share (there is no other consumer
 	 * for its producer to conflict with), so these only matter once there
-	 * is more than one reference:
+	 * is another reference:
 	 *
-	 * Inside an InitPlan-capable sublink, or at a nested CTE level, a
-	 * second reference might live outside the current InitPlan/nesting;
-	 * the producer would then wait forever for a consumer dispatched on a
+	 * Inside an InitPlan-capable sublink, or at a nested CTE level, another
+	 * reference might live outside the current InitPlan/nesting; the
+	 * producer would then wait forever for a consumer dispatched on a
 	 * different schedule (or deadlock against another nested SharedScan).
 	 * Such a reference gets its own copy of the CTE plan instead, see below.
+	 *
+	 * Likewise, a shared plan built in such a place (by a reference that
+	 * looked lone when it was planned, like x in the InitPlan above) is not
+	 * joined by a reference planned later, wherever that one is.
 	 */
-	if (cte->cterefcount > 1 && !root->config->cte_sharing_allowed)
+	if ((has_other_ref && !root->config->cte_sharing_allowed) ||
+		(cteplaninfo->subroot != NULL && cteplaninfo->subroot_confined))
 		is_shared = false;
 
 	/*
@@ -3180,7 +3201,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	 * that would repeat its writes, so refuse the query. For a volatile CTE,
 	 * warn that each reference may see different results.
 	 */
-	if (!is_shared && cte->cterefcount > 1)
+	if (!is_shared && has_other_ref)
 	{
 		if (subquery->commandType != CMD_SELECT)
 			ereport(ERROR,
@@ -3290,6 +3311,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			sub_final_rel->pathlist = list_make1(sub_final_rel->cheapest_total_path);
 
 			cteplaninfo->subroot = subroot;
+			cteplaninfo->subroot_confined = !root->config->cte_sharing_allowed;
 		}
 		else
 			subroot = cteplaninfo->subroot;

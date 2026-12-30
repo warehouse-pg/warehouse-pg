@@ -529,6 +529,15 @@ typedef struct CtePlanInfo
 	 * planned once per reference, so it is raised only once per CTE.
 	 */
 	bool		unshared_warned;
+
+	/*
+	 * True when subroot was built where PlannerConfig.cte_sharing_allowed
+	 * was false: inside a sublink that may become an InitPlan, or inside the
+	 * subplan of a shared CTE.  The share can only be consumed from within
+	 * that context, so a reference planned later must not join it.  See
+	 * set_cte_pathlist().
+	 */
+	bool		subroot_confined;
 } CtePlanInfo;
 
 /*

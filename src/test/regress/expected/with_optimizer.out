@@ -183,6 +183,64 @@ SELECT * FROM d;
  t
 (1 row)
 
+-- A CTE referenced once, but through another CTE that is planned once per
+-- reference, one of them in an InitPlan.  The lone reference to x is then
+-- planned twice; the InitPlan's copy must not share its plan with the main
+-- plan's copy, or the query hangs.
+EXPLAIN (COSTS OFF)
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+                                    QUERY PLAN                                    
+----------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Sequence
+         ->  Shared Scan (share slice:id 1:1)
+               ->  Seq Scan on cte_vol_t
+                     Filter: (b < 5)
+         ->  Redistribute Motion 1:3  (slice2)
+               ->  Nested Loop Left Join
+                     Join Filter: true
+                     ->  Aggregate
+                           ->  Gather Motion 3:1  (slice4; segments: 3)
+                                 ->  Result
+                                       Filter: (share1_ref3.a = 3)
+                                       ->  Shared Scan (share slice:id 4:1)
+                     ->  Materialize
+                           ->  Finalize Aggregate
+                                 ->  Gather Motion 3:1  (slice3; segments: 3)
+                                       ->  Partial Aggregate
+                                             ->  Shared Scan (share slice:id 3:1)
+ Optimizer: GPORCA
+(19 rows)
+
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+ count | max 
+-------+-----
+     1 | 100
+(1 row)
+
+-- Same, with both references in InitPlans.
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT (SELECT max(a) FROM y), (SELECT min(a) FROM y);
+ max | min 
+-----+-----
+ 100 |   1
+(1 row)
+
+-- Same, with a volatile x: the Postgres planner evaluates it once per
+-- reference (WARNING).
+WITH x AS MATERIALIZED (SELECT a, random() r FROM cte_vol_t),
+     y AS (SELECT a, r FROM x WHERE a < 50)
+SELECT count(*), (SELECT count(*) FROM y) FROM y WHERE a = 3;
+ count | count 
+-------+-------
+     1 |    49
+(1 row)
+
 set gp_cte_sharing to on;
 DROP TABLE cte_vol_t;
 -- WITH RECURSIVE

@@ -116,6 +116,27 @@ WITH d AS (
 )
 SELECT * FROM d;
 
+-- A CTE referenced once, but through another CTE that is planned once per
+-- reference, one of them in an InitPlan.  The lone reference to x is then
+-- planned twice; the InitPlan's copy must not share its plan with the main
+-- plan's copy, or the query hangs.
+EXPLAIN (COSTS OFF)
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+-- Same, with both references in InitPlans.
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT (SELECT max(a) FROM y), (SELECT min(a) FROM y);
+-- Same, with a volatile x: the Postgres planner evaluates it once per
+-- reference (WARNING).
+WITH x AS MATERIALIZED (SELECT a, random() r FROM cte_vol_t),
+     y AS (SELECT a, r FROM x WHERE a < 50)
+SELECT count(*), (SELECT count(*) FROM y) FROM y WHERE a = 3;
+
 set gp_cte_sharing to on;
 
 DROP TABLE cte_vol_t;

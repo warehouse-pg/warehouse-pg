@@ -190,6 +190,61 @@ SELECT * FROM d;
  t
 (1 row)
 
+-- A CTE referenced once, but through another CTE that is planned once per
+-- reference, one of them in an InitPlan.  The lone reference to x is then
+-- planned twice; the InitPlan's copy must not share its plan with the main
+-- plan's copy, or the query hangs.
+EXPLAIN (COSTS OFF)
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+                               QUERY PLAN                                
+-------------------------------------------------------------------------
+ Finalize Aggregate
+   InitPlan 1 (returns $0)  (slice2)
+     ->  Finalize Aggregate
+           ->  Gather Motion 3:1  (slice3; segments: 3)
+                 ->  Partial Aggregate
+                       ->  Subquery Scan on x
+                             Filter: (x.b < 5)
+                             ->  Shared Scan (share slice:id 3:0)
+                                   ->  Seq Scan on cte_vol_t cte_vol_t_1
+   ->  Gather Motion 1:1  (slice1; segments: 1)
+         ->  Partial Aggregate
+               ->  Seq Scan on cte_vol_t
+                     Filter: ((b < 5) AND (a = 3))
+ Optimizer: Postgres-based planner
+(14 rows)
+
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT count(*), (SELECT max(a) FROM y) FROM y WHERE a = 3;
+ count | max 
+-------+-----
+     1 | 100
+(1 row)
+
+-- Same, with both references in InitPlans.
+WITH x AS MATERIALIZED (SELECT a, b FROM cte_vol_t),
+     y AS (SELECT a, b FROM x WHERE b < 5)
+SELECT (SELECT max(a) FROM y), (SELECT min(a) FROM y);
+ max | min 
+-----+-----
+ 100 |   1
+(1 row)
+
+-- Same, with a volatile x: the Postgres planner evaluates it once per
+-- reference (WARNING).
+WITH x AS MATERIALIZED (SELECT a, random() r FROM cte_vol_t),
+     y AS (SELECT a, r FROM x WHERE a < 50)
+SELECT count(*), (SELECT count(*) FROM y) FROM y WHERE a = 3;
+WARNING:  WITH query "x" containing volatile functions will be evaluated once per reference
+DETAIL:  Its result cannot be shared at one of its references, so the references may see different results.
+ count | count 
+-------+-------
+     1 |    49
+(1 row)
+
 set gp_cte_sharing to on;
 DROP TABLE cte_vol_t;
 -- WITH RECURSIVE
