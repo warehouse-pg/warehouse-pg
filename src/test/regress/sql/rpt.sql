@@ -771,6 +771,29 @@ insert into rep_dedup_pk select i, i % 200 from generate_series(1, 20000) i;
 analyze rep_dedup_pk;
 select count(*) from rep_dedup_pk where id in (select k from rand_dedup);
 
+-- WHPG: GPORCA can hash the replicated side of a join with a Result hash
+-- filter, in place of the Redistribute Motion on the other side.  The filter
+-- must hash with the operator family GPORCA chose for the join, as that
+-- motion does.  With no hash-distributed table in the query,
+-- gp_use_legacy_hashops must not switch the filter alone to the legacy
+-- opclass; and money's only hash opclass is not its default one, so there is
+-- no default distribution opclass to fall back on.
+set gp_use_legacy_hashops = on;
+select count(*) from rep_dedup join rand_dedup using (k);
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+reset gp_use_legacy_hashops;
+create table rep_money (id int, k money) distributed replicated;
+insert into rep_money select i, ((i % 200) / 4.0)::numeric::money from generate_series(1, 20000) i;
+create table rand_money (k money) distributed randomly;
+insert into rand_money select (g / 2.0)::numeric::money from generate_series(0, 20) g;
+analyze rep_money;
+analyze rand_money;
+explain (costs off)
+select count(*) from rep_money join rand_money using (k);
+select count(*) from rep_money join rand_money using (k);
+select count(*) from rep_money where k in (select k from rand_money);
+select count(*) from rep_money left join rand_money using (k) where rand_money.k is null;
+
 -- start_ignore
 drop schema rpt cascade;
 -- end_ignore

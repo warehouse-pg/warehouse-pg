@@ -3341,9 +3341,32 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 			}
 
 			result->hashFilterColIdx[ul] = target_entry->resno;
-			result->hashFilterFuncs[ul] =
-				m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
-					gpdb::ExprType((Node *) target_entry->expr));
+
+			Oid typeoid = gpdb::ExprType((Node *) target_entry->expr);
+			if (GPOS_FTRACE(EopttraceConsiderOpfamiliesForDistribution))
+			{
+				// WHPG: hash with the opfamily GPORCA chose for this
+				// distribution, as TranslateDXLMotion() does for a
+				// Redistribute Motion, so that the filter keeps each row
+				// on the segment the other side of the join sends its
+				// matches to. GetDistributionHashFuncForType() can pick
+				// another opclass (the legacy one, under
+				// gp_use_legacy_hashops, when no table in the query is
+				// hash-distributed) or find none (money's only hash
+				// opclass, cdbhash_cash_ops, is not the default one).
+				CDXLScalarHashExpr *hash_expr_dxlop =
+					CDXLScalarHashExpr::Cast(hash_expr_dxlnode->GetOperator());
+				Oid opfamily =
+					CMDIdGPDB::CastMdid(hash_expr_dxlop->MdidOpfamily())->Oid();
+				result->hashFilterFuncs[ul] =
+					gpdb::GetHashProcInOpfamily(opfamily, typeoid);
+			}
+			else
+			{
+				result->hashFilterFuncs[ul] =
+					m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
+						typeoid);
+			}
 		}
 	}
 	else
