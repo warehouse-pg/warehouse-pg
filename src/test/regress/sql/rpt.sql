@@ -790,6 +790,12 @@ select count(*) from rep_money where k in (select k from rand_money);
 -- A function scan gets the same kind of filter.
 select count(*) from generate_series(1, 100) g
   join rand_money d on (g / 2.0)::numeric::money = d.k;
+-- The filter also has to hash like the Motion when gp_use_legacy_hashops is
+-- on and no table of the query is hash distributed.
+set gp_use_legacy_hashops = on;
+select count(*) from rep_dedup join rand_dedup using (k);
+select count(*) from rep_dedup where k in (select k from rand_dedup);
+reset gp_use_legacy_hashops;
 
 -- start_ignore
 drop schema rpt cascade;
