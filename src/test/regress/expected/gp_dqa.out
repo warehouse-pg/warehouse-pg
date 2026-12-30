@@ -2262,7 +2262,7 @@ explain(verbose on, costs off) select count(distinct a), count(distinct d), c fr
                                  ->  TupleSplit
                                        Output: a, b, d, c, AggExprId
                                        Split by Col: (dqa_unique.a), (dqa_unique.d)
-                                       Group Key: dqa_unique.a, dqa_unique.b
+                                       Group Key: dqa_unique.a, dqa_unique.b, dqa_unique.c
                                        ->  Seq Scan on public.dqa_unique
                                              Output: a, b, c, d
  Optimizer: Postgres query optimizer
@@ -3067,11 +3067,11 @@ analyze dqa_f3;
 explain (verbose on, costs off) select count(distinct a), count(distinct b), sum(c), sum(d), count(*) from dqa_f3;
                                                     QUERY PLAN                                                     
 -------------------------------------------------------------------------------------------------------------------
- Finalize HashAggregate
+ Finalize Aggregate
    Output: count(a), count(b), sum(c), sum(d), count(*)
    ->  Gather Motion 3:1  (slice1; segments: 3)
          Output: (PARTIAL count(a)), (PARTIAL count(b)), (PARTIAL sum(c)), (PARTIAL sum(d)), (PARTIAL count(*))
-         ->  Partial HashAggregate
+         ->  Partial Aggregate
                Output: PARTIAL count(a), PARTIAL count(b), PARTIAL sum(c), PARTIAL sum(d), PARTIAL count(*)
                ->  Partial HashAggregate
                      Output: a, b, c, d, (AggExprId), PARTIAL sum(c), PARTIAL sum(d), PARTIAL count(*)
@@ -3363,11 +3363,11 @@ select sum(distinct d) filter (where c > 4), sum(distinct b) filter (where c > 4
 explain (verbose on, costs off) select count(distinct c), count(distinct d), to_char(corr(distinct b, a), '9.99999999999999'), sum(b + a), count(*) from dqa_f3;
                                                                               QUERY PLAN                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Finalize HashAggregate
+ Finalize Aggregate
    Output: count(c), count(d), to_char(corr(((b)::double precision), ((a)::double precision)), '9.99999999999999'::text), sum((b + a)), count(*)
    ->  Gather Motion 3:1  (slice1; segments: 3)
          Output: (PARTIAL count(c)), (PARTIAL count(d)), (PARTIAL corr(((b)::double precision), ((a)::double precision))), (PARTIAL sum((b + a))), (PARTIAL count(*))
-         ->  Partial HashAggregate
+         ->  Partial Aggregate
                Output: PARTIAL count(c), PARTIAL count(d), PARTIAL corr(((b)::double precision), ((a)::double precision)), PARTIAL sum((b + a)), PARTIAL count(*)
                ->  Partial HashAggregate
                      Output: c, d, b, a, ((b)::double precision), ((a)::double precision), (AggExprId), PARTIAL sum((b + a)), PARTIAL count(*)
@@ -3513,11 +3513,11 @@ set gp_eager_two_phase_agg = on;
 explain (verbose on, costs off) select count(distinct a), count(distinct b), sum(c), sum(d), count(*) from dqa_f3;
                                                                         QUERY PLAN                                                                         
 -----------------------------------------------------------------------------------------------------------------------------------------------------------
- Finalize HashAggregate
+ Finalize Aggregate
    Output: count(a), count(b), sum(c), sum(d), count(*)
    ->  Gather Motion 3:1  (slice1; segments: 3)
          Output: (PARTIAL count(a)), (PARTIAL count(b)), (PARTIAL sum(c)), (PARTIAL sum(d)), (PARTIAL count(*))
-         ->  Partial HashAggregate
+         ->  Partial Aggregate
                Output: PARTIAL count(a), PARTIAL count(b), PARTIAL sum(c), PARTIAL sum(d), PARTIAL count(*)
                ->  Partial HashAggregate
                      Output: a, b, c, d, (AggExprId), PARTIAL sum(c), PARTIAL sum(d), PARTIAL count(*)
@@ -4609,3 +4609,201 @@ select count(distinct c) filter (where r = 1), count(distinct c)
 (1 row)
 
 drop table dqa_filter_later;
+-----------------------------------------------------------------------------
+-- A plain aggregate with DISTINCT aggregates on different arguments, no
+-- GROUP BY, and no input rows.  The result is one row, also with the
+-- multi-stage plan.
+-----------------------------------------------------------------------------
+create table dqa_empty (id int, c int, t text, n int) distributed by (id);
+-- an empty table that was never analyzed, with the default settings
+reset gp_eager_two_phase_agg;
+explain (costs off)
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Partial HashAggregate
+                     Group Key: (AggExprId), c, t
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: c, t, (AggExprId)
+                           ->  Streaming Partial HashAggregate
+                                 Group Key: AggExprId, c, t
+                                 ->  TupleSplit
+                                       Split by Col: (c), (t)
+                                       ->  Seq Scan on dqa_empty
+ Optimizer: Postgres-based planner
+(13 rows)
+
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+ count | count | count 
+-------+-------+-------
+     0 |     0 |     0
+(1 row)
+
+select sum(n), count(distinct c), count(distinct t) from dqa_empty;
+ sum | count | count 
+-----+-------+-------
+     |     0 |     0
+(1 row)
+
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  having count(*) = 0;
+ count | count | count 
+-------+-------+-------
+     0 |     0 |     0
+(1 row)
+
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  having count(*) > 0;
+ count | count | count 
+-------+-------+-------
+(0 rows)
+
+-- with GROUP BY there is no row
+select n, count(*), count(distinct c), count(distinct t) from dqa_empty
+  group by n;
+ n | count | count | count 
+---+-------+-------+-------
+(0 rows)
+
+-- a filter that removes all rows
+insert into dqa_empty
+  select g, g % 5, 't' || g % 7, g from generate_series(1, 1000) g;
+analyze dqa_empty;
+set gp_eager_two_phase_agg = on;
+explain (costs off)
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  where n < 0;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Partial HashAggregate
+                     Group Key: (AggExprId), c, t
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: c, t, (AggExprId)
+                           ->  Streaming Partial HashAggregate
+                                 Group Key: AggExprId, c, t
+                                 ->  TupleSplit
+                                       Split by Col: (c), (t)
+                                       ->  Seq Scan on dqa_empty
+                                             Filter: (n < 0)
+ Optimizer: Postgres-based planner
+(14 rows)
+
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  where n < 0;
+ count | count | count 
+-------+-------+-------
+     0 |     0 |     0
+(1 row)
+
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+ count | count | count 
+-------+-------+-------
+  1000 |     5 |     7
+(1 row)
+
+reset gp_eager_two_phase_agg;
+drop table dqa_empty;
+-----------------------------------------------------------------------------
+-- DISTINCT aggregates on different arguments, where the argument of one is
+-- also output as it is without being a grouping column: a column that the
+-- primary key in GROUP BY determines.  It keeps its value in the result.
+-----------------------------------------------------------------------------
+create table dqa_keep (id int primary key, c int, n int);
+insert into dqa_keep select g, g % 3, g * 10 from generate_series(1, 6) g;
+analyze dqa_keep;
+create table dqa_keep_part (id int, c int, t text, n int,
+                            primary key (id, c)) distributed by (id)
+  partition by list (c) (partition a values (0), partition b values (1, 2));
+insert into dqa_keep_part
+  select g, g % 3, 't' || g % 7, g % 2 from generate_series(1, 3000) g;
+analyze dqa_keep_part;
+set gp_eager_two_phase_agg = on;
+-- on a single table
+explain (costs off)
+select id, n, count(distinct n), count(distinct c) from dqa_keep group by id;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Finalize HashAggregate
+   Group Key: id
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial HashAggregate
+               Group Key: id
+               ->  HashAggregate
+                     Group Key: (AggExprId), n, c, id
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: id, n, c, (AggExprId)
+                           ->  Streaming HashAggregate
+                                 Group Key: AggExprId, n, c, id
+                                 ->  TupleSplit
+                                       Split by Col: (n), (c)
+                                       Group Key: id, n
+                                       ->  Seq Scan on dqa_keep
+ Optimizer: Postgres-based planner
+(16 rows)
+
+select id, n, count(distinct n), count(distinct c) from dqa_keep
+  group by id order by id;
+ id | n  | count | count 
+----+----+-------+-------
+  1 | 10 |     1 |     1
+  2 | 20 |     1 |     1
+  3 | 30 |     1 |     1
+  4 | 40 |     1 |     1
+  5 | 50 |     1 |     1
+  6 | 60 |     1 |     1
+(6 rows)
+
+-- the same inside an expression and in HAVING
+select id, n + 1, count(distinct n), count(distinct c) from dqa_keep
+  group by id having n > 20 order by id;
+ id | ?column? | count | count 
+----+----------+-------+-------
+  3 |       31 |     1 |     1
+  4 |       41 |     1 |     1
+  5 |       51 |     1 |     1
+  6 |       61 |     1 |     1
+(4 rows)
+
+-- above a join
+select k.id, k.n, count(distinct k.n), count(distinct p.t)
+  from dqa_keep k join dqa_keep_part p on p.id % 6 + 1 = k.id
+  group by k.id order by k.id;
+ id | n  | count | count 
+----+----+-------+-------
+  1 | 10 |     1 |     7
+  2 | 20 |     1 |     7
+  3 | 30 |     1 |     7
+  4 | 40 |     1 |     7
+  5 | 50 |     1 |     7
+  6 | 60 |     1 |     7
+(6 rows)
+
+-- a partitioned table with a primary key of two columns
+select id, c, n, count(distinct n), count(distinct t) from dqa_keep_part
+  where id <= 4 group by id, c order by id;
+ id | c | n | count | count 
+----+---+---+-------+-------
+  1 | 1 | 1 |     1 |     1
+  2 | 2 | 0 |     1 |     1
+  3 | 0 | 1 |     1 |     1
+  4 | 1 | 0 |     1 |     1
+(4 rows)
+
+-- A GROUP BY expression is kept as a whole.  The columns inside it are not,
+-- or the other DISTINCT aggregates would count more values.
+select n + c, count(distinct n), count(distinct c), count(distinct id)
+  from dqa_keep_part where n + c = 2 group by n + c;
+ ?column? | count | count | count 
+----------+-------+-------+-------
+        2 |     2 |     2 |  1000
+(1 row)
+
+reset gp_eager_two_phase_agg;
+drop table dqa_keep;
+drop table dqa_keep_part;

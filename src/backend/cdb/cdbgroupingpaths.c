@@ -232,6 +232,9 @@ fetch_single_dqa_info(PlannerInfo *root,
 					  cdb_agg_planning_context *ctx,
 					  cdb_dqas_info *info);
 
+static List *cdb_tup_split_keep_exprs(PlannerInfo *root,
+									  cdb_agg_planning_context *ctx);
+
 static void
 fetch_partial_target_info(cdb_agg_planning_context *ctx,
 						  cdb_dqas_info *info);
@@ -1878,6 +1881,7 @@ add_multi_dqas_hash_agg_path(PlannerInfo *root,
 										  info->tup_split_target,
 										  ctx->groupClause,
 										  info->dqa_expr_lst);
+	((TupleSplitPath *) path)->keepExprs = cdb_tup_split_keep_exprs(root, ctx);
 
 	AggClauseCosts DedupCost = {};
 	get_agg_clause_costs(root, (Node *) info->tup_split_target->exprs,
@@ -2028,6 +2032,7 @@ add_multi_mixed_dqas_hash_agg_path(PlannerInfo *root,
 										  info->tup_split_target,
 										  ctx->groupClause,
 										  info->dqa_expr_lst);
+	((TupleSplitPath *) path)->keepExprs = cdb_tup_split_keep_exprs(root, ctx);
 
 	if (gp_enable_dqa_pruning)
 	{
@@ -2095,11 +2100,17 @@ add_multi_mixed_dqas_hash_agg_path(PlannerInfo *root,
 									estimate_num_groups_on_segment(ctx->dNumGroupsTotal,
 																   path->rows, path->locus));
 
+	/*
+	 * The two stages above the de-duplication group by the GROUP BY columns
+	 * of the query.  Without GROUP BY they must be plain aggregates: a
+	 * hashed aggregate without a group key returns no row for empty input,
+	 * and the query has to return one.
+	 */
 	path = (Path *) create_agg_path(root,
 									output_rel,
 									path,
 									ctx->partial_grouping_target,
-									AGG_HASHED,
+									ctx->groupClause ? AGG_HASHED : AGG_PLAIN,
 									AGGSPLIT_INTERMEDIATE | AGGSPLIT_DQAWITHAGG,
 									false, /* streaming */
 									ctx->groupClause,
@@ -2120,7 +2131,7 @@ add_multi_mixed_dqas_hash_agg_path(PlannerInfo *root,
 									output_rel,
 									path,
 									info->final_target,
-									AGG_HASHED,
+									ctx->groupClause ? AGG_HASHED : AGG_PLAIN,
 									AGGSPLIT_FINAL_DESERIAL,
 									false, /* streaming */
 									ctx->groupClause,
@@ -2972,6 +2983,85 @@ fetch_multi_dqas_info(PlannerInfo *root,
 
 	info->partial_target= ctx->partial_grouping_target;
 	info->final_target = ctx->target;
+}
+
+/* Working state of cdb_tup_split_keep_walker() */
+typedef struct
+{
+	List	   *group_exprs;	/* the GROUP BY expressions of the query */
+	List	   *keep_exprs;		/* result */
+} tup_split_keep_context;
+
+static bool
+cdb_tup_split_keep_walker(Node *node, tup_split_keep_context *context)
+{
+	if (node == NULL)
+		return false;
+
+	/* Arguments of aggregates are consumed below the nodes that output */
+	if (IsA(node, Aggref) || IsA(node, GroupingFunc))
+		return false;
+
+	/*
+	 * A GROUP BY expression is kept as a whole.  The columns inside it must
+	 * not be kept: the expression does not determine them, so they would
+	 * add groups to the de-duplication of the other DISTINCT aggregates.
+	 */
+	if (IsA(node, Var) || IsA(node, PlaceHolderVar) ||
+		list_member(context->group_exprs, node))
+	{
+		context->keep_exprs = list_append_unique(context->keep_exprs, node);
+		return false;
+	}
+
+	return expression_tree_walker(node, cdb_tup_split_keep_walker, context);
+}
+
+/*
+ * cdb_tup_split_keep_exprs
+ *	  Find what a TupleSplit must pass through besides its grouping columns.
+ *
+ * TupleSplit sets the arguments of the other DISTINCT aggregates to NULL in
+ * each tuple it emits, apart from the grouping columns.  The nodes above
+ * can output more than the grouping columns, though: a column that is not
+ * in the GROUP BY but is determined by it through a primary key.  If such a
+ * column is also the argument of a DISTINCT aggregate, it must keep its
+ * value in every tuple.  Within a group it has one value, so keeping it
+ * does not change the result of the de-duplication.
+ *
+ * The result is taken from the grouping target and the HAVING clause of
+ * 'ctx', which are those of the relation being planned: for a partition
+ * they refer to the partition's columns, as the input of the TupleSplit
+ * does.
+ */
+static List *
+cdb_tup_split_keep_exprs(PlannerInfo *root, cdb_agg_planning_context *ctx)
+{
+	tup_split_keep_context context;
+	ListCell   *lc;
+	int			i;
+
+	context.group_exprs = NIL;
+	context.keep_exprs = NIL;
+
+	if (ctx->target->sortgrouprefs != NULL)
+	{
+		i = 0;
+		foreach(lc, ctx->target->exprs)
+		{
+			Index		ref = ctx->target->sortgrouprefs[i++];
+
+			if (ref != 0 &&
+				get_sortgroupref_clause_noerr(ref,
+											  root->parse->groupClause) != NULL)
+				context.group_exprs = lappend(context.group_exprs, lfirst(lc));
+		}
+	}
+
+	cdb_tup_split_keep_walker((Node *) ctx->target->exprs, &context);
+	cdb_tup_split_keep_walker((Node *) ctx->havingQual, &context);
+
+	return context.keep_exprs;
 }
 
 /*
