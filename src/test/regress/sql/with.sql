@@ -106,6 +106,44 @@ SELECT count(*) FROM ins WHERE EXISTS (SELECT 1 FROM ins);
 WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a)
 SELECT (SELECT count(*) FROM ins), count(*) FROM ins;
 SELECT count(*) FROM cte_dml_t;
+
+-- Where its single, shared execution is consumed from more than one slice,
+-- the INSERT must run in the writer slice, wherever the reference that
+-- executes it lands, and insert once (2 rows each, 10 in all).  Shared
+-- directly, through a MATERIALIZED or gp_cte_sharing CTE reading it, and
+-- through a CTE that reads a MATERIALIZED one twice.
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a)
+SELECT count(*) FROM ins i1 JOIN ins i2 USING (a);
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     y AS MATERIALIZED (SELECT a FROM ins)
+SELECT count(*) FROM y y1 JOIN y y2 USING (a);
+SET gp_cte_sharing = on;
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     y AS (SELECT a FROM ins)
+SELECT count(*) FROM y y1 JOIN y y2 USING (a);
+RESET gp_cte_sharing;
+WITH ins AS MATERIALIZED (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     y AS (SELECT a FROM ins)
+SELECT count(*) FROM y y1 JOIN y y2 USING (a);
+SELECT count(*) FROM cte_dml_t;
+
+-- An UPDATE filtered on the distribution key, moved to the writer slice, is
+-- dispatched to all segments and still updates its one row once (b: 0 -> 10).
+CREATE TABLE cte_dml_u (a int, b int) DISTRIBUTED BY (a);
+INSERT INTO cte_dml_u SELECT i, i % 3 FROM generate_series(1, 30) i;
+WITH upd AS (UPDATE cte_dml_u SET b = b + 10 WHERE a = 3 RETURNING *),
+     y AS MATERIALIZED (SELECT * FROM upd)
+SELECT y1.a, y1.b FROM y y1 JOIN y y2 USING (b);
+SELECT a, b FROM cte_dml_u WHERE a = 3;
+DROP TABLE cte_dml_u;
+
+-- CREATE TABLE AS writes in its own slice, so the INSERT cannot get a writer
+-- slice of its own: refused at plan time (the table still has 10 rows).
+CREATE TABLE cte_dml_ctas AS
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a)
+SELECT i1.a FROM ins i1 JOIN ins i2 USING (a) DISTRIBUTED BY (a);
+SELECT count(*) FROM cte_dml_t;
+
 DROP TABLE cte_dml_t;
 
 -- A shared data-modifying CTE returns its RETURNING columns, read by a lone
