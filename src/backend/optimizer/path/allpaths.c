@@ -3201,6 +3201,29 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		}
 	}
 
+	/*
+	 * WHPG: the check above relies on cterefcount, which counts only the
+	 * references in the parse tree. Planning can multiply a reference: a
+	 * data-modifying CTE referenced once, from a read-only CTE that is
+	 * referenced twice and not shared, gets planned once per copy of that
+	 * read-only CTE, and every copy would execute the data modification.
+	 * cteplaninfo is shared by all references to this CTE, however deeply
+	 * they are nested, so remember there that a plan has been generated for
+	 * it, and refuse to generate a second one. Reusing the plan of a shared
+	 * reference generates nothing and is left alone.
+	 */
+	if (subquery->commandType != CMD_SELECT &&
+		(!is_shared || cteplaninfo->subroot == NULL))
+	{
+		if (cteplaninfo->dml_planned)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("data-modifying WITH query \"%s\" cannot be referenced more than once here",
+							cte->ctename),
+					 errdetail("It is referenced from another WITH query that is planned once per reference, so the data modification would be executed more than once.")));
+		cteplaninfo->dml_planned = true;
+	}
+
 	if (!is_shared)
 	{
 		PlannerConfig *config = CopyPlannerConfig(root->config);

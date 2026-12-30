@@ -170,6 +170,54 @@ SELECT count(*) FROM cte_dml_t;
      2
 (1 row)
 
+-- The same where it is referenced once, from a read-only WITH query that is
+-- planned once per reference: each copy of that would repeat the INSERT.
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*), (SELECT max(a) FROM r) FROM r;
+ERROR:  data-modifying WITH query "ins" cannot be referenced more than once here
+DETAIL:  It is referenced from another WITH query that is planned once per reference, so the data modification would be executed more than once.
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*) FROM r r1 JOIN r r2 USING (a);
+ERROR:  data-modifying WITH query "ins" cannot be referenced more than once here
+DETAIL:  It is referenced from another WITH query that is planned once per reference, so the data modification would be executed more than once.
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r1 AS (SELECT * FROM ins),
+     r2 AS (SELECT * FROM r1)
+SELECT count(*), (SELECT max(a) FROM r2) FROM r2;
+ERROR:  data-modifying WITH query "ins" cannot be referenced more than once here
+DETAIL:  It is referenced from another WITH query that is planned once per reference, so the data modification would be executed more than once.
+SELECT count(*) FROM cte_dml_t;
+ count 
+-------
+     2
+(1 row)
+
+-- A single reference through it, or a shared one, still inserts once (the
+-- table ends up with 6 rows).
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*) FROM r;
+ count 
+-------
+     2
+(1 row)
+
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS MATERIALIZED (SELECT * FROM ins)
+SELECT count(*) FROM (SELECT a FROM r UNION ALL SELECT a FROM r) x;
+ count 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM cte_dml_t;
+ count 
+-------
+     6
+(1 row)
+
 DROP TABLE cte_dml_t;
 -- A volatile CTE referenced twice at a nested CTE level, with no InitPlan
 -- involved, must also be evaluated once (all rows equal: true).
