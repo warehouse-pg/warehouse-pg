@@ -108,6 +108,16 @@ SELECT (SELECT count(*) FROM ins), count(*) FROM ins;
 SELECT count(*) FROM cte_dml_t;
 DROP TABLE cte_dml_t;
 
+-- A shared data-modifying CTE returns its RETURNING columns, read by a lone
+-- MATERIALIZED reference or by each reference of a UNION ALL.
+CREATE TABLE cte_dml_ret_t (a int, b int) DISTRIBUTED BY (a);
+WITH ins AS MATERIALIZED (INSERT INTO cte_dml_ret_t VALUES (1, 10), (2, 20) RETURNING *)
+SELECT a, b FROM ins ORDER BY a;
+WITH ins AS (INSERT INTO cte_dml_ret_t VALUES (3, 30) RETURNING b, a)
+SELECT * FROM ins UNION ALL SELECT * FROM ins;
+SELECT count(*) FROM cte_dml_ret_t;
+DROP TABLE cte_dml_ret_t;
+
 -- A volatile CTE referenced twice at a nested CTE level, with no InitPlan
 -- involved, must also be evaluated once (all rows equal: true).
 WITH d AS (

@@ -31,7 +31,20 @@ make_shareinputscan(PlannerInfo *root, Plan *inputplan)
 
 	sisc = makeNode(ShareInputScan);
 
-	sisc->scan.plan.targetlist = copyObject(inputplan->targetlist);
+	/*
+	 * WHPG: a ModifyTable, the plan of a data-modifying CTE, gets its
+	 * targetlist, its first RETURNING list, only in set_plan_references().
+	 * Take that list now, or the ShareInputScan returns no columns, and a
+	 * reference reading one fails with "attribute number 1 exceeds number of
+	 * columns 0".  Only the types of these entries are kept, by
+	 * set_dummy_tlist_references() and replace_shareinput_targetlists().
+	 */
+	if (IsA(inputplan, ModifyTable) && inputplan->targetlist == NIL &&
+		((ModifyTable *) inputplan)->returningLists != NIL)
+		sisc->scan.plan.targetlist =
+			copyObject(linitial(((ModifyTable *) inputplan)->returningLists));
+	else
+		sisc->scan.plan.targetlist = copyObject(inputplan->targetlist);
 	sisc->scan.plan.lefttree = inputplan;
 	sisc->scan.plan.flow = copyObject(inputplan->flow);
 
