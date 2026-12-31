@@ -537,9 +537,110 @@ retrieve_conn_authentication(Port *port)
  * QE. This is non-trivial because a QE some times runs at the coordinator (i.e., an
  * entry-DB for things like coordinator only tables).
  */
+/*
+ * With gp_internal_tls = verify-ca, an internal connection that comes over the
+ * network is trusted for the client certificate it presents: fail unless it
+ * has one that verifies against the cluster CA.
+ *
+ * The handshake verified the certificate against the verify store of the SSL
+ * context, which also holds the external ssl_ca_file when that is set, so it
+ * is verified against the cluster CA alone here: a certificate issued by the
+ * external CA is no cluster credential.
+ */
+static void
+require_cluster_certificate(Port *port)
+{
+#ifdef USE_SSL
+	if (port->ssl_in_use && be_tls_verify_peer_against_internal_ca(port))
+	{
+		ereport(DEBUG1,
+				(errmsg("authenticated internal connection via client certificate \"%s\"",
+						port->peer_cn ? port->peer_cn : "")));
+		return;
+	}
+#endif
+
+	ereport(FATAL,
+			(errcode(ERRCODE_INVALID_AUTHORIZATION_SPECIFICATION),
+			 errmsg("internal connection rejected: a verified client certificate is required"),
+			 errdetail("gp_internal_tls is set to \"verify-ca\"; connections between the nodes of the cluster must authenticate with mutual TLS against the internal cluster CA (gp_internal_tls_ca_file).")));
+}
+
+/*
+ * Authenticate an FTS or fault injector connection to a node in recovery, a
+ * mirror or the standby coordinator.
+ *
+ * Such a node cannot read pg_authid, so there is no user to authenticate and
+ * the connection is trusted for what it is.  With gp_internal_tls = verify-ca
+ * that takes a certificate of the cluster CA, which needs no catalog; over a
+ * Unix-domain socket there is none, see internal_client_authentication().
+ * This does not look at the protocol bit: the connection type alone brings a
+ * connection here.
+ */
+void
+MirrorClientAuthentication(Port *port)
+{
+	if (gp_internal_tls == GP_INTERNAL_TLS_VERIFY_CA
+#ifdef HAVE_UNIX_SOCKETS
+		&& port->raddr.addr.ss_family != AF_UNIX
+#endif
+		)
+		require_cluster_certificate(port);
+
+	FakeClientAuthentication(port);
+}
+
 static int
 internal_client_authentication(Port *port)
 {
+	/*
+	 * A connection over a Unix-domain socket comes from this host.  libpq does
+	 * not negotiate SSL on one, so there is no certificate to verify, and it is
+	 * trusted in every mode, on every node; the coordinator's connection to its
+	 * own entry DB normally comes this way.  gp_internal_tls protects against a
+	 * peer on the network that sets the protocol bit.  Against the local users
+	 * of a host the protection is the access to the socket file, see
+	 * unix_socket_permissions and unix_socket_group.
+	 */
+#ifdef HAVE_UNIX_SOCKETS
+	if (port->raddr.addr.ss_family == AF_UNIX)
+	{
+		FakeClientAuthentication(port);
+		return true;
+	}
+#endif
+
+	/*
+	 * With gp_internal_tls = verify-ca the client certificate is the
+	 * authentication and the protocol bit only tells the connection type.  The
+	 * certificate is mandatory, also for a peer on the same host: the
+	 * coordinator's connection to its own entry DB presents one when PGHOST or
+	 * PGHOSTADDR sends it over TCP (see cdbconn_add_internal_tls_options()).
+	 */
+	if (gp_internal_tls == GP_INTERNAL_TLS_VERIFY_CA)
+	{
+		require_cluster_certificate(port);
+
+		/*
+		 * Every node holds a certificate of the cluster CA, and a coordinator
+		 * serves no internal connection but its own to the entry DB.  So the
+		 * certificate of another host gets nobody in here, as the protocol
+		 * bit of another host does not without gp_internal_tls.
+		 */
+		if (IS_QUERY_DISPATCHER() &&
+			!check_same_host_or_net(&port->raddr, ipCmpSameHost))
+			ereport(FATAL,
+					(errcode(ERRCODE_INVALID_AUTHORIZATION_SPECIFICATION),
+					 errmsg("internal connection rejected: the coordinator accepts internal connections from its own host only")));
+
+		FakeClientAuthentication(port);
+		return true;
+	}
+
+	/*
+	 * Legacy trust (gp_internal_tls = disable): the connection is trusted based
+	 * on its origin.
+	 */
 	if (IS_QUERY_DISPATCHER())
 	{
 		/*
@@ -655,6 +756,14 @@ ClientAuthentication(Port *port)
 
 		/* Else, try the normal authentication */
 	}
+
+#ifdef USE_SSL
+	/*
+	 * This is not an internal connection, so the cluster CA must not vouch for
+	 * its client certificate.
+	 */
+	be_tls_restrict_peer_to_external_ca(port);
+#endif
 
 	/*
 	 * Get the authentication method to use for this frontend/database

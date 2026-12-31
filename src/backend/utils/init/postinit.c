@@ -900,9 +900,10 @@ InitPostgres(const char *in_dbname, Oid dboid, const char *username,
 		/*
 		 * A mirror must receive and act upon FTS messages.  Performing proper
 		 * authentication involves reading pg_authid.  Heap access is not
-		 * possible on mirror, which is in standby mode.
+		 * possible on mirror, which is in standby mode.  A certificate of the
+		 * cluster CA is still asked for where gp_internal_tls wants one.
 		 */
-		FakeClientAuthentication(MyProcPort);
+		MirrorClientAuthentication(MyProcPort);
 		InitializeSessionUserIdStandalone();
 		am_superuser = true;
 	}
