@@ -41,6 +41,7 @@ extern "C" {
 #include "catalog/aocatalog.h"
 #include "catalog/pg_inherits.h"
 #include "cdb/cdbpath.h"
+#include "cdb/cdbvars.h"
 #include "foreign/fdwapi.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/clauses.h"
@@ -55,6 +56,8 @@ extern "C" {
 #include "utils/guc.h"
 #include "utils/memutils.h"
 #include "utils/partcache.h"
+#include "utils/resgroup.h"
+#include "utils/resource_manager.h"
 #include "utils/snapmgr.h"
 }
 #define GP_WRAP_START                                            \
@@ -1350,6 +1353,28 @@ gpdb::GetGPSegmentCount(void)
 	GP_WRAP_START;
 	{
 		return getgpsegmentCount();
+	}
+	GP_WRAP_END;
+	return 0;
+}
+
+// WHPG: the memory a query is expected to run with: the resource group's
+// per-query memory when the session is assigned to a group, otherwise
+// statement_mem.  A resource queue with a memory limit gives a query a share
+// of that limit, by the queue's active statement limit and, if it has a cost
+// limit, by the cost of the plan; that share is not worked out here, and
+// statement_mem stands in for it.
+uint64
+gpdb::GetQueryMemoryLimit(void)
+{
+	GP_WRAP_START;
+	{
+		if (IsResGroupEnabled() && Gp_role == GP_ROLE_DISPATCH &&
+			ResGroupIsAssigned())
+		{
+			return ResourceGroupGetQueryMemoryLimit();
+		}
+		return (uint64) statement_mem * 1024L;
 	}
 	GP_WRAP_END;
 	return 0;

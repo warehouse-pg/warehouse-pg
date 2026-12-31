@@ -1338,15 +1338,14 @@ SET maintenance_work_mem = '1MB';
 CREATE INDEX hash_tuplesort_idx ON tenk1 USING hash (stringu1 name_ops) WITH (fillfactor = 10);
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM tenk1 WHERE stringu1 = 'TVAAAA';
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Finalize Aggregate
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Index Scan using hash_tuplesort_idx on tenk1
-                     Index Cond: (stringu1 = 'TVAAAA'::name)
+         ->  Index Scan using hash_tuplesort_idx on tenk1
+               Index Cond: (stringu1 = 'TVAAAA'::name)
  Optimizer: Pivotal Optimizer (GPORCA)
-(6 rows)
+(5 rows)
 
 SELECT count(*) FROM tenk1 WHERE stringu1 = 'TVAAAA';
  count 

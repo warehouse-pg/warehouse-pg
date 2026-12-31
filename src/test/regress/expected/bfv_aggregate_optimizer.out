@@ -195,7 +195,7 @@ set optimizer_force_multistage_agg = on;
 select count_operator('select count(*) from multi_stage_test group by b;','GroupAggregate');
  count_operator 
 ----------------
-              2
+              1
 (1 row)
 
 set optimizer_force_multistage_agg = off;
@@ -1689,10 +1689,10 @@ SELECT a.x, sum(b.x) FROM pagg_tab1 a FULL OUTER JOIN pagg_tab2 b ON a.x = b.y G
 ------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Merge Key: a.x
-   ->  Finalize GroupAggregate
-         Group Key: a.x
-         ->  Sort
-               Sort Key: a.x
+   ->  Sort
+         Sort Key: a.x
+         ->  Finalize HashAggregate
+               Group Key: a.x
                ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Hash Key: a.x
                      ->  Streaming Partial HashAggregate
@@ -1785,15 +1785,17 @@ select 1, sum(col1) from group_by_const group by 1;
                          QUERY PLAN                         
 ------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Finalize HashAggregate
+   ->  Finalize GroupAggregate
          Group Key: (1)
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Hash Key: (1)
-               ->  Streaming Partial HashAggregate
-                     Group Key: 1
-                     ->  Seq Scan on group_by_const
+         ->  Sort
+               Sort Key: (1)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (1)
+                     ->  Streaming Partial HashAggregate
+                           Group Key: 1
+                           ->  Seq Scan on group_by_const
  Optimizer: Pivotal Optimizer (GPORCA)
-(9 rows)
+(11 rows)
 
 select 1, sum(col1) from group_by_const group by 1;
  ?column? |  sum   

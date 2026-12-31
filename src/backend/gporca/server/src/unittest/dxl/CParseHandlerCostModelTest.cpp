@@ -139,6 +139,7 @@ Eres_SerializeCalibratedCostModel()
 		L"<dxl:CostModelConfig CostModelType=\"1\" SegmentsForCosting=\"3\">"
 		"<dxl:CostParams>"
 		"<dxl:CostParam Name=\"NLJFactor\" Value=\"1024.000000\" LowerBound=\"1023.000000\" UpperBound=\"1025.000000\"/>"
+		"<dxl:CostParam Name=\"HashAggMemLimit\" Value=\"65536000.000000\" LowerBound=\"65536000.000000\" UpperBound=\"65536000.000000\"/>"
 		"</dxl:CostParams>"
 		"</dxl:CostModelConfig>";
 	gpos::CAutoP<CWStringDynamic> apwsExpected(

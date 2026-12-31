@@ -322,6 +322,9 @@ char *GetTypeName(Oid typid);
 // number of GP segments
 int GetGPSegmentCount(void);
 
+// memory the executor will reserve for a query, as known before planning
+uint64 GetQueryMemoryLimit(void);
+
 // heap attribute is null
 bool HeapAttIsNull(HeapTuple tup, int attnum);
 

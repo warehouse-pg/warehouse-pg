@@ -3352,7 +3352,7 @@
     <dxl:Plan Id="0" SpaceSize="32">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="62877.699863" Rows="999.999996" Width="20"/>
+          <dxl:Cost StartupCost="0" TotalCost="62877.823089" Rows="999.999996" Width="20"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="1" Alias="g1">
@@ -3372,7 +3372,7 @@
         <dxl:SortingColumnList/>
         <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="62877.625329" Rows="999.999996" Width="20"/>
+            <dxl:Cost StartupCost="0" TotalCost="62877.748556" Rows="999.999996" Width="20"/>
           </dxl:Properties>
           <dxl:GroupingColumns>
             <dxl:GroupingColumn ColId="1"/>
@@ -3415,7 +3415,7 @@
           <dxl:Filter/>
           <dxl:RedistributeMotion InputSegments="0,1,2" OutputSegments="0,1,2">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="62877.580843" Rows="999.999996" Width="20"/>
+              <dxl:Cost StartupCost="0" TotalCost="62877.622576" Rows="2999.999988" Width="20"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="1" Alias="g1">
@@ -3440,7 +3440,7 @@
             </dxl:HashExprList>
             <dxl:Result>
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="62877.559976" Rows="999.999996" Width="20"/>
+                <dxl:Cost StartupCost="0" TotalCost="62877.559976" Rows="2999.999988" Width="20"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="1" Alias="g1">
@@ -3460,7 +3460,7 @@
               <dxl:OneTimeFilter/>
               <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="62877.559976" Rows="999.999996" Width="20"/>
+                  <dxl:Cost StartupCost="0" TotalCost="62877.559976" Rows="2999.999988" Width="20"/>
                 </dxl:Properties>
                 <dxl:GroupingColumns>
                   <dxl:GroupingColumn ColId="1"/>

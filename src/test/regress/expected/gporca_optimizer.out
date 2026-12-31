@@ -14932,19 +14932,15 @@ explain (costs off) select max(s1) from foo inner join bar on j1 = j2 group by g
                             QUERY PLAN                            
 ------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Finalize GroupAggregate
+   ->  HashAggregate
          Group Key: foo.g1
-         ->  Sort
-               Sort Key: foo.g1
-               ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                     Hash Key: foo.g1
-                     ->  Streaming Partial HashAggregate
-                           Group Key: foo.g1
-                           ->  Hash Join
-                                 Hash Cond: (foo.j1 = bar.j2)
-                                 ->  Seq Scan on foo
-                                 ->  Hash
-                                       ->  Seq Scan on bar
+         ->  Redistribute Motion 3:3  (slice2; segments: 3)
+               Hash Key: foo.g1
+               ->  Hash Join
+                     Hash Cond: (foo.j1 = bar.j2)
+                     ->  Seq Scan on foo
+                     ->  Hash
+                           ->  Seq Scan on bar
  Optimizer: GPORCA
 (15 rows)
 
@@ -15453,14 +15449,13 @@ select count(*) from arrcmp_part where not (k = all (array[1, 2]));
 
 explain (costs off)
 select count(*) from arrcmp_part where k <> any (array[1, 1]);
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Finalize Aggregate
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Dynamic Seq Scan on arrcmp_part
-                     Number of partitions to scan: 2 (out of 3)
-                     Filter: (k <> ANY ('{1,1}'::integer[]))
+         ->  Dynamic Seq Scan on arrcmp_part
+               Number of partitions to scan: 2 (out of 3)
+               Filter: (k <> ANY ('{1,1}'::integer[]))
  Optimizer: GPORCA
 (7 rows)
 
@@ -15488,14 +15483,13 @@ select count(*) from arrcmp_part where k = all (array[1, 2]);
 
 explain (costs off)
 select count(*) from arrcmp_part where k = all (array[2, 2]);
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Finalize Aggregate
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Dynamic Seq Scan on arrcmp_part
-                     Number of partitions to scan: 1 (out of 3)
-                     Filter: (k = ALL ('{2,2}'::integer[]))
+         ->  Dynamic Seq Scan on arrcmp_part
+               Number of partitions to scan: 1 (out of 3)
+               Filter: (k = ALL ('{2,2}'::integer[]))
  Optimizer: GPORCA
 (7 rows)
 
@@ -15507,14 +15501,13 @@ select count(*) from arrcmp_part where k = all (array[2, 2]);
 
 explain (costs off)
 select count(*) from arrcmp_part where k < all (array[2, 3]);
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Finalize Aggregate
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Dynamic Seq Scan on arrcmp_part
-                     Number of partitions to scan: 1 (out of 3)
-                     Filter: (k < ALL ('{2,3}'::integer[]))
+         ->  Dynamic Seq Scan on arrcmp_part
+               Number of partitions to scan: 1 (out of 3)
+               Filter: (k < ALL ('{2,3}'::integer[]))
  Optimizer: GPORCA
 (7 rows)
 
@@ -15559,14 +15552,13 @@ select count(*) from arrcmp_part where k not in (1, null);
 
 explain (costs off)
 select count(*) from arrcmp_part where not (k not in (1, null));
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Finalize Aggregate
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Dynamic Seq Scan on arrcmp_part
-                     Number of partitions to scan: 1 (out of 3)
-                     Filter: (k = ANY ('{1,NULL}'::integer[]))
+         ->  Dynamic Seq Scan on arrcmp_part
+               Number of partitions to scan: 1 (out of 3)
+               Filter: (k = ANY ('{1,NULL}'::integer[]))
  Optimizer: GPORCA
 (7 rows)
 
