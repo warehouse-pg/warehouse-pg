@@ -1283,12 +1283,10 @@ CXformUtils::PexprNullIndicator(CMemoryPool *mp, CExpression *pexpr)
 //
 //---------------------------------------------------------------------------
 CExpression *
-CXformUtils::PexprLogicalDMLOverProject(CMemoryPool *mp,
-										CExpression *pexprChild,
-										CLogicalDML::EDMLOperator edmlop,
-										CTableDescriptor *ptabdesc,
-										CColRefArray *colref_array,
-										CColRef *pcrCtid, CColRef *pcrSegmentId)
+CXformUtils::PexprLogicalDMLOverProject(
+	CMemoryPool *mp, CExpression *pexprChild, CLogicalDML::EDMLOperator edmlop,
+	CTableDescriptor *ptabdesc, CColRefArray *colref_array, CColRef *pcrCtid,
+	CColRef *pcrSegmentId, CColRef *pcrTableOid)
 {
 	GPOS_ASSERT(CLogicalDML::EdmlInsert == edmlop ||
 				CLogicalDML::EdmlDelete == edmlop);
@@ -1332,7 +1330,7 @@ CXformUtils::PexprLogicalDMLOverProject(CMemoryPool *mp,
 		GPOS_NEW(mp) CLogicalDML(mp, edmlop, ptabdesc, colref_array,
 								 GPOS_NEW(mp) CBitSet(mp) /*pbsModified*/,
 								 pcrAction, pcrCtid, pcrSegmentId,
-								 CLogicalDML::EdmlDelete == edmlop),
+								 CLogicalDML::EdmlDelete == edmlop, pcrTableOid),
 		pexprProject);
 
 	CExpression *pexprOutput = pexprDML;

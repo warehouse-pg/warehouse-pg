@@ -386,6 +386,7 @@ enum Edxltoken
 	EdxltokenCtidColId,
 	EdxltokenGpSegmentIdColId,
 	EdxltokenTupleOidColId,
+	EdxltokenTableOidColId,
 	EdxltokenSplitUpdate,
 	EdxltokenComputeTargetSegment,
 

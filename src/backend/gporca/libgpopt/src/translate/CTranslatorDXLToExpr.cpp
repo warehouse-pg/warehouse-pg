@@ -1481,14 +1481,21 @@ CTranslatorDXLToExpr::PexprLogicalDelete(const CDXLNode *dxlnode)
 	CColRef *pcrCtid = LookupColRef(m_phmulcr, ctid_colid);
 	CColRef *pcrSegmentId = LookupColRef(m_phmulcr, segid_colid);
 
+	// WHPG: source-leaf column, present for partitioned targets
+	CColRef *pcrTableOid = nullptr;
+	if (gpos::ulong_max != pdxlopDelete->GetTableOidColId())
+	{
+		pcrTableOid = LookupColRef(m_phmulcr, pdxlopDelete->GetTableOidColId());
+	}
+
 	ULongPtrArray *pdrgpulCols = pdxlopDelete->GetDeletionColIdArray();
 	CColRefArray *colref_array =
 		CTranslatorDXLToExprUtils::Pdrgpcr(m_mp, m_phmulcr, pdrgpulCols);
 
 	return GPOS_NEW(m_mp) CExpression(
 		m_mp,
-		GPOS_NEW(m_mp)
-			CLogicalDelete(m_mp, ptabdesc, colref_array, pcrCtid, pcrSegmentId),
+		GPOS_NEW(m_mp) CLogicalDelete(m_mp, ptabdesc, colref_array, pcrCtid,
+									  pcrSegmentId, pcrTableOid),
 		pexprChild);
 }
 
@@ -1545,6 +1552,13 @@ CTranslatorDXLToExpr::PexprLogicalUpdate(const CDXLNode *dxlnode)
 	CColRef *pcrCtid = LookupColRef(m_phmulcr, ctid_colid);
 	CColRef *pcrSegmentId = LookupColRef(m_phmulcr, segid_colid);
 
+	// WHPG: source-leaf column, present for partitioned targets
+	CColRef *pcrTableOid = nullptr;
+	if (gpos::ulong_max != pdxlopUpdate->GetTableOidColId())
+	{
+		pcrTableOid = LookupColRef(m_phmulcr, pdxlopUpdate->GetTableOidColId());
+	}
+
 	ULongPtrArray *pdrgpulInsertCols = pdxlopUpdate->GetInsertionColIdArray();
 	CColRefArray *pdrgpcrInsert =
 		CTranslatorDXLToExprUtils::Pdrgpcr(m_mp, m_phmulcr, pdrgpulInsertCols);
@@ -1553,12 +1567,12 @@ CTranslatorDXLToExpr::PexprLogicalUpdate(const CDXLNode *dxlnode)
 	CColRefArray *pdrgpcrDelete =
 		CTranslatorDXLToExprUtils::Pdrgpcr(m_mp, m_phmulcr, pdrgpulDeleteCols);
 
-	return GPOS_NEW(m_mp)
-		CExpression(m_mp,
-					GPOS_NEW(m_mp) CLogicalUpdate(m_mp, ptabdesc, pdrgpcrDelete,
-												  pdrgpcrInsert, pcrCtid,
-												  pcrSegmentId, true),
-					pexprChild);
+	return GPOS_NEW(m_mp) CExpression(
+		m_mp,
+		GPOS_NEW(m_mp)
+			CLogicalUpdate(m_mp, ptabdesc, pdrgpcrDelete, pdrgpcrInsert,
+						   pcrCtid, pcrSegmentId, true, pcrTableOid),
+		pexprChild);
 }
 
 //---------------------------------------------------------------------------

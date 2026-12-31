@@ -42,6 +42,7 @@ CParseHandlerPhysicalDML::CParseHandlerPhysicalDML(
 	  m_action_colid(0),
 	  m_ctid_colid(0),
 	  m_segid_colid(0),
+	  m_tableoid_colid(gpos::ulong_max),
 	  m_fSplit(true)
 {
 }
@@ -107,6 +108,12 @@ CParseHandlerPhysicalDML::StartElement(const XMLCh *const,	// element_uri,
 	m_segid_colid = CDXLOperatorFactory::ExtractConvertAttrValueToUlong(
 		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
 		EdxltokenGpSegmentIdColId, token_type);
+
+	// WHPG: optional; absent for non-partitioned targets
+	m_tableoid_colid = CDXLOperatorFactory::ExtractConvertAttrValueToUlong(
+		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+		EdxltokenTableOidColId, token_type, true /* is_optional */,
+		gpos::ulong_max);
 
 	const XMLCh *fSplit =
 		attrs.getValue(CDXLTokens::XmlstrToken(EdxltokenSplitUpdate));
@@ -214,9 +221,10 @@ CParseHandlerPhysicalDML::EndElement(const XMLCh *const,  // element_uri,
 	CDXLDirectDispatchInfo *dxl_direct_dispatch_info =
 		direct_dispatch_parse_handler->GetDXLDirectDispatchInfo();
 	dxl_direct_dispatch_info->AddRef();
-	CDXLPhysicalDML *dxl_op = GPOS_NEW(m_mp) CDXLPhysicalDML(
-		m_mp, m_dxl_dml_type, table_descr, m_src_colids_array, m_action_colid,
-		m_ctid_colid, m_segid_colid, dxl_direct_dispatch_info, m_fSplit);
+	CDXLPhysicalDML *dxl_op = GPOS_NEW(m_mp)
+		CDXLPhysicalDML(m_mp, m_dxl_dml_type, table_descr, m_src_colids_array,
+						m_action_colid, m_ctid_colid, m_segid_colid,
+						dxl_direct_dispatch_info, m_fSplit, m_tableoid_colid);
 	m_dxl_node = GPOS_NEW(m_mp) CDXLNode(m_mp, dxl_op);
 
 	// set statistics and physical properties

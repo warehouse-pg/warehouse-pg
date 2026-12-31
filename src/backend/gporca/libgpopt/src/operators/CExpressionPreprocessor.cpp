@@ -3308,9 +3308,9 @@ CExpressionPreprocessor::ConvertSplitUpdateToInPlaceUpdate(CMemoryPool *mp,
 		tabdesc->AddRef();
 		CExpression *pexprNew = GPOS_NEW(mp) CExpression(
 			mp,
-			GPOS_NEW(mp) CLogicalUpdate(mp, tabdesc, pdrgpcrDelete,
-										pdrgpcrInsert, popUpdate->PcrCtid(),
-										popUpdate->PcrSegmentId(), false),
+			GPOS_NEW(mp) CLogicalUpdate(
+				mp, tabdesc, pdrgpcrDelete, pdrgpcrInsert, popUpdate->PcrCtid(),
+				popUpdate->PcrSegmentId(), false, popUpdate->PcrTableOid()),
 			pexprChild);
 		return pexprNew;
 	}

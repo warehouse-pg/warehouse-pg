@@ -32,6 +32,107 @@ static void SplitTupleTableSlot(TupleTableSlot *slot,
 /* Memory used by node */
 #define SPLITUPDATE_MEM 1
 
+/*
+ * WHPG: where each column of a SplitUpdate's output takes its values from
+ * in the DELETE and the INSERT half.
+ */
+typedef enum SplitUpdateColKind
+{
+	SPLITCOL_ACTION,		/* the DMLAction: DELETE or INSERT */
+	SPLITCOL_OLD_NEW,		/* deleteAttNo (or NULL if -1) / insertAttNo */
+	SPLITCOL_SEGID,			/* target segment: the row's / recomputed */
+	SPLITCOL_COPY,			/* input column deleteAttNo, in both halves */
+	SPLITCOL_UNSET			/* left unset (resjunk) */
+} SplitUpdateColKind;
+
+/*
+ * WHPG: SplitUpdateClassifyCol
+ *		Classify output column tle of a SplitUpdate.  Walk the targetlist in
+ *		order, with *deleteAtt and *insertAtt starting at the heads of
+ *		deleteColIdx and insertColIdx; they are advanced past the columns
+ *		they describe.  Sets *deleteAttNo and *insertAttNo for
+ *		SPLITCOL_OLD_NEW, and *deleteAttNo for SPLITCOL_COPY.
+ *
+ * SplitTupleTableSlot() builds the halves by it, and
+ * ExecSplitUpdateColSameInHalves() reasons about them by it, so the two
+ * cannot disagree.
+ */
+static SplitUpdateColKind
+SplitUpdateClassifyCol(SplitUpdate *plannode, AttrNumber output_segid_attno,
+					   TargetEntry *tle,
+					   ListCell **deleteAtt, ListCell **insertAtt,
+					   int *deleteAttNo, int *insertAttNo)
+{
+	AttrNumber	attno = tle->resno;
+
+	if (IsA(tle->expr, DMLActionExpr))
+		return SPLITCOL_ACTION;
+
+	if (attno <= list_length(plannode->insertColIdx))
+	{
+		*deleteAttNo = lfirst_int(*deleteAtt);
+		*insertAttNo = lfirst_int(*insertAtt);
+		*deleteAtt = lnext(*deleteAtt);
+		*insertAtt = lnext(*insertAtt);
+		return SPLITCOL_OLD_NEW;
+	}
+
+	if (attno == output_segid_attno)
+		return SPLITCOL_SEGID;
+
+	if (IsA(tle->expr, Var))
+	{
+		Assert(((Var *) tle->expr)->varno == OUTER_VAR);
+		*deleteAttNo = ((Var *) tle->expr)->varattno;
+		return SPLITCOL_COPY;
+	}
+
+	return SPLITCOL_UNSET;
+}
+
+/*
+ * WHPG: ExecSplitUpdateColSameInHalves
+ *		Do both halves of every row carry the same value in column attno of
+ *		the SplitUpdate's output, the input column's?  The DMLAction and the
+ *		recomputed target segment differ; a column the UPDATE sets, or that
+ *		is NULL in the DELETE half, may.
+ */
+bool
+ExecSplitUpdateColSameInHalves(SplitUpdate *plannode, AttrNumber attno)
+{
+	AttrNumber	output_segid_attno;
+	ListCell   *element;
+	ListCell   *deleteAtt = list_head(plannode->deleteColIdx);
+	ListCell   *insertAtt = list_head(plannode->insertColIdx);
+
+	output_segid_attno = ExecFindJunkAttributeInTlist(plannode->plan.targetlist,
+													  "gp_segment_id");
+	foreach(element, plannode->plan.targetlist)
+	{
+		TargetEntry *tle = lfirst_node(TargetEntry, element);
+		int			deleteAttNo = 0;
+		int			insertAttNo = 0;
+		SplitUpdateColKind kind;
+
+		kind = SplitUpdateClassifyCol(plannode, output_segid_attno, tle,
+									  &deleteAtt, &insertAtt,
+									  &deleteAttNo, &insertAttNo);
+		if (tle->resno != attno)
+			continue;
+
+		switch (kind)
+		{
+			case SPLITCOL_OLD_NEW:
+				return deleteAttNo != -1 && deleteAttNo == insertAttNo;
+			case SPLITCOL_COPY:
+				return true;
+			default:
+				return false;
+		}
+	}
+	return false;
+}
+
 
 /*
  * Evaluate the hash keys, and compute the target segment ID for the new row.
@@ -88,65 +189,61 @@ SplitTupleTableSlot(TupleTableSlot *slot,
 	{
 		TargetEntry *tle = lfirst(element);
 		AttrNumber attno = tle->resno;
+		int			deleteAttNo = 0;
+		int			insertAttNo = 0;
 
-		if (IsA(tle->expr, DMLActionExpr))
+		switch (SplitUpdateClassifyCol(plannode, node->output_segid_attno, tle,
+									   &deleteAtt, &insertAtt,
+									   &deleteAttNo, &insertAttNo))
 		{
-			/* Set the corresponding action to the new tuples. */
-			delete_values[attno - 1] = Int32GetDatum((int)DML_DELETE);
-			delete_nulls[attno - 1] = false;
+			case SPLITCOL_ACTION:
+				/* Set the corresponding action to the new tuples. */
+				delete_values[attno - 1] = Int32GetDatum((int)DML_DELETE);
+				delete_nulls[attno - 1] = false;
 
-			insert_values[attno - 1] = Int32GetDatum((int)DML_INSERT);
-			insert_nulls[attno -1 ] = false;
-		}
-		else if (attno <= list_length(plannode->insertColIdx))
-		{
-			/* Old and new values */
-			int			deleteAttNo = lfirst_int(deleteAtt);
-			int			insertAttNo = lfirst_int(insertAtt);
+				insert_values[attno - 1] = Int32GetDatum((int)DML_INSERT);
+				insert_nulls[attno -1 ] = false;
+				break;
 
-			if (deleteAttNo == -1)
-			{
-				delete_values[attno - 1] = (Datum) 0;
-				delete_nulls[attno - 1] = true;
-			}
-			else
-			{
+			case SPLITCOL_OLD_NEW:
+				/* Old and new values */
+				if (deleteAttNo == -1)
+				{
+					delete_values[attno - 1] = (Datum) 0;
+					delete_nulls[attno - 1] = true;
+				}
+				else
+				{
+					delete_values[attno - 1] = values[deleteAttNo - 1];
+					delete_nulls[attno - 1] = nulls[deleteAttNo - 1];
+				}
+
+				insert_values[attno - 1] = values[insertAttNo - 1];
+				insert_nulls[attno - 1] = nulls[insertAttNo - 1];
+				break;
+
+			case SPLITCOL_SEGID:
+				Assert(!nulls[node->input_segid_attno - 1]);
+
+				delete_values[attno - 1] = values[node->input_segid_attno - 1];
+				delete_nulls[attno - 1] = false;
+
+				/* compute the new value later, after we have processed all the other columns */
+				break;
+
+			case SPLITCOL_COPY:
 				delete_values[attno - 1] = values[deleteAttNo - 1];
 				delete_nulls[attno - 1] = nulls[deleteAttNo - 1];
-			}
 
-			insert_values[attno - 1] = values[insertAttNo - 1];
-			insert_nulls[attno - 1] = nulls[insertAttNo - 1];
+				insert_values[attno - 1] = values[deleteAttNo - 1];
+				insert_nulls[attno - 1] = nulls[deleteAttNo - 1];
 
-			deleteAtt = lnext(deleteAtt);
-			insertAtt = lnext(insertAtt);
-		}
-		else if (attno == node->output_segid_attno)
-		{
-			Assert(!nulls[node->input_segid_attno - 1]);
+				Assert(((Var *) tle->expr)->vartype == TupleDescAttr(slot->tts_tupleDescriptor, deleteAttNo - 1)->atttypid);
+				break;
 
-			delete_values[attno - 1] = values[node->input_segid_attno - 1];
-			delete_nulls[attno - 1] = false;
-
-			/* compute the new value later, after we have processed all the other columns */
-		}
-		else
-		{
-			if (IsA(tle->expr, Var))
-			{
-				Var		   *var = (Var *) tle->expr;
-
-				Assert(var->varno == OUTER_VAR);
-
-				delete_values[attno - 1] = values[var->varattno - 1];
-				delete_nulls[attno - 1] = nulls[var->varattno - 1];
-
-				insert_values[attno - 1] = values[var->varattno - 1];
-				insert_nulls[attno - 1] = nulls[var->varattno - 1];
-
-				Assert(var->vartype == TupleDescAttr(slot->tts_tupleDescriptor, var->varattno - 1)->atttypid);
-			}
-			/* `Resjunk' values */
+			case SPLITCOL_UNSET:
+				/* `Resjunk' values */
+				break;
 		}
 	}
 

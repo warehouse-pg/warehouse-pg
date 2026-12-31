@@ -1303,6 +1303,24 @@ typedef struct ModifyTableState
 
 	/* Per plan map for tuple conversion from child to root */
 	TupleConversionMap **mt_per_subplan_tupconv_maps;
+
+	/*
+	 * WHPG: for an ORCA UPDATE/DELETE of a partitioned table, the subplan's
+	 * junk "tableoid" column, which names the leaf each row came from.
+	 * InvalidAttrNumber otherwise.
+	 */
+	AttrNumber	mt_orca_tableoidAttno;
+
+	/*
+	 * WHPG: mt_splitHalvesMeet is true when every row's SplitUpdate DELETE
+	 * and INSERT halves reach this node, the DELETE half first.  A DELETE
+	 * half that deleted nothing (the row was already updated through another
+	 * join match) then leaves its row's identity in mt_splitSkipped, and the
+	 * INSERT half with that identity is dropped.  Otherwise such a DELETE
+	 * half is an error.
+	 */
+	bool		mt_splitHalvesMeet;
+	HTAB	   *mt_splitSkipped;
 } ModifyTableState;
 
 /* ----------------
