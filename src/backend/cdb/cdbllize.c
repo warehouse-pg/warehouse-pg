@@ -201,6 +201,14 @@ typedef struct
 	 * nodes referring it, and to eliminate unused subplans.
 	 */
 	Bitmapset  *seen_subplans;
+
+	/*
+	 * WHPG: slices holding a ModifyTable, and the ModifyTables of
+	 * data-modifying CTEs with their slices, for fix_modifying_cte_slices().
+	 */
+	Bitmapset  *modify_slices;
+	List	   *cte_modify_tables;
+	List	   *cte_modify_slices;
 } build_slice_table_context;
 
 /*
@@ -214,6 +222,7 @@ static void check_coordinator_only_scan(Plan *plan,
 static void check_param_across_motion(Plan *sender,
 									  decorate_subplans_with_motions_context *context);
 static bool build_slice_table_walker(Node *node, build_slice_table_context *context);
+static void fix_modifying_cte_slices(PlannerInfo *root, build_slice_table_context *context);
 static void adjust_top_path_for_parallel_retrieve_cursor(Path *path, PlanSlice *slice);
 
 /*
@@ -1592,6 +1601,9 @@ cdbllize_build_slice_table(PlannerInfo *root, Plan *top_plan,
 	cxt.slices = list_make1(top_slice);
 
 	cxt.currentSliceIndex = 0;
+	cxt.modify_slices = NULL;
+	cxt.cte_modify_tables = NIL;
+	cxt.cte_modify_slices = NIL;
 
 	/*
 	 * Walk through the main plan tree, and recursively all SubPlans.
@@ -1601,6 +1613,8 @@ cdbllize_build_slice_table(PlannerInfo *root, Plan *top_plan,
 	 * eliminated later.
 	 */
 	(void) build_slice_table_walker((Node *) top_plan, &cxt);
+
+	fix_modifying_cte_slices(root, &cxt);
 
 	/*
 	 * Remove unused subplans, and Init Plans.
@@ -1787,10 +1801,136 @@ build_slice_table_walker(Node *node, build_slice_table_context *context)
 		return result;
 	}
 
+	if (IsA(node, ModifyTable))
+	{
+		context->modify_slices = bms_add_member(context->modify_slices,
+												context->currentSliceIndex);
+		if (!((ModifyTable *) node)->canSetTag)
+		{
+			context->cte_modify_tables = lappend(context->cte_modify_tables,
+												 node);
+			context->cte_modify_slices = lappend_int(context->cte_modify_slices,
+													 context->currentSliceIndex);
+		}
+	}
+
 	return plan_tree_walker(node,
 							build_slice_table_walker,
 							context,
 							false);
+}
+
+/*
+ * WHPG: put the writer gang on the slice where a data-modifying CTE's
+ * ModifyTable ends up.
+ *
+ * create_modifytable_plan() marks root->curSlice, the slice the ModifyTable
+ * is planned in, as the writer.  When the CTE's single plan is shared by
+ * references in different slices, that is the slice of the reference planned
+ * first, but the shared subtree, ModifyTable and all, goes under the
+ * ShareInputScan producer, which apply_shareinput_dag_to_tree() picks later,
+ * in execution order.  E.g.
+ *
+ *   WITH x AS (INSERT INTO t ... RETURNING *),
+ *        y AS MATERIALIZED (SELECT * FROM x)
+ *   SELECT count(*) FROM y y1 JOIN y y2 USING (a);
+ *
+ * create_plan() builds the Hash Join's outer y1 first, so y1's slice is
+ * marked, but the walk runs the inner y2 first, so the Insert goes to y2's
+ * slice, a reader one.  Executed like that, nodeModifyTable.c raises its
+ * internal "Reader Gang execute ModifyTable node" error.
+ *
+ * Now that every ModifyTable is in its final slice, move the writer there:
+ * mark the ModifyTable's reader slice as the writer, and turn back to a
+ * reader any writer slice left holding no ModifyTable.  The top slice is
+ * kept: it is the writer of CREATE TABLE AS and the like, which hold no
+ * ModifyTable.  Direct dispatch of both slices was worked out from the shared
+ * subtree before it moved, so dispatch them to all their segments.
+ *
+ * A ModifyTable in a slice that cannot become the writer, or a second writer
+ * slice, is refused at plan time.  Foreign tables are left alone, as
+ * nodeModifyTable.c's check leaves them.
+ */
+static void
+fix_modifying_cte_slices(PlannerInfo *root, build_slice_table_context *context)
+{
+	ListCell   *lcm;
+	ListCell   *lcs;
+	ListCell   *lc;
+	bool		moved = false;
+	int			nwriters = 0;
+	int			sliceIndex;
+
+	forboth(lcm, context->cte_modify_tables, lcs, context->cte_modify_slices)
+	{
+		ModifyTable *mt = (ModifyTable *) lfirst(lcm);
+		PlanSlice  *slice = list_nth(context->slices, lfirst_int(lcs));
+		RangeTblEntry *rte = NULL;
+		GpPolicy   *policy;
+		ListCell   *lr;
+
+		if (slice->gangType == GANGTYPE_UNALLOCATED ||
+			slice->gangType == GANGTYPE_PRIMARY_WRITER)
+			continue;
+
+		foreach(lr, mt->resultRelations)
+		{
+			RangeTblEntry *r = rt_fetch(lfirst_int(lr), root->glob->finalrtable);
+
+			if (r->relkind != RELKIND_FOREIGN_TABLE)
+			{
+				rte = r;
+				break;
+			}
+		}
+		if (rte == NULL)
+			continue;
+
+		policy = GpPolicyFetch(rte->relid);
+		if (slice->gangType != GANGTYPE_PRIMARY_READER ||
+			policy->ptype == POLICYTYPE_ENTRY)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("data-modifying WITH query on relation \"%s\" cannot run in a reader slice",
+							get_rel_name(rte->relid)),
+					 errdetail("Its single, shared execution is consumed in more than one slice, and was placed in a slice that cannot modify data."),
+					 errhint("Reference the data-modifying WITH query, and any WITH query that reads it, only once.")));
+
+		slice->gangType = GANGTYPE_PRIMARY_WRITER;
+		slice->numsegments = Max(slice->numsegments, policy->numsegments);
+		slice->directDispatch.isDirectDispatch = false;
+		slice->directDispatch.contentIds = NIL;
+		moved = true;
+	}
+
+	if (!moved)
+		return;
+
+	sliceIndex = 0;
+	foreach(lc, context->slices)
+	{
+		PlanSlice  *slice = (PlanSlice *) lfirst(lc);
+
+		if (slice->gangType == GANGTYPE_PRIMARY_WRITER)
+		{
+			if (sliceIndex != 0 &&
+				!bms_is_member(sliceIndex, context->modify_slices))
+			{
+				slice->gangType = GANGTYPE_PRIMARY_READER;
+				slice->directDispatch.isDirectDispatch = false;
+				slice->directDispatch.contentIds = NIL;
+			}
+			else
+				nwriters++;
+		}
+		sliceIndex++;
+	}
+
+	if (nwriters > 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("data-modifying WITH query needs a writer slice of its own"),
+				 errdetail("The statement already modifies data in another slice, and only one slice can modify data.")));
 }
 
 
