@@ -6279,7 +6279,9 @@ check_segment_connection(BackgroundWorker *worker, bool database_bound)
 
 /*
  * WHPG: a utility-mode worker is read-only.  Writes would stay on this node
- * whatever the distribution of the table, so the worker cannot make them.
+ * whatever the distribution of the table, so the worker cannot make them:
+ * check_transaction_read_only() keeps it from switching back, and
+ * check_default_transaction_read_only() from changing the default.
  */
 static void
 make_utility_worker_read_only(void)

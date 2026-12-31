@@ -524,6 +524,30 @@ check_transaction_read_only(bool *newval, void **extra, GucSource source)
 }
 
 /*
+ * WHPG: default_transaction_read_only
+ *
+ * A utility-mode background worker stays read-only in its later transactions
+ * too.  make_utility_worker_read_only() sets the default with
+ * PGC_S_OVERRIDE; only a source above that could replace it, such as a SET
+ * in the worker's session.  A value from a lower source has no effect and is
+ * let through, so that a setting in the configuration file or of the
+ * database is not reported as an error by every such worker.
+ */
+bool
+check_default_transaction_read_only(bool *newval, void **extra, GucSource source)
+{
+	if (*newval == false && source > PGC_S_OVERRIDE &&
+		AmUtilityModeBackgroundWorker())
+	{
+		GUC_check_errcode(ERRCODE_FEATURE_NOT_SUPPORTED);
+		GUC_check_errmsg("cannot turn off default_transaction_read_only in a utility-mode background worker");
+		return false;
+	}
+
+	return true;
+}
+
+/*
  * SET TRANSACTION ISOLATION LEVEL
  *
  * We allow idempotent changes at any time, but otherwise this can only be
