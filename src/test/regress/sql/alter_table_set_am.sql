@@ -346,6 +346,71 @@ SELECT c.relname, a.amname, c.reloptions FROM pg_class c JOIN pg_am a ON c.relam
 DROP TABLE ataoset;
 DROP TABLE ataoset2;
 
+-- Scenario 4.5. SET/RESET (...) in the same statement as SET ACCESS METHOD.
+-- The options are those of the new access method: the first subcommand to
+-- get there builds them from scratch, and the later ones merge onto them,
+-- in statement order, as a SET does on an existing table.  The ao_column
+-- encodings follow the final options; an explicit column ENCODING is kept.
+RESET gp_default_storage_options;
+CREATE TABLE atsetsub_h(a int, b int) DISTRIBUTED BY (a);
+CREATE TABLE atsetsub_a(a int, b int) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsetsub_c1(a int, b int) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsetsub_c2(a int, b int) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsetsub_c3(a int, b int) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsetsub_cp(a int, b int) USING ao_row DISTRIBUTED BY (a)
+	PARTITION BY RANGE (b) (START (1) END (3) EVERY (1));
+INSERT INTO atsetsub_h SELECT i, i % 2 + 1 FROM generate_series(1, 100) i;
+INSERT INTO atsetsub_a SELECT * FROM atsetsub_h;
+INSERT INTO atsetsub_c1 SELECT * FROM atsetsub_h;
+INSERT INTO atsetsub_c2 SELECT * FROM atsetsub_h;
+INSERT INTO atsetsub_c3 SELECT * FROM atsetsub_h;
+INSERT INTO atsetsub_cp SELECT * FROM atsetsub_h;
+ALTER TABLE atsetsub_h SET ACCESS METHOD ao_row, SET (blocksize=65536);
+ALTER TABLE atsetsub_a SET ACCESS METHOD heap, SET (fillfactor=50);
+ALTER TABLE atsetsub_c1 SET (compresslevel=3), SET ACCESS METHOD ao_column WITH (blocksize=65536);
+ALTER TABLE atsetsub_c2 SET ACCESS METHOD ao_column WITH (blocksize=65536),
+	SET (compresstype=zlib, compresslevel=5), RESET (blocksize);
+ALTER TABLE atsetsub_c3 ALTER COLUMN b SET ENCODING (compresstype=rle_type),
+	SET ACCESS METHOD ao_column, SET (compresstype=zlib, compresslevel=5);
+ALTER TABLE atsetsub_cp SET ACCESS METHOD ao_column, SET (compresstype=zlib, compresslevel=5);
+-- Error: the options are validated against the new access method.
+ALTER TABLE atsetsub_c1 SET ACCESS METHOD heap, SET (blocksize=65536);
+ALTER TABLE atsetsub_a SET (fillfactor=70), SET ACCESS METHOD ao_row;
+SELECT c.relname, a.amname, c.reloptions FROM pg_class c JOIN pg_am a ON c.relam = a.oid
+	WHERE c.relname LIKE 'atsetsub%' ORDER BY 1;
+execute attribute_encoding_check('atsetsub%');
+SELECT get_ao_compression_ratio('atsetsub_c2') > 1 AS c2_compressed,
+	   get_ao_compression_ratio('atsetsub_c3') > 1 AS c3_compressed;
+SELECT (SELECT count(*) FROM atsetsub_h) h, (SELECT count(*) FROM atsetsub_a) a,
+	   (SELECT count(*) FROM atsetsub_c1) c1, (SELECT count(*) FROM atsetsub_c2) c2,
+	   (SELECT count(*) FROM atsetsub_c3) c3, (SELECT count(*) FROM atsetsub_cp) cp;
+DROP TABLE atsetsub_h, atsetsub_a, atsetsub_c1, atsetsub_c2, atsetsub_c3, atsetsub_cp;
+-- The toast.* options of such a statement are set on the toast table, which
+-- the rewrite keeps, and so are those of a SET that rewrites an AO table.  A
+-- plain change of access method keeps the toast table's options.
+CREATE TABLE atsettoast_a1(a int, b text) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsettoast_a2(a int, b text) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsettoast_a3(a int, b text) USING ao_row
+	WITH (toast.vacuum_truncate=false) DISTRIBUTED BY (a);
+CREATE TABLE atsettoast_a4(a int, b text) USING ao_row DISTRIBUTED BY (a);
+CREATE TABLE atsettoast_h1(a int, b text) DISTRIBUTED BY (a);
+CREATE TABLE atsettoast_h2(a int, b text)
+	WITH (toast.vacuum_truncate=false, toast.vacuum_index_cleanup=off) DISTRIBUTED BY (a);
+INSERT INTO atsettoast_a1 SELECT i, repeat('x', 10000) FROM generate_series(1, 10) i;
+ALTER TABLE atsettoast_a1 SET ACCESS METHOD heap, SET (toast.vacuum_truncate=false);
+ALTER TABLE atsettoast_a2 SET (toast.vacuum_truncate=false), SET ACCESS METHOD heap;
+ALTER TABLE atsettoast_a3 SET ACCESS METHOD heap;
+ALTER TABLE atsettoast_a4 SET (compresslevel=3, toast.vacuum_truncate=false);
+ALTER TABLE atsettoast_h1 SET ACCESS METHOD ao_row, SET (toast.vacuum_truncate=false);
+ALTER TABLE atsettoast_h2 SET ACCESS METHOD ao_row, RESET (toast.vacuum_truncate);
+SELECT c.relname, a.amname, t.reloptions AS toast_reloptions
+	FROM pg_class c JOIN pg_am a ON c.relam = a.oid
+	LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
+	WHERE c.relname LIKE 'atsettoast%' ORDER BY 1;
+SELECT count(*), sum(length(b)) FROM atsettoast_a1;
+DROP TABLE atsettoast_a1, atsettoast_a2, atsettoast_a3, atsettoast_a4,
+	atsettoast_h1, atsettoast_h2;
+
 -- Scenario 5: AO to AOCO 
 SET gp_default_storage_options = 'blocksize=65536, compresstype=zlib, compresslevel=5, checksum=true';
 CREATE TABLE ao2co(a int, b int) WITH (appendonly=true);

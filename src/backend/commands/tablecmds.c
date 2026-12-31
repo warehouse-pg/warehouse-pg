@@ -505,6 +505,9 @@ static Datum ATExecSetRelOptions(Relation rel, List *defList,
 								bool *aoopt_changed,
 								Oid newam,
 								LOCKMODE lockmode);
+static void ATExecSetToastRelOptions(Relation rel, Relation pgclass,
+									 List *defList, AlterTableType operation,
+									 LOCKMODE lockmode);
 static void ATSetAoColumnDefaultEncodings(AlteredTableInfo *tab, Relation rel,
 										  Datum newOptions);
 static void ATBuildAoBlockDirectory(Oid relid);
@@ -571,6 +574,7 @@ static bool prebuild_temp_table(Relation rel, RangeVar *tmpname, DistributedBy *
 static void prepare_AlterTableStmt_for_dispatch(AlterTableStmt *stmt);
 static List *strip_gpdb_part_commands(List *cmds);
 static void populate_rel_col_encodings(Relation rel, List *stenc, List *withOptions);
+static List *ATChgAmEncodingOptions(AlteredTableInfo *tab);
 
 static void checkATSetDistributedByStandalone(AlteredTableInfo *tab, Relation rel);
 
@@ -4481,6 +4485,69 @@ strip_gpdb_part_commands(List *cmds)
 	return newcmds;
 }
 
+/*
+ * WHPG: the WITH options that the columns of a table changed to AOCO are
+ * encoded from: each of compresstype, compresslevel and blocksize that the
+ * statement's SET ACCESS METHOD ... WITH (...) and SET/RESET (...) name, in
+ * the order they first name it, with the table's final value.  An option the
+ * statement doesn't name is left out; populate_rel_col_encodings() fills it
+ * in from gp_default_storage_options, as the from-scratch build of the
+ * table's own options did.
+ */
+static List *
+ATChgAmEncodingOptions(AlteredTableInfo *tab)
+{
+	StdRdOptions *opts = (StdRdOptions *) default_reloptions(tab->newOptions,
+															 false,
+															 RELOPT_KIND_APPENDOPTIMIZED);
+	List	   *result = NIL;
+	ListCell   *lc;
+
+	foreach(lc, tab->subcmds[AT_PASS_MISC])
+	{
+		AlterTableCmd *cmd = lfirst_node(AlterTableCmd, lc);
+		ListCell   *lc2;
+
+		if (cmd->subtype != AT_SetAccessMethod &&
+			cmd->subtype != AT_SetRelOptions &&
+			cmd->subtype != AT_ResetRelOptions)
+			continue;
+
+		foreach(lc2, (List *) cmd->def)
+		{
+			DefElem    *def = lfirst_node(DefElem, lc2);
+			Node	   *value;
+			ListCell   *lc3;
+			bool		seen = false;
+
+			if (def->defnamespace != NULL)
+				continue;
+			if (strcmp(def->defname, SOPT_COMPTYPE) == 0)
+				value = (Node *) makeString(pstrdup(opts->compresstype[0] ?
+													opts->compresstype : "none"));
+			else if (strcmp(def->defname, SOPT_COMPLEVEL) == 0)
+				value = (Node *) makeInteger(opts->compresslevel);
+			else if (strcmp(def->defname, SOPT_BLOCKSIZE) == 0)
+				value = (Node *) makeInteger(opts->blocksize);
+			else
+				continue;
+
+			foreach(lc3, result)
+			{
+				if (strcmp(lfirst_node(DefElem, lc3)->defname, def->defname) == 0)
+				{
+					seen = true;
+					break;
+				}
+			}
+			if (!seen)
+				result = lappend(result, makeDefElem(def->defname, value, -1));
+		}
+	}
+
+	return result;
+}
+
 /* 
  * Populate the column encoding option for each column in the relation. 
  */
@@ -5556,6 +5623,26 @@ ATRewriteCatalogs(List **wqueue, LOCKMODE lockmode)
 		}
 	}
 
+	/*
+	 * WHPG: a change of access method to AOCO adds the pg_attribute_encoding
+	 * entries of the columns that have none.  They follow the table's final
+	 * options, which every SET ACCESS METHOD ... WITH (...) and SET/RESET
+	 * (...) of the statement has contributed to by now.
+	 */
+	foreach(ltab, *wqueue)
+	{
+		AlteredTableInfo *tab = (AlteredTableInfo *) lfirst(ltab);
+
+		if (tab->newAccessMethod == AO_COLUMN_TABLE_AM_OID)
+		{
+			Relation	rel = relation_open(tab->relid, NoLock);
+
+			populate_rel_col_encodings(rel, NULL,
+									   ATChgAmEncodingOptions(tab));
+			relation_close(rel, NoLock);
+		}
+	}
+
 	/* Check to see if a toast table must be added. */
 	foreach(ltab, *wqueue)
 	{
@@ -5774,9 +5861,11 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				}
 			}
 
-			/* If we are changing AM to AOCO, add pg_attribute_encoding entries for each column. */
-			if (tab->newAccessMethod == AO_COLUMN_TABLE_AM_OID) 
-				populate_rel_col_encodings(rel, NULL, (List*)cmd->def);
+			/*
+			 * pg_attribute_encoding entries for a change to AOCO are added
+			 * once the statement's options are final, see
+			 * ATRewriteCatalogs().
+			 */
 
 			/*
 			 * Only do this when it's a valid AM change and just for partitioned tables, 
@@ -5805,7 +5894,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				bool 		aoopt_changed = false;
 				Datum 		newOptions;
 
-				newOptions = ATExecSetRelOptions(rel, (List *) cmd->def, cmd->subtype, tab, &aoopt_changed, InvalidOid, lockmode);
+				/*
+				 * In a statement that also changes the access method, the
+				 * options are those of the new one, whichever subcommand
+				 * comes first.
+				 */
+				newOptions = ATExecSetRelOptions(rel, (List *) cmd->def, cmd->subtype, tab, &aoopt_changed, tab->newAccessMethod, lockmode);
 
 				/* Will rewrite table if there's a change to the AO reloptions. */
 				if (aoopt_changed)
@@ -5828,9 +5922,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 					/*
 					 * For AOCO tables, re-encode the columns that only
-					 * follow the table-level default with the new one.
+					 * follow the table-level default with the new one.  A
+					 * change of access method encodes the columns afresh
+					 * instead, see ATRewriteCatalogs().
 					 */
-					ATSetAoColumnDefaultEncodings(tab, rel, newOptions);
+					if (!OidIsValid(tab->newAccessMethod))
+						ATSetAoColumnDefaultEncodings(tab, rel, newOptions);
 				}
 			}
 			break;
@@ -16035,7 +16132,9 @@ ATPrepSetTableSpace(AlteredTableInfo *tab, Relation rel, const char *tablespacen
  * 		onto pg_class.  SET (blockdirectory=true) records its wish in
  * 		tab->buildBlkdir for ATRewriteTables().
  * 	aoopt_changed: whether any AO storage options have been changed in this function.
- * 	newam: the new AM if we will change the table AM. It's InvalidOid if no change is needed.
+ * 	newam: the new AM if this ALTER TABLE changes the table AM. It's InvalidOid
+ * 		if no change is needed.  The options are then validated against newam
+ * 		and the table's current ones are dropped.
  */
 static Datum
 ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
@@ -16055,9 +16154,18 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 	static char *validnsps[] = HEAP_RELOPT_NAMESPACES;
 	Oid 		tableam;
 	bool		rewrite_pending = false;
+	Datum		chgamOptions;
 
 	/* Get the new table AM if applicable. Otherwise get the one from the reltion. */
 	tableam = (newam != InvalidOid) ? newam : rel->rd_rel->relam;
+
+	/*
+	 * WHPG: in a statement that changes the access method, SET ACCESS METHOD
+	 * ... WITH (...) and every SET/RESET (...) build options for the new AM.
+	 * An earlier one of them may already have left those in tab->newOptions;
+	 * 0 means this is the first.
+	 */
+	chgamOptions = OidIsValid(newam) ? tab->newOptions : (Datum) 0;
 
 	/* AO reloptions are still written when no defList is provided */
 	if (defList == NIL && operation != AT_ReplaceRelOptions && !IsAccessMethodAO(tableam))
@@ -16130,10 +16238,15 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 	 */
 	if (newam)
 	{
+		/*
+		 * WHPG: merge onto the options an earlier subcommand built for the
+		 * new AM, so that SET ACCESS METHOD ... WITH (...) and SET/RESET
+		 * (...) of one statement all take effect, in statement order.
+		 */
 		*aoopt_changed = true;
-		newOptions =  transformRelOptions((Datum) 0,
+		newOptions =  transformRelOptions(chgamOptions,
 										defList, NULL, validnsps, false,
-										false);
+										operation == AT_ResetRelOptions);
 	}
 	else
 	{
@@ -16166,7 +16279,9 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 				 * reloptions; take the table's own recorded value instead.
 				 * A change of access method is the exception: like the other
 				 * storage options, blockdirectory then comes from the WITH
-				 * clause or else from the GUC, as for CREATE TABLE.
+				 * clause or else from the GUC, as for CREATE TABLE.  Once an
+				 * earlier subcommand has built the options for the new AM
+				 * (chgamOptions), they are the new table's own.
 				 *
 				 * SET (blockdirectory=true) is carried out in
 				 * ATRewriteTables(), once the other subcommands have written
@@ -16176,7 +16291,7 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 				 * ALTER COLUMN TYPE in the same command have already changed,
 				 * before their column files exist.
 				 */
-				if (!OidIsValid(newam))
+				if (!OidIsValid(newam) || chgamOptions != (Datum) 0)
 					stdRdOptions->blockdirectory = relOptionsHaveBlockDirectory(newOptions);
 				if (stdRdOptions->blockdirectory && RelationStorageIsAO(rel))
 					tab->buildBlkdir = true;
@@ -16202,6 +16317,18 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 			if (*aoopt_changed && rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 			{
 				ReleaseSysCache(tuple);
+
+				/*
+				 * WHPG: the rewrite keeps the toast table's options
+				 * (make_new_heap() copies them), so set the toast.* ones on
+				 * it now, as when there is no rewrite.  A change of access
+				 * method replaces the table's options, but not those of its
+				 * toast table, which stays a heap.
+				 */
+				ATExecSetToastRelOptions(rel, pgclass, defList,
+										 operation == AT_ReplaceRelOptions ?
+										 AT_SetRelOptions : operation,
+										 lockmode);
 				table_close(pgclass, RowExclusiveLock);
 				return newOptions;
 			}
@@ -16280,6 +16407,11 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 
 	ReleaseSysCache(tuple);
 
+	/*
+	 * WHPG: the toast table's options are set by ATExecSetToastRelOptions(),
+	 * which the early return above for an AO rewrite calls too.
+	 */
+#if 0
 	/* repeat the whole exercise for the toast table, if there's one */
 	if (OidIsValid(rel->rd_rel->reltoastrelid))
 	{
@@ -16341,6 +16473,8 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 
 		table_close(toastrel, NoLock);
 	}
+#endif
+	ATExecSetToastRelOptions(rel, pgclass, defList, operation, lockmode);
 
 	table_close(pgclass, RowExclusiveLock);
 
@@ -16354,6 +16488,86 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 						   operation == AT_ResetRelOptions ? "RESET" : "SET"
 				);
 	return newOptions;
+}
+
+/*
+ * WHPG: set, reset, or replace the toast.* reloptions of rel's toast table,
+ * if there is one.  This is the toast part of ATExecSetRelOptions().
+ */
+static void
+ATExecSetToastRelOptions(Relation rel, Relation pgclass, List *defList,
+						 AlterTableType operation, LOCKMODE lockmode)
+{
+	Datum		datum;
+	bool		isnull;
+	Datum		newOptions;
+	HeapTuple	tuple;
+	HeapTuple	newtuple;
+	Datum		repl_val[Natts_pg_class];
+	bool		repl_null[Natts_pg_class];
+	bool		repl_repl[Natts_pg_class];
+	static char *validnsps[] = HEAP_RELOPT_NAMESPACES;
+
+	if (OidIsValid(rel->rd_rel->reltoastrelid))
+	{
+		Relation	toastrel;
+		Oid			toastid = rel->rd_rel->reltoastrelid;
+
+		toastrel = table_open(toastid, lockmode);
+
+		/* Fetch heap tuple */
+		tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(toastid));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for relation %u", toastid);
+
+		if (operation == AT_ReplaceRelOptions)
+		{
+			/*
+			 * If we're supposed to replace the reloptions list, we just
+			 * pretend there were none before.
+			 */
+			datum = (Datum) 0;
+			isnull = true;
+		}
+		else
+		{
+			/* Get the old reloptions */
+			datum = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions,
+									&isnull);
+		}
+
+		newOptions = transformRelOptions(isnull ? (Datum) 0 : datum,
+										 defList, "toast", validnsps, false,
+										 operation == AT_ResetRelOptions);
+
+		(void) heap_reloptions(RELKIND_TOASTVALUE, newOptions, true);
+
+		memset(repl_val, 0, sizeof(repl_val));
+		memset(repl_null, false, sizeof(repl_null));
+		memset(repl_repl, false, sizeof(repl_repl));
+
+		if (newOptions != (Datum) 0)
+			repl_val[Anum_pg_class_reloptions - 1] = newOptions;
+		else
+			repl_null[Anum_pg_class_reloptions - 1] = true;
+
+		repl_repl[Anum_pg_class_reloptions - 1] = true;
+
+		newtuple = heap_modify_tuple(tuple, RelationGetDescr(pgclass),
+									 repl_val, repl_null, repl_repl);
+
+		CatalogTupleUpdate(pgclass, &newtuple->t_self, newtuple);
+
+		InvokeObjectPostAlterHookArg(RelationRelationId,
+									 RelationGetRelid(toastrel), 0,
+									 InvalidOid, true);
+
+		heap_freetuple(newtuple);
+
+		ReleaseSysCache(tuple);
+
+		table_close(toastrel, NoLock);
+	}
 }
 
 /*
