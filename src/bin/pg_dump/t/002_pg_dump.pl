@@ -1596,6 +1596,47 @@ my %tests = (
 		like      => { %full_runs, section_pre_data => 1, },
 	},
 
+	# The definition of the public schema is not dumped, but what it
+	# contains is: functions, procedures and aggregates as much as the
+	# collation above.
+	'CREATE FUNCTION public.test_public_func' => {
+		create_order => 77,
+		create_sql   => 'CREATE FUNCTION test_public_func(int) RETURNS int
+					   LANGUAGE sql AS $$ SELECT $1 $$;',
+		regexp => qr/^
+			\QCREATE FUNCTION public.test_public_func(integer) RETURNS integer\E
+			\n\s+\QLANGUAGE sql\E
+			\n\s+AS\ \$_\$\Q SELECT \E\$1\ \$_\$;
+			/xm,
+		like => { %full_runs, section_pre_data => 1, },
+	},
+
+	'CREATE PROCEDURE public.test_public_proc' => {
+		create_order => 77,
+		create_sql   => 'CREATE PROCEDURE test_public_proc()
+					   LANGUAGE sql AS $$ SELECT 1 $$;',
+		regexp => qr/^
+			\QCREATE PROCEDURE public.test_public_proc()\E
+			\n\s+\QLANGUAGE sql\E
+			\n\s+AS\ \$\$\Q SELECT 1 \E\$\$;
+			/xm,
+		like => { %full_runs, section_pre_data => 1, },
+	},
+
+	'CREATE AGGREGATE public.test_public_agg' => {
+		create_order => 77,
+		create_sql   => 'CREATE AGGREGATE test_public_agg(int4) (
+						  sfunc = int4pl,
+						  stype = int4
+					   );',
+		regexp => qr/^
+			\QCREATE AGGREGATE public.test_public_agg(integer) (\E
+			\n\s+\QSFUNC = int4pl,\E
+			\n\s+\QSTYPE = integer\E
+			\n\);/xm,
+		like => { %full_runs, section_pre_data => 1, },
+	},
+
 	'CREATE CAST FOR timestamptz' => {
 		create_order => 51,
 		create_sql =>

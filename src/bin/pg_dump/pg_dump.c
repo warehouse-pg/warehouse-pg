@@ -1947,56 +1947,6 @@ selectDumpableType(TypeInfo *tyinfo, Archive *fout)
 }
 
 /*
- * selectDumpableFunction: policy-setting subroutine
- *		Mark a function as to be dumped or not
- */
-static void
-selectDumpableFunction(FuncInfo *finfo, Archive *fout)
-{
-
-	if (checkExtensionMembership(&finfo->dobj, fout))
-		return;					/* extension membership overrides all else */
-
-	/*
-	 * If specific functions are being dumped, dump just those functions; else, dump
-	 * according to the parent namespace's dump flag if parent namespace is not null;
-	 * else, always dump the function.
-	 */
-	if (function_include_oids.head != NULL && 
-			simple_oid_list_member(&function_include_oids, finfo->dobj.catId.oid))
-		finfo->dobj.dump = DUMP_COMPONENT_ALL;
-	else if (finfo->dobj.namespace)
-		finfo->dobj.dump = finfo->dobj.namespace->dobj.dump;
-	else
-		finfo->dobj.dump = DUMP_COMPONENT_ALL;
-}
-
-/*
- * selectDumpableAggregate: policy-setting subroutine
- *		Mark a function as to be dumped or not
- */
-static void
-selectDumpableAggregate(AggInfo *agginfo, Archive *fout)
-{
-
-	if (checkExtensionMembership(&agginfo->aggfn.dobj, fout))
-		return;					/* extension membership overrides all else */
-
-	/*
-	 * If specific aggregates are being dumped, dump just those aggregates; else, dump
-	 * according to the parent namespace's dump flag if parent namespace is not null;
-	 * else, always dump the function.
-	 */
-	if (function_include_oids.head != NULL && 
-			simple_oid_list_member(&function_include_oids, agginfo->aggfn.dobj.catId.oid))
-		agginfo->aggfn.dobj.dump = DUMP_COMPONENT_ALL;
-	else if (agginfo->aggfn.dobj.namespace)
-		agginfo->aggfn.dobj.dump = agginfo->aggfn.dobj.namespace->dobj.dump;
-	else
-		agginfo->aggfn.dobj.dump = DUMP_COMPONENT_ALL;
-}
-
-/*
  * selectDumpableDefaultACL: policy-setting subroutine
  *		Mark a default ACL as to be dumped or not
  *
@@ -2165,6 +2115,42 @@ selectDumpableObject(DumpableObject *dobj, Archive *fout)
 	else
 		dobj->dump = fout->dopt->include_everything ?
 			DUMP_COMPONENT_ALL : DUMP_COMPONENT_NONE;
+}
+
+/*
+ * selectDumpableFunction: policy-setting subroutine
+ *		Mark a function as to be dumped or not
+ */
+static void
+selectDumpableFunction(FuncInfo *finfo, Archive *fout)
+{
+	/*
+	 * The policy of every other object: dump the function if the contents of
+	 * its schema are dumped, unless it is a member of an extension.
+	 */
+	selectDumpableObject(&finfo->dobj, fout);
+
+	/*
+	 * A function named by --function-oids is dumped whatever its schema says,
+	 * except as a member of an extension.
+	 */
+	if (!finfo->dobj.ext_member &&
+		function_include_oids.head != NULL &&
+		simple_oid_list_member(&function_include_oids, finfo->dobj.catId.oid))
+		finfo->dobj.dump = DUMP_COMPONENT_ALL;
+}
+
+/*
+ * selectDumpableAggregate: policy-setting subroutine
+ *		Mark an aggregate as to be dumped or not
+ *
+ * pg_dump keeps aggregates apart from functions, see getFuncs(), but the
+ * policy is the same.
+ */
+static void
+selectDumpableAggregate(AggInfo *agginfo, Archive *fout)
+{
+	selectDumpableFunction(&agginfo->aggfn, fout);
 }
 
 /*
