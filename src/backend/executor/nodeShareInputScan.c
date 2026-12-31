@@ -89,7 +89,8 @@
  * ExecSquelchShareInputScan(). The entry in the hash table is created by
  * the first participant that initializes, which is not necessarily the
  * producer! When the last participant releases the entry, it is removed
- * from the hash table.
+ * from the hash table, unless it holds "done" notifications that the
+ * producer has not seen yet; see release_shareinput_reference().
  */
 typedef struct shareinput_tag
 {
@@ -105,6 +106,7 @@ typedef struct shareinput_Xslice_state
 	int			refcount;		/* reference count of this entry */
 	pg_atomic_uint32	ready;	/* is the input fully materialized and ready to be read? */
 	pg_atomic_uint32	ndone;	/* # of consumers that have finished the scan */
+	bool		producer_released;	/* has the producer let go of the entry? */
 
 	/*
 	 * ready_done_cv is used for signaling when the scan becomes "ready", and
@@ -183,7 +185,7 @@ typedef struct shareinput_local_state
 } shareinput_local_state;
 
 static shareinput_Xslice_reference *get_shareinput_reference(int share_id);
-static void release_shareinput_reference(shareinput_Xslice_reference *ref, bool reader_squelching);
+static void release_shareinput_reference(shareinput_Xslice_reference *ref, bool producer);
 static void shareinput_release_callback(ResourceReleasePhase phase,
 										bool isCommit,
 										bool isTopLevel,
@@ -549,6 +551,7 @@ ExecEndShareInputScan(ShareInputScanState *node)
 	EState	   *estate = node->ss.ps.state;
 	ShareInputScan *sisc = (ShareInputScan *) node->ss.ps.plan;
 	shareinput_local_state *local_state = node->local_state;
+	bool		producer = false;
 
 	/* clean up tuple table */
 	ExecClearTuple(node->ss.ps.ps_ResultTupleSlot);
@@ -567,6 +570,7 @@ ExecEndShareInputScan(ShareInputScanState *node)
 				if (!local_state->ready)
 					init_tuplestore_state(node);
 				shareinput_writer_waitdone(node->ref, sisc->nconsumers);
+				producer = true;
 			}
 			else
 			{
@@ -577,7 +581,7 @@ ExecEndShareInputScan(ShareInputScanState *node)
 				}
 			}
 		}
-		release_shareinput_reference(node->ref, false);
+		release_shareinput_reference(node->ref, producer);
 		node->ref = NULL;
 	}
 
@@ -668,7 +672,7 @@ ExecSquelchShareInputScan(ShareInputScanState *node)
 				shareinput_reader_notifydone(node->ref, sisc->nconsumers);
 				local_state->closed = true;
 			}
-			release_shareinput_reference(node->ref, true);
+			release_shareinput_reference(node->ref, false);
 			node->ref = NULL;
 		}
 	}
@@ -831,6 +835,7 @@ get_shareinput_reference(int share_id)
 		}
 
 		xslice_state->refcount = 0;
+		xslice_state->producer_released = false;
 		pg_atomic_init_u32(&xslice_state->ready, 0);
 		pg_atomic_init_u32(&xslice_state->ndone, 0);
 
@@ -854,17 +859,27 @@ get_shareinput_reference(int share_id)
 /*
  * Release reference to a shared scan.
  *
- * The reference count in the shared memory slot is decreased, and if
- * it reaches zero, it is destroyed if not in reader squelching.
+ * The reference count in the shared memory slot is decreased.  When it
+ * reaches zero the slot is destroyed, except in one case: the slot holds
+ * "done" notifications from consumers and the producer has not released
+ * its reference yet.
+ *
+ * WHPG: the participants of a share start in no particular order, and a
+ * consumer can be finished before the producer has even looked up the slot:
+ * it is squelched early, or it sits in a part of the plan that is never
+ * executed and goes straight to ExecEndShareInputScan().  If the slot went
+ * away with that consumer, the producer would create a new one without the
+ * notification and wait for it forever.  Such a slot is left for the
+ * producer, which always releases last unless the query fails.
+ *
+ * 'producer' is true when the producer releases, and on abort, where
+ * nobody is going to wait for anything.
+ *
  * The reference is also removed from the list of references tracked by
  * the current ResourceOwner.
- *
- * NB: We don't want to destroy the shared state if in reader squelching,
- * because there might be other readers or writers that are yet to reference
- * it. So leave the work to the producer.
  */
 static void
-release_shareinput_reference(shareinput_Xslice_reference *ref, bool reader_squelching)
+release_shareinput_reference(shareinput_Xslice_reference *ref, bool producer)
 {
 	shareinput_Xslice_state *state = ref->xslice_state;
 
@@ -873,7 +888,12 @@ release_shareinput_reference(shareinput_Xslice_reference *ref, bool reader_squel
 	elog((Debug_shareinput_xslice ? LOG : DEBUG1), "SISC (shareid=%d, slice=%d): decreased xslice state refcount to %d",
 		 state->tag.share_id, currentSliceId, state->refcount);
 
-	if (!reader_squelching && state->refcount == 0)
+	if (producer)
+		state->producer_released = true;
+
+	if (state->refcount == 0 &&
+		(state->producer_released ||
+		 pg_atomic_read_u32(&state->ndone) == 0))
 	{
 		bool		found;
 
@@ -920,7 +940,7 @@ shareinput_release_callback(ResourceReleasePhase phase,
 		{
 			if (isCommit)
 				elog(WARNING, "shareinput lease reference leak: lease %p still referenced", ref);
-			release_shareinput_reference(ref, false);
+			release_shareinput_reference(ref, true);
 		}
 	}
 }

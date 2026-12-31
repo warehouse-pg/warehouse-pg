@@ -123,3 +123,32 @@ reset gp_cte_sharing;
 drop table sisc1;
 drop table sisc2;
 drop table sisc3;
+
+-- A qual on the distribution key inside the shared CTE would let its scan
+-- direct dispatch the slice it is in.  The reader in the other slice runs
+-- on all segments and would wait forever on those without a producer, so
+-- no slice that takes part in a cross-slice share is direct dispatched.
+create table sisc_u1 (a int, b int) distributed by (a);
+insert into sisc_u1 select i, i % 4 from generate_series(1, 100) i;
+analyze sisc_u1;
+set optimizer = off;
+set gp_cte_sharing = on;
+set statement_timeout = '60s';
+
+explain (costs off)
+with c as (select a, b from sisc_u1 where a in (1, 2))
+select 1 as branch, count(*), sum(b) from c
+union all
+select 2, count(*), sum(b) from c where b > 1
+order by 1;
+
+with c as (select a, b from sisc_u1 where a in (1, 2))
+select 1 as branch, count(*), sum(b) from c
+union all
+select 2, count(*), sum(b) from c where b > 1
+order by 1;
+
+reset statement_timeout;
+reset gp_cte_sharing;
+reset optimizer;
+drop table sisc_u1;

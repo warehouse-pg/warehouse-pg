@@ -328,6 +328,46 @@ select wait_until_query_output_to_file('/tmp/bfv_cte.out');
 -- Filter out irrelevant LOG messages from segments other than seg2.
 \! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount'
 
+-- A consumer in another slice that is never executed is done before the
+-- producer has started: it sits on the inner side of a nested loop whose
+-- outer side is empty.  Its "done" notification must still be there when the
+-- producer gets to wait for it, or the query hangs.  The delay makes sure
+-- the producer comes last.  The join order and methods are pinned so that
+-- the semi join, with the Motion from the producer's slice, stays on that
+-- inner side: a nested loop above it would fetch its inner side first to
+-- avoid a Motion deadlock, and the consumer would then wait for the
+-- producer.
+create table sisc_t3 (a int, b int) distributed by (a);
+insert into sisc_t3 select i, i % 4 from generate_series(1, 100) i;
+analyze sisc_t3;
+set optimizer = off;
+set gp_cte_sharing = on;
+set from_collapse_limit = 1;
+set join_collapse_limit = 1;
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+set statement_timeout = '60s';
+explain (costs off)
+with c as (select a, b from sisc_t3)
+select count(*)
+  from (select b, count(*) n from c where b not in (2, null) group by b) s1,
+       (select x0.b from c x0 where x0.b = 2 and x0.b in (select b from c x2 where a > 1)) y
+ where y.b = s1.b;
+select gp_inject_fault('get_shareinput_reference_delay_writer', 'sleep', '', '', '', 1, -1, 2, dbid) from gp_segment_configuration where content >= 0 and role = 'p';
+with c as (select a, b from sisc_t3)
+select count(*)
+  from (select b, count(*) n from c where b not in (2, null) group by b) s1,
+       (select x0.b from c x0 where x0.b = 2 and x0.b in (select b from c x2 where a > 1)) y
+ where y.b = s1.b;
+reset statement_timeout;
+reset enable_mergejoin;
+reset enable_hashjoin;
+reset join_collapse_limit;
+reset from_collapse_limit;
+reset gp_cte_sharing;
+reset optimizer;
+drop table sisc_t3;
+
 -- cleanup
 select gp_inject_fault_infinite('all', 'reset', dbid) from gp_segment_configuration;
 RESET optimizer_enable_motion_broadcast;
