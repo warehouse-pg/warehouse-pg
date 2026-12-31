@@ -262,6 +262,86 @@ find_strongest_dependency(CMDDependencyArray *dependencies, CBitSet *attnums)
 	return strongest;
 }
 
+/*
+ * Selectivity of a point predicate against the attribute's histogram, computed
+ * as the per-column path would: filter the histogram by the constant and
+ * normalize it; the normalization reports the reciprocal of the selectivity.
+ * The filtered histogram is returned through *filtered_histogram when the
+ * caller wants to keep it, otherwise it is released here.
+ *
+ * A null histogram, or the bucketless placeholder ORCA builds when the column
+ * has no pg_statistic row (e.g. after ALTER COLUMN TYPE, which drops the
+ * column's statistics but keeps the dependency statistics), says nothing
+ * about the column: filtering the placeholder would report a selectivity of
+ * ~0 and turn "nothing is known about the column" into "no row matches".
+ * Assume the default selectivity instead, as the per-column path does for a
+ * column without statistics.
+ */
+static DOUBLE
+PointPredSelectivity(CStatsPred *child_pred, const CHistogram *histogram,
+					 CHistogram **filtered_histogram)
+{
+	if (nullptr != filtered_histogram)
+	{
+		*filtered_histogram = nullptr;
+	}
+
+	if (nullptr == histogram || histogram->IsEmpty() ||
+		histogram->GetFrequency() < CStatistics::Epsilon)
+	{
+		return CHistogram::DefaultSelectivity.Get();
+	}
+
+	CStatsPredPoint *point_pred = CStatsPredPoint::ConvertPredStats(child_pred);
+	CDouble clause_scale_factor(1.0);
+	CHistogram *filtered = histogram->MakeHistogramFilterNormalize(
+		point_pred->GetCmpType(), point_pred->GetPredPoint(),
+		&clause_scale_factor);
+	if (nullptr != filtered_histogram)
+	{
+		*filtered_histogram = filtered;
+	}
+	else
+	{
+		GPOS_DELETE(filtered);
+	}
+
+	return 1.0 / clause_scale_factor.Get();
+}
+
+/*
+ * The first dependency-capable clause on attribute 'attnum', with its column
+ * id in *colid; nullptr when the attribute has none left (clauses other
+ * statistics already estimated do not count, as in the pre-processing loop of
+ * the caller).
+ */
+static CStatsPred *
+FirstClauseOnAttribute(INT attnum, CStatsPredConj *conjunctive_pred_stats,
+					   UlongToIntMap *colid_to_attno_mapping, ULONG *colid)
+{
+	for (ULONG ul = 0; ul < conjunctive_pred_stats->GetNumPreds(); ul++)
+	{
+		CStatsPred *child_pred = conjunctive_pred_stats->GetPredStats(ul);
+		if (child_pred->IsAlreadyUsedInScaleFactorEstimation() ||
+			!IsDependencyCapablePredicate(child_pred))
+		{
+			continue;
+		}
+		ULONG pred_colid = child_pred->GetColId();
+		INT *pred_attnum = colid_to_attno_mapping->Find(&pred_colid);
+		if (!FUsableAttno(pred_attnum) || *pred_attnum != attnum)
+		{
+			continue;
+		}
+		*colid = pred_colid;
+		return child_pred;
+	}
+	return nullptr;
+}
+
+/* the dependencies applied by one call, owned by the statistics object */
+using CMDDependencyPtrArray = CDynamicPtrArray<CMDDependency, CleanupNULL>;
+
 //---------------------------------------------------------------------------
 //	@function:
 //		CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation
@@ -273,22 +353,32 @@ find_strongest_dependency(CMDDependencyArray *dependencies, CBitSet *attnums)
 //		(a,b => c), estimates the conjunct on the implied column c against its
 //		histogram and folds it into the combined estimate as
 //
-//		    P(a,b,c) = P(a,b) * (f + (1-f) * P(c))
+//		    P(a,b,c) = f * min(P(a,b), P(c)) + (1-f) * P(a,b) * P(c)
 //
 //		where f is the dependency's degree of validity: in the fraction f of
 //		the rows where the dependency holds, c is fully determined by a,b and
-//		the conjunct on c filters nothing further; in the remaining rows c is
-//		treated as independent. The conjunct on c is marked as estimated so
-//		the per-column path does not count it again, and c's histogram in
-//		result_histograms is replaced by the filtered one. The conjuncts on
-//		the determining columns are left to the per-column path.
+//		the conjunct on c can filter at most what the less selective side
+//		already filters; in the remaining rows c is treated as independent.
+//		The result never exceeds P(c), which P(a,b) * (f + (1-f) * P(c)) does
+//		when the implying clauses are less selective than the implied one.
+//		The conjunct on c is marked as estimated so the per-column path does
+//		not count it again, and c's histogram in result_histograms is replaced
+//		by the filtered one. The conjuncts on the determining columns are left
+//		to the per-column path.
 //
 //		Returns the resulting scale factor, i.e. the reciprocal of the product
-//		of the bracketed terms (>= 1.0; exactly 1.0 when no dependency
-//		applies). The caller multiplies it into the filter's scale factor
-//		outside the multi-column damping: the bracket already encodes the
-//		measured correlation between the covered columns, which is what the
-//		damping approximates for columns without such statistics.
+//		of the implied attributes' conditional probabilities P(c|a,b) (>= 1.0;
+//		exactly 1.0 when no dependency applies). The caller multiplies it into
+//		the filter's scale factor outside the multi-column damping: the
+//		conditional probabilities already encode the measured correlation
+//		between the covered columns, which is what the damping approximates
+//		for columns without such statistics.
+//
+//		As in dependencies.c, the applicable dependencies are first collected,
+//		strongest first, each round removing the implied attribute from the
+//		candidates, and then applied in reverse order: for a chain a => b => c
+//		the b => c dependency is collected first and must see P(b|a), not
+//		P(b), so a => b has to be applied before it.
 //
 //---------------------------------------------------------------------------
 CDouble
@@ -377,33 +467,48 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation(
 	dependencies = extstats->GetDependencies();
 
 	/*
-	 * Apply the dependencies recursively, starting with the widest/strongest
-	 * ones, and proceeding to the smaller/weaker ones. At the end of each
-	 * round we factor in the selectivity of clauses on the implied attribute,
-	 * and remove the clauses from the list.
+	 * Collect the applicable dependencies, widest/strongest first. Each round
+	 * removes the implied attribute from the candidates so that no later
+	 * dependency implies it again, as dependencies_clauselist_selectivity()
+	 * does. They are applied further below in reverse order: for a chain
+	 * a => b => c the b => c dependency is collected first (collecting a => b
+	 * first would remove b and leave b => c unmatched) and must be applied
+	 * after a => b has turned P(b) into P(b|a).
 	 */
+	CMDDependencyPtrArray *applied = GPOS_NEW(mp) CMDDependencyPtrArray(mp);
 	while (true)
 	{
-		/* selectivity of the conjunct on the implied column, P(c) above */
-		DOUBLE implied_sel = 1.0;
-		CMDDependency *dependency;
-
-		/* the widest/strongest dependency, fully matched by clauses */
-		dependency = find_strongest_dependency(dependencies, clauses_attnums);
-
-		/* if no suitable dependency was found, we're done */
-		if (!dependency)
+		CMDDependency *dependency =
+			find_strongest_dependency(dependencies, clauses_attnums);
+		if (nullptr == dependency)
 		{
 			break;
 		}
+		applied->Append(dependency);
+		clauses_attnums->ExchangeClear(dependency->GetToAttno());
+	}
 
-		/*
-		 * We found an applicable dependency, so find all the clauses on the
-		 * implied attribute - with dependency (a,b => c) we look for clauses
-		 * on 'c'.
-		 */
-		const ULONG filters = conjunctive_pred_stats->GetNumPreds();
-		for (ULONG ul = 0; ul < filters; ul++)
+	/*
+	 * selectivity of each attribute the applied dependencies mention, keyed
+	 * by attnum: its own at first, the conditional one once a dependency
+	 * implying it has been applied
+	 */
+	UlongToDoubleMap *attr_sel = GPOS_NEW(mp) UlongToDoubleMap(mp);
+
+	/*
+	 * Estimate the clause on each implied attribute on its own and record
+	 * P(c) in attr_sel. The clause is marked as estimated so that the
+	 * per-column path does not count it again, and the attribute's histogram
+	 * in result_histograms is replaced by the filtered one so that downstream
+	 * operators see its post-filter distribution.
+	 */
+	for (ULONG i = 0; i < applied->Size(); i++)
+	{
+		CMDDependency *dependency = (*applied)[i];
+		INT implied_attnum = dependency->GetToAttno();
+		BOOL first = true;
+
+		for (ULONG ul = 0; ul < conjunctive_pred_stats->GetNumPreds(); ul++)
 		{
 			CStatsPred *child_pred = conjunctive_pred_stats->GetPredStats(ul);
 
@@ -418,19 +523,13 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation(
 
 			ULONG colid = child_pred->GetColId();
 			INT *attnum = colid_to_attno_mapping->Find(&colid);
-			if (!FUsableAttno(attnum))
-			{
-				/* no usable attno for this clause; it was never collected
-				 * into clauses_attnums by the pre-processing loop above */
-				continue;
-			}
-
-			if (!dependency_implies_attribute(dependency, *attnum))
+			if (!FUsableAttno(attnum) ||
+				!dependency_implies_attribute(dependency, *attnum))
 			{
 				continue;
 			}
 
-			if (!clauses_attnums->Get(*attnum))
+			if (!first)
 			{
 				/*
 				 * A further equality clause on the implied attribute. If the
@@ -442,67 +541,35 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation(
 				 * given up for the attribute instead, the clause stays with
 				 * the per-column path like the first one.
 				 */
-				if (estimated_attnums->Get(*attnum))
+				if (estimated_attnums->Get(implied_attnum))
 				{
 					child_pred->SetEstimated();
 				}
 				continue;
 			}
+			first = false;
 
 			const CHistogram *histogram = result_histograms->Find(&colid);
 			if (nullptr == histogram)
 			{
 				/*
 				 * No histogram to estimate the implied clause with; give up
-				 * on the dependency for this attribute. The attnum bit must
-				 * still be cleared: the outer loop terminates only once no
-				 * dependency is fully matched by the remaining attnums, so
-				 * leaving the bit set would make find_strongest_dependency()
-				 * return the same dependency forever. The clause stays
+				 * on the dependency for this attribute: the attribute is not
+				 * added to estimated_attnums, which makes the application
+				 * loops below skip the dependency. The clause stays
 				 * unestimated here and is later given the default selectivity
 				 * by the regular per-column path (see
-				 * MakeHistHashMapConjFilter()).
+				 * MakeHistHashMapConjFilter()). The attribute may still get an
+				 * attr_sel entry below if it implies another dependency.
 				 */
-				clauses_attnums->ExchangeClear(*attnum);
 				continue;
 			}
 
-			if (histogram->IsEmpty() ||
-				histogram->GetFrequency() < CStatistics::Epsilon)
+			CHistogram *filtered_histogram = nullptr;
+			DOUBLE implied_sel = PointPredSelectivity(child_pred, histogram,
+													  &filtered_histogram);
+			if (nullptr != filtered_histogram)
 			{
-				/*
-				 * The attribute has no usable statistics: its histogram is
-				 * the bucketless placeholder ORCA builds when the column has
-				 * no pg_statistic row (e.g. after ALTER COLUMN TYPE, which
-				 * drops the column's statistics but keeps the dependency
-				 * statistics). Filtering it would report a selectivity of
-				 * ~0 and turn "nothing is known about the column" into "no
-				 * row matches"; assume the default selectivity for the clause
-				 * instead, as the per-column path does for a column without
-				 * statistics.
-				 */
-				implied_sel = CHistogram::DefaultSelectivity.Get();
-			}
-			else
-			{
-				/*
-				 * Estimate the implied clause on its own, exactly as the
-				 * per-column path would: filter the attribute's histogram by
-				 * the constant and normalize it. The normalization returns
-				 * the reciprocal of the clause's selectivity, and the
-				 * filtered histogram replaces the unfiltered one so that
-				 * downstream operators see the attribute's post-filter
-				 * distribution.
-				 */
-				CStatsPredPoint *point_pred =
-					CStatsPredPoint::ConvertPredStats(child_pred);
-				CDouble clause_scale_factor(1.0);
-				CHistogram *filtered_histogram =
-					histogram->MakeHistogramFilterNormalize(
-						point_pred->GetCmpType(), point_pred->GetPredPoint(),
-						&clause_scale_factor);
-				implied_sel = 1.0 / clause_scale_factor.Get();
-
 				/* replacing the entry releases 'histogram'; don't use it below */
 				CStatisticsUtils::AddHistogram(mp, colid, filtered_histogram,
 											   result_histograms,
@@ -512,37 +579,131 @@ CExtendedStatsProcessor::ApplyCorrelatedStatsToScaleFactorFilterCalculation(
 
 			/* mark this one as done, so we don't touch it again. */
 			child_pred->SetEstimated();
-			estimated_attnums->ExchangeSet(*attnum);
+			estimated_attnums->ExchangeSet(implied_attnum);
+			attr_sel->Insert(GPOS_NEW(mp) ULONG((ULONG) implied_attnum),
+							 GPOS_NEW(mp) CDouble(implied_sel));
+		}
+	}
 
-			/*
-			 * Mark that we've got and used the dependency on this clause.
-			 * We'll want to ignore this when looking for the next
-			 * strongest dependency above.
-			 */
-			clauses_attnums->ExchangeClear(*attnum);
+	/*
+	 * P(a) of the implying attributes that no dependency implies: the first
+	 * dependency-capable clause on the attribute, estimated against its
+	 * histogram in result_histograms, which the per-column path has not
+	 * filtered yet at this point. The clause itself is left to the per-column
+	 * path. Implying attributes that another dependency implies already have
+	 * their entry from the loop above.
+	 */
+	for (ULONG i = 0; i < applied->Size(); i++)
+	{
+		CMDDependency *dependency = (*applied)[i];
+
+		for (ULONG j = 0; j < dependency->GetNAttributes() - 1; j++)
+		{
+			INT from_attnum = *(*dependency->GetFromAttno())[j];
+			ULONG key = (ULONG) from_attnum;
+			ULONG colid = gpos::ulong_max;
+
+			if (nullptr != attr_sel->Find(&key))
+			{
+				continue;
+			}
+			CStatsPred *child_pred =
+				FirstClauseOnAttribute(from_attnum, conjunctive_pred_stats,
+									   colid_to_attno_mapping, &colid);
+			if (nullptr == child_pred)
+			{
+				continue;
+			}
+			attr_sel->Insert(
+				GPOS_NEW(mp) ULONG(key),
+				GPOS_NEW(mp) CDouble(PointPredSelectivity(
+					child_pred, result_histograms->Find(&colid), nullptr)));
+		}
+	}
+
+	/*
+	 * Apply the dependencies in reverse collection order, replacing the
+	 * implied attribute's selectivity P(b) by the conditional probability of
+	 * the implied attribute given the implying ones, P(b|a) = P(a,b) / P(a)
+	 * with
+	 *
+	 * P(a,b) = f * min(P(a), P(b)) + (1-f) * P(a) * P(b)
+	 *
+	 * where 'f' is the degree of validity of the dependency, so
+	 *
+	 * P(b|a) = f + (1-f) * P(b)                  when P(a) <= P(b)
+	 * P(b|a) = f * P(b) / P(a) + (1-f) * P(b)    otherwise.
+	 *
+	 * P(a) is the product of the implying attributes' current entries, so an
+	 * attribute implied by a dependency applied earlier in this loop
+	 * contributes its conditional probability (a chain a => b => c yields
+	 * P(c|b) * P(b|a)). With f = 1 and P(a) <= P(b) the implied clause is
+	 * fully redundant and the conditional is 1, with f = 0 it degenerates to
+	 * the independence assumption. The conditional is a probability; clamp it
+	 * so that rounding cannot push it past 1 and yield a scale factor below
+	 * 1.
+	 */
+	for (ULONG i = applied->Size(); i > 0; i--)
+	{
+		CMDDependency *dependency = (*applied)[i - 1];
+		ULONG implied_key = (ULONG) dependency->GetToAttno();
+		if (!estimated_attnums->Get(dependency->GetToAttno()))
+		{
+			/* given up above: the implied attribute has no histogram */
+			continue;
+		}
+		DOUBLE implied_sel = attr_sel->Find(&implied_key)->Get();
+
+		DOUBLE implying_sel = 1.0;
+		for (ULONG j = 0; j < dependency->GetNAttributes() - 1; j++)
+		{
+			ULONG key = (ULONG) * (*dependency->GetFromAttno())[j];
+			CDouble *sel = attr_sel->Find(&key);
+			if (nullptr != sel)
+			{
+				implying_sel *= sel->Get();
+			}
 		}
 
-		/*
-		 * Fold the implied clause into the estimate:
-		 *
-		 * P(a,b) = P(a) * (f + (1-f) * P(b))
-		 *
-		 * where 'f' is the degree of validity of the dependency. In
-		 * scale-factor space that is a division by the bracket: with f = 1 the
-		 * implied clause is fully redundant and the factor is 1, with f = 0 it
-		 * degenerates to the independence assumption. The bracket is a
-		 * probability; clamp it so that rounding in f + (1-f) cannot push it
-		 * past 1 and yield a scale factor below 1.
-		 */
 		DOUBLE degree = dependency->GetDegree().Get();
-		DOUBLE implied_factor =
-			std::min(1.0, degree + (1.0 - degree) * implied_sel);
-		dependency_scale_factor *= 1.0 / implied_factor;
+		DOUBLE conditional_sel;
+		if (implying_sel <= implied_sel)
+		{
+			conditional_sel = degree + (1.0 - degree) * implied_sel;
+		}
+		else
+		{
+			conditional_sel = degree * implied_sel / implying_sel +
+							  (1.0 - degree) * implied_sel;
+		}
+		conditional_sel = std::min(1.0, conditional_sel);
+		attr_sel->Replace(&implied_key, GPOS_NEW(mp) CDouble(conditional_sel));
+	}
+
+	/*
+	 * The per-column path estimates the implying clauses, so what this
+	 * function contributes is the product of the conditional probabilities of
+	 * the implied attributes; in scale-factor space that is a division by it.
+	 * Every implied attribute belongs to exactly one applied dependency. An
+	 * implied attribute given up above is left to the per-column path, even
+	 * if it has an attr_sel entry as the implying attribute of another
+	 * dependency.
+	 */
+	for (ULONG i = 0; i < applied->Size(); i++)
+	{
+		INT implied_attnum = (*applied)[i]->GetToAttno();
+		if (estimated_attnums->Get(implied_attnum))
+		{
+			ULONG implied_key = (ULONG) implied_attnum;
+			dependency_scale_factor *= 1.0 / attr_sel->Find(&implied_key)->Get();
+		}
 	}
 	GPOS_ASSERT(1.0 <= dependency_scale_factor);
 
+	applied->Release();
 	clauses_attnums->Release();
 	estimated_attnums->Release();
+	attr_sel->Release();
 
 	return CDouble(dependency_scale_factor);
 }
