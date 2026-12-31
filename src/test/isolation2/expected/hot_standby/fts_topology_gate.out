@@ -283,12 +283,16 @@ select gp_inject_fault('qd_interconnect_address_unresolved', 'skip', dbid) from 
 -- keep the promoted node's log next to the data directories: gpinitstandby
 -- deletes the directory, and that log is the only record of what the
 -- workers did (CI uploads it on failure)
+-- On a cluster with an ic-proxy mesh, gpinitstandby -r takes the standby's
+-- entry out of gp_interconnect_proxy_addresses, and a standby on the
+-- coordinator's host needs a proxy port to be created: hand the port of that
+-- entry back.
 select pg_ctl(datadir, 'stop', 'immediate') from gp_segment_configuration where content = -1 and role = 'm';
  pg_ctl 
 --------
  OK     
 (1 row)
-!\retcode shost=$(psql -X -d postgres -Atc "select hostname from gp_segment_configuration where content = -1 and role = 'm'"); sport=$(psql -X -d postgres -Atc "select port from gp_segment_configuration where content = -1 and role = 'm'"); sdir=$(psql -X -d postgres -Atc "select datadir from gp_segment_configuration where content = -1 and role = 'm'"); keep="${sdir%/}.fts_topology_gate"; rm -rf "$keep" && mkdir -p "$keep" && cp -R "$sdir/log" "$keep/log" && gpinitstandby -ar > "$keep/gpinitstandby.log" 2>&1 && gpinitstandby -a -s "$shost" -S "$sdir" -P "$sport" >> "$keep/gpinitstandby.log" 2>&1;
+!\retcode sdbid=$(psql -X -d postgres -Atc "select dbid from gp_segment_configuration where content = -1 and role = 'm'"); pport=$(psql -X -d postgres -Atc "show gp_interconnect_proxy_addresses" | tr ', ' '\n\n' | awk -F: -v d="$sdbid" '$1 == d {print $4}'); popt=${pport:+--standby-proxy-port $pport}; shost=$(psql -X -d postgres -Atc "select hostname from gp_segment_configuration where content = -1 and role = 'm'"); sport=$(psql -X -d postgres -Atc "select port from gp_segment_configuration where content = -1 and role = 'm'"); sdir=$(psql -X -d postgres -Atc "select datadir from gp_segment_configuration where content = -1 and role = 'm'"); keep="${sdir%/}.fts_topology_gate"; rm -rf "$keep" && mkdir -p "$keep" && cp -R "$sdir/log" "$keep/log" && gpinitstandby -ar > "$keep/gpinitstandby.log" 2>&1 && gpinitstandby -a -s "$shost" -S "$sdir" -P "$sport" $popt >> "$keep/gpinitstandby.log" 2>&1;
 -- start_ignore
 
 -- end_ignore

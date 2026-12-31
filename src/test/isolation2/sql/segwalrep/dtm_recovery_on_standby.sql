@@ -73,21 +73,32 @@ where content = -1 and role = 'm';
 -- start_ignore
 select count(*) from committed_by_standby;
 -- end_ignore
-create table standby_config as (select hostname, datadir, port, role
+create table standby_config as (select hostname, datadir, port, role, dbid
 from gp_segment_configuration where content = -1) distributed by (hostname);
 
 create or replace function reinitialize_standby()
 returns text as $$
     import subprocess
-    rv = plpy.execute("select hostname, datadir, port from standby_config order by role", 2)
+    rv = plpy.execute("select hostname, datadir, port, dbid from standby_config order by role", 2)
     standby = rv[0] # role = 'c'
     coordinator = rv[1] # role = 'p'
+    # WHPG: on a cluster with an ic-proxy mesh, gpinitstandby -r takes the
+    # standby's entry out of gp_interconnect_proxy_addresses.  The standby
+    # shares the coordinator's host here, where gpinitstandby cannot choose a
+    # proxy port for it: hand the port of that entry back.  The dbid comes
+    # from the saved copy, for the reason given above for that table.
+    proxy_opt = ''
+    mesh = plpy.execute("select current_setting('gp_interconnect_proxy_addresses', true) as mesh")[0]['mesh']
+    for entry in (mesh or '').split(','):
+        fields = entry.strip().split(':')
+        if len(fields) == 4 and fields[0] == str(standby['dbid']):
+            proxy_opt = ' --standby-proxy-port %s' % fields[3]
     try:
         cmd = 'rm -rf %s.dtm_recovery && cp -R %s %s.dtm_recovery' % (standby['datadir'], standby['datadir'], standby['datadir'])
         remove_output = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT).decode('ascii')
         cmd = 'gpinitstandby -ar -P %d' % coordinator['port']
         remove_output += subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT).decode('ascii')
-        cmd = 'export PGPORT=%d; gpinitstandby -a -s %s -S %s -P %d' % (coordinator['port'], standby['hostname'], standby['datadir'], standby['port'])
+        cmd = 'export PGPORT=%d; gpinitstandby -a -s %s -S %s -P %d%s' % (coordinator['port'], standby['hostname'], standby['datadir'], standby['port'], proxy_opt)
         init_output = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT).decode('ascii')
     except subprocess.CalledProcessError as e:
         plpy.info(e.output)

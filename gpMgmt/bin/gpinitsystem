@@ -2127,7 +2127,9 @@ WRITE_PROXY_MESH() {
 	local mesh=""
 	local skipped=""
 	local ALL_ENTRIES=("$QD_PRIMARY_ARRAY" "${QE_PRIMARY_ARRAY[@]}")
-	if [ ${#QE_MIRROR_ARRAY[@]} -gt 0 ]; then
+	# Without mirrors QE_MIRROR_ARRAY is the empty string, which is one
+	# element, so test it the way CHK_PROXY_PORT_RANGES does.
+	if [ x"" != x"${QE_MIRROR_ARRAY}" ]; then
 		ALL_ENTRIES=("${ALL_ENTRIES[@]}" "${QE_MIRROR_ARRAY[@]}")
 	fi
 

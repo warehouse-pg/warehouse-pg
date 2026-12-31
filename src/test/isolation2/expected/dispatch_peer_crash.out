@@ -12,6 +12,23 @@
 -- s/seg0 [0-9.]+:\d+ pid=\d+/seg0 IP:PORT pid=PID/
 -- end_matchsubs
 
+-- WHPG: with the tcp and proxy interconnects the QEs of the other segments
+-- lose their connection to seg0 as well, and their "connection closed
+-- prematurely" can reach the QD before it sees its own connection to seg0
+-- go.  Either error ends the statement at once, which is what is tested, so
+-- both read the same here.
+-- start_matchsubs
+-- m/^ERROR:  Error on receive from seg0.*: server closed the connection unexpectedly/
+-- s/^ERROR:  .*/ERROR:  seg0 went away/
+-- m/^ERROR:  interconnect error: connection closed prematurely/
+-- s/^ERROR:  .*/ERROR:  seg0 went away/
+-- end_matchsubs
+-- start_matchignore
+-- m/^\tThis probably means the server terminated abnormally/
+-- m/^\tbefore or while processing the request\./
+-- m/^DETAIL:  from Remote Connection: contentId=0 at/
+-- end_matchignore
+
 create extension if not exists gp_inject_fault;
 CREATE EXTENSION
 
@@ -33,6 +50,15 @@ CREATE FUNCTION
 -- the join slice runs for minutes, and the QD waits in the dispatcher for
 -- the whole statement, as it does for any statement that returns no rows.
 1: set optimizer = off;
+SET
+-- WHPG: a merge join sorts both inputs, so it reads both motions to the end
+-- before the first row is joined.  With the tcp and proxy interconnects a
+-- sender is done only once the receiver has read its end of stream, and a
+-- hash join reads its outer motion as the join goes, which leaves a scan QE
+-- busy for minutes every few runs.
+1: set enable_hashjoin = off;
+SET
+1: set enable_nestloop = off;
 SET
 -- without the fix the statement would not end before
 -- gp_interconnect_transmit_timeout, an hour: fail the test instead

@@ -1101,8 +1101,20 @@ ic_proxy_client_shutdown_p2c(ICProxyClient *client)
 	client->state |= IC_PROXY_CLIENT_STATE_P2C_SHUTTING;
 
 	req = ic_proxy_new(uv_shutdown_t);
-	uv_shutdown(req, (uv_stream_t *) &client->pipe,
-				ic_proxy_client_on_shutdown_p2c);
+
+	/*
+	 * libuv refuses to shut down a stream that is not writable, which is
+	 * what it makes of a stream after a read error.  No callback comes
+	 * then, so count the direction as shut down here.
+	 */
+	if (uv_shutdown(req, (uv_stream_t *) &client->pipe,
+					ic_proxy_client_on_shutdown_p2c) < 0)
+	{
+		ic_proxy_free(req);
+
+		client->state |= IC_PROXY_CLIENT_STATE_P2C_SHUTTED;
+		ic_proxy_client_maybe_close(client);
+	}
 }
 
 /*
