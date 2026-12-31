@@ -787,6 +787,188 @@ collect_shareinput_producers(PlannerInfo *root, Plan *plan)
 	shareinput_walker(collect_shareinput_producers_walker, (Node *) plan, root);
 }
 
+/*
+ * WHPG: Does the plan tree contain a ShareInputScan producer, i.e. one that
+ * still has its shared subtree? SubPlans are not followed: each of them is
+ * a separate entry in glob->subplans.
+ */
+bool
+shareinput_plan_has_producer(Plan *plan)
+{
+	List	   *siscans;
+	ListCell   *lc;
+
+	if (plan == NULL)
+		return false;
+
+	siscans = extract_nodes_plan(plan, T_ShareInputScan, true);
+	foreach(lc, siscans)
+	{
+		if (((Plan *) lfirst(lc))->lefttree != NULL)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Collect the plan_ids of all subplans that can be reached from 'plan',
+ * directly or through other subplans.
+ */
+static Bitmapset *
+collect_reachable_subplans(PlannerGlobal *glob, Plan *plan, Bitmapset *seen)
+{
+	List	   *subplans = extract_nodes_plan(plan, T_SubPlan, true);
+	ListCell   *lc;
+
+	foreach(lc, subplans)
+	{
+		SubPlan    *spexpr = (SubPlan *) lfirst(lc);
+		Plan	   *subplan;
+
+		if (bms_is_member(spexpr->plan_id, seen))
+			continue;
+		seen = bms_add_member(seen, spexpr->plan_id);
+
+		subplan = (Plan *) list_nth(glob->subplans, spexpr->plan_id - 1);
+		if (subplan)
+			seen = collect_reachable_subplans(glob, subplan, seen);
+	}
+	return seen;
+}
+
+/*
+ * State for relocate_orphaned_shareinput_producers() and its walkers: the
+ * detached shared subtree of each share_id, NULL once it has a producer again.
+ */
+static Plan **orphaned_subtrees = NULL;
+
+/*
+ * Detach the shared subtree from every producer in a subplan that nothing
+ * refers to any more. Nested producers inside such a subtree are detached
+ * too (they are visited before the outer one is popped), so that each
+ * share can be given a new producer on its own.
+ */
+static bool
+shareinput_detach_orphaned_producer(Node *node, PlannerInfo *root, bool fPop)
+{
+	if (fPop && IsA(node, ShareInputScan))
+	{
+		ShareInputScan *siscan = (ShareInputScan *) node;
+
+		if (siscan->scan.plan.lefttree)
+		{
+			Assert(siscan->share_id >= 0 &&
+				   siscan->share_id < root->glob->share.shared_input_count);
+			Assert(orphaned_subtrees[siscan->share_id] == NULL);
+
+			orphaned_subtrees[siscan->share_id] = siscan->scan.plan.lefttree;
+			siscan->scan.plan.lefttree = NULL;
+		}
+	}
+	return true;
+}
+
+/*
+ * Hand a detached shared subtree to the first consumer of its share that is
+ * still part of the plan. shareinput_walker() then descends into it, and
+ * the producers nested in it get their consumers back too.
+ */
+static bool
+shareinput_attach_orphaned_producer(Node *node, PlannerInfo *root, bool fPop)
+{
+	if (fPop)
+		return true;
+
+	if (IsA(node, ShareInputScan))
+	{
+		ShareInputScan *siscan = (ShareInputScan *) node;
+		int			share_id = siscan->share_id;
+
+		if (siscan->scan.plan.lefttree == NULL &&
+			orphaned_subtrees[share_id] != NULL)
+		{
+			siscan->scan.plan.lefttree = orphaned_subtrees[share_id];
+			orphaned_subtrees[share_id] = NULL;
+		}
+	}
+	return true;
+}
+
+/*
+ * WHPG: apply_shareinput_dag_to_tree() makes the first ShareInputScan of a
+ * share, in walk order, its producer, and only the producer keeps the shared
+ * subtree. That runs before set_plan_references(), which then picks one
+ * SubPlan of each AlternativeSubPlan and drops the others. When the producer
+ * sat in a dropped SubPlan (an EXISTS sublink becomes a plain and a hashed
+ * SubPlan, and both read the same shared CTE), the consumers left in the
+ * plan have no producer: the subtree is never run, and the executor fails.
+ *
+ * set_plan_references() keeps a dropped SubPlan that holds a producer
+ * instead of discarding it, so its shared subtree gets fixed up like any
+ * other. Here, after set_plan_references() and before the slice table is
+ * built, move each shared subtree out of subplans that the plan no longer
+ * refers to, to the first consumer of the share that is still reachable,
+ * walking the plans in the same order as apply_shareinput_dag_to_tree(),
+ * and drop those subplans.
+ */
+void
+relocate_orphaned_shareinput_producers(PlannerInfo *root, Plan *top_plan)
+{
+	PlannerGlobal *glob = root->glob;
+	ApplyShareInputContext *ctxt = &glob->share;
+	Bitmapset  *reachable;
+	ListCell   *lp,
+			   *lr;
+	int			plan_id;
+	bool		found = false;
+
+	if (ctxt->shared_input_count == 0 || glob->subplans == NIL)
+		return;
+
+	reachable = collect_reachable_subplans(glob, top_plan, NULL);
+
+	orphaned_subtrees = palloc0(ctxt->shared_input_count * sizeof(Plan *));
+
+	plan_id = 1;
+	forboth(lp, glob->subplans, lr, glob->subroots)
+	{
+		Plan	   *subplan = (Plan *) lfirst(lp);
+		PlannerInfo *subroot = (PlannerInfo *) lfirst(lr);
+
+		if (subplan && !bms_is_member(plan_id, reachable) &&
+			shareinput_plan_has_producer(subplan))
+		{
+			shareinput_walker(shareinput_detach_orphaned_producer,
+							  (Node *) subplan, subroot);
+			/* and drop it, as set_plan_references() would have */
+			lfirst(lp) = NULL;
+			found = true;
+		}
+		plan_id++;
+	}
+
+	if (found)
+	{
+		plan_id = 1;
+		forboth(lp, glob->subplans, lr, glob->subroots)
+		{
+			Plan	   *subplan = (Plan *) lfirst(lp);
+			PlannerInfo *subroot = (PlannerInfo *) lfirst(lr);
+
+			if (subplan && bms_is_member(plan_id, reachable))
+				shareinput_walker(shareinput_attach_orphaned_producer,
+								  (Node *) subplan, subroot);
+			plan_id++;
+		}
+		shareinput_walker(shareinput_attach_orphaned_producer,
+						  (Node *) top_plan, root);
+	}
+
+	pfree(orphaned_subtrees);
+	orphaned_subtrees = NULL;
+	bms_free(reachable);
+}
+
 /* Some helper: implements a stack using List. */
 static void
 shareinput_pushmot(ApplyShareInputContext *ctxt, int motid)

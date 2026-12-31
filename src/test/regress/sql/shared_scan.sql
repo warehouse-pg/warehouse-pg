@@ -123,3 +123,35 @@ reset gp_cte_sharing;
 drop table sisc1;
 drop table sisc2;
 drop table sisc3;
+
+-- An EXISTS sublink under OR is planned twice, as a plain and as a hashed
+-- SubPlan, and both read the shared CTE. The producer of the shared scan
+-- must not be dropped together with the SubPlan that is not selected.
+create table sisc_alt_t(a int, b int, c int) distributed by (a);
+insert into sisc_alt_t select i, i % 10, i % 7 from generate_series(1, 2000) i;
+create table sisc_alt_u(k int, v int) distributed by (k);
+insert into sisc_alt_u select i % 50, i from generate_series(1, 3000) i;
+analyze sisc_alt_t;
+analyze sisc_alt_u;
+
+explain (costs off)
+with m as materialized (select k from sisc_alt_u where v < 9)
+select count(*) from sisc_alt_t t
+where c = 3 or exists (select 1 from m where m.k = t.a);
+
+with m as materialized (select k from sisc_alt_u where v < 9)
+select count(*) from sisc_alt_t t
+where c = 3 or exists (select 1 from m where m.k = t.a);
+
+-- The same, with the choice made inside an InitPlan.
+explain (costs off)
+with m as materialized (select k from sisc_alt_u where v < 9)
+select (select count(*) from sisc_alt_t t
+		where c = 3 or exists (select 1 from m where m.k = t.a));
+
+with m as materialized (select k from sisc_alt_u where v < 9)
+select (select count(*) from sisc_alt_t t
+		where c = 3 or exists (select 1 from m where m.k = t.a));
+
+drop table sisc_alt_t;
+drop table sisc_alt_u;
