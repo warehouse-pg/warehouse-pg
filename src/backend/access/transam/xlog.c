@@ -3998,6 +3998,35 @@ CheckXLogRemoved(XLogSegNo segno, TimeLineID tli)
 }
 
 /*
+ * Return the number of the oldest WAL segment present in pg_wal (any
+ * timeline), or 0 if there is none.  Unlike lastRemovedSegNo this reflects
+ * what is on disk after a restart or a rebuild from a base backup.
+ */
+XLogSegNo
+XLogGetOldestSegno(void)
+{
+	DIR		   *xldir;
+	struct dirent *xlde;
+	XLogSegNo	oldest = 0;
+
+	xldir = AllocateDir(XLOGDIR);
+	while ((xlde = ReadDir(xldir, XLOGDIR)) != NULL)
+	{
+		TimeLineID	tli;
+		XLogSegNo	segno;
+
+		if (!IsXLogFileName(xlde->d_name))
+			continue;
+		XLogFromFileName(xlde->d_name, &tli, &segno, wal_segment_size);
+		if (oldest == 0 || segno < oldest)
+			oldest = segno;
+	}
+	FreeDir(xldir);
+
+	return oldest;
+}
+
+/*
  * Return the last WAL segment removed, or 0 if no segment has been removed
  * since startup.
  *
@@ -10037,6 +10066,14 @@ CheckPointGuts(XLogRecPtr checkPointRedo, int flags)
 	DistributedLog_CheckPoint();
 	CheckPointPredicate();
 	CheckPointRelationMap();
+
+	/*
+	 * WHPG: re-send the state of logical slots to the mirrors, so one that was
+	 * rebuilt or rejoined gets them without waiting for a slot to move.  Not
+	 * in a shutdown checkpoint, whose record has to be the last.
+	 */
+	if (!(flags & CHECKPOINT_IS_SHUTDOWN))
+		LogReplicationSlotStates(false);
 	CheckPointReplicationSlots();
 	CheckPointSnapBuild();
 	CheckPointLogicalRewriteHeap();

@@ -25,9 +25,9 @@ logicalmsg_desc(StringInfo buf, XLogReaderState *record)
 	{
 		xl_logical_message *xlrec = (xl_logical_message *) rec;
 
-		appendStringInfo(buf, "%s message size %zu bytes",
+		appendStringInfo(buf, "%s message size %zu bytes, prefix \"%s\"",
 						 xlrec->transactional ? "transactional" : "nontransactional",
-						 xlrec->message_size);
+						 xlrec->message_size, xlrec->message);
 	}
 }
 

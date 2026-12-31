@@ -101,11 +101,14 @@ $node_primary->safe_psql('postgres',
 	"INSERT INTO decoding(blah) VALUES ('afterbb');");
 $node_primary->safe_psql('postgres', 'CHECKPOINT;');
 
-# Verify that only the before base_backup slot is on the replica
+# Slot state is WAL-logged, so the slot created after the base backup also
+# reaches the replica (once the checkpoint above has been replayed).
+$node_primary->wait_for_catchup($node_replica, 'replay',
+	$node_primary->lsn('insert'));
 $stdout = $node_replica->safe_psql('postgres',
 	'SELECT slot_name FROM pg_replication_slots ORDER BY slot_name');
-is($stdout, 'before_basebackup',
-	'Expected to find only slot before_basebackup on replica');
+is($stdout, "after_basebackup\nbefore_basebackup",
+	'Expected to find both slots on replica');
 
 # Examine the physical slot the replica uses to stream changes
 # from the primary to make sure its hot_standby_feedback
@@ -140,15 +143,18 @@ $node_replica->promote;
 $node_replica->safe_psql('postgres',
 	"INSERT INTO decoding(blah) VALUES ('after failover');");
 
-# Shouldn't be able to read from slot created after base backup
+# Should be able to read from slot created after base backup
 ($ret, $stdout, $stderr) = $node_replica->psql('postgres',
 	"SELECT data FROM pg_logical_slot_peek_changes('after_basebackup', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1');"
 );
-is($ret, 3, 'replaying from after_basebackup slot fails');
-like(
-	$stderr,
-	qr/replication slot "after_basebackup" does not exist/,
-	'after_basebackup slot missing');
+is($ret, 0, 'replay from slot after_basebackup succeeds');
+is( $stdout, q(BEGIN
+table public.decoding: INSERT: blah[text]:'afterbb'
+COMMIT
+BEGIN
+table public.decoding: INSERT: blah[text]:'after failover'
+COMMIT),
+	'decoded expected data from slot after_basebackup');
 
 # Should be able to read from slot created before base backup
 ($ret, $stdout, $stderr) = $node_replica->psql(
