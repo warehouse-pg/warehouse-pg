@@ -49,6 +49,8 @@ extern PGDLLIMPORT join_search_hook_type join_search_hook;
 
 
 extern RelOptInfo *make_one_rel(PlannerInfo *root, List *joinlist);
+extern Path *make_lost_modifying_cte_path(PlannerInfo *root,
+										  CommonTableExpr *cte);
 extern RelOptInfo *standard_join_search(PlannerInfo *root, int levels_needed,
 										List *initial_rels);
 

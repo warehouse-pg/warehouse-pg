@@ -22,6 +22,7 @@
 /* Not used in GPDB */
 extern void SS_process_ctes(PlannerInfo *root);
 #endif
+extern bool contain_modify_table(PlannerInfo *root, Node *node);
 extern Node *convert_testexpr(PlannerInfo *root,
 				 Node *testexpr,
 				 List *subst_nodes);

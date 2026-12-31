@@ -3382,6 +3382,67 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 }
 
 /*
+ * make_lost_modifying_cte_path
+ *		Build a path that scans a data-modifying CTE of this query level, for
+ *		add_lost_modifying_cte().  Called after the query level is planned.
+ *
+ * WHPG: the scan is a new base relation that is joined to nothing and has no
+ * output columns.
+ */
+Path *
+make_lost_modifying_cte_path(PlannerInfo *root, CommonTableExpr *cte)
+{
+	RangeTblEntry *rte;
+	RelOptInfo *rel;
+	Index		rti;
+	int			ndx = 0;
+	ListCell   *lc;
+
+	/*
+	 * This is the only reference that is left, so set_cte_pathlist() must not
+	 * count the ones that were optimized away.
+	 */
+	cte->cterefcount = 1;
+	cte->ctematerialized = CTEMaterializeNever;
+
+	/*
+	 * Nor may a plan generated for one of those keep set_cte_pathlist() from
+	 * generating this one: it isn't part of the finished plan.
+	 */
+	foreach(lc, root->parse->cteList)
+	{
+		if (lfirst(lc) == cte)
+			break;
+		ndx++;
+	}
+	Assert(lc != NULL);
+	((CtePlanInfo *) list_nth(root->list_cteplaninfo, ndx))->dml_planned = false;
+
+	rte = makeNode(RangeTblEntry);
+	rte->rtekind = RTE_CTE;
+	rte->ctename = cte->ctename;
+	rte->ctelevelsup = 0;
+	rte->coltypes = cte->ctecoltypes;
+	rte->coltypmods = cte->ctecoltypmods;
+	rte->colcollations = cte->ctecolcollations;
+	rte->eref = makeAlias(cte->ctename, copyObject(cte->ctecolnames));
+	rte->inFromCl = true;
+
+	root->parse->rtable = lappend(root->parse->rtable, rte);
+	rti = list_length(root->parse->rtable);
+
+	Assert(root->simple_rel_array_size == rti);
+	expand_planner_arrays(root, 1);
+	root->simple_rte_array[rti] = rte;
+
+	rel = build_simple_rel(root, rti, NULL);
+	set_cte_pathlist(root, rel, rte);
+	set_cheapest(rel);
+
+	return rel->cheapest_total_path;
+}
+
+/*
  * set_namedtuplestore_pathlist
  *		Build the (single) access path for a named tuplestore RTE
  *

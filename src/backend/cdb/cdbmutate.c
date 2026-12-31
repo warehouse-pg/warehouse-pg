@@ -27,6 +27,7 @@
 #include "utils/syscache.h"
 #include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
+#include "optimizer/subselect.h"
 #include "optimizer/pathnode.h"
 #include "nodes/makefuncs.h"
 
@@ -1371,6 +1372,15 @@ initplan_walker(Node *node, ParamWalkerContext *context)
 					break;
 				}
 			}
+
+			/*
+			 * WHPG: an InitPlan that runs a data-modifying CTE is needed for
+			 * its writes, even if nothing uses its output.
+			 */
+			if (!anyused &&
+				contain_modify_table(root,
+									 (Node *) planner_subplan_get_plan(root, subplan)))
+				anyused = true;
 
 			/* If none of its params are used, leave out from the new list */
 			if (anyused)

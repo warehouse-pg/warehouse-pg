@@ -36,6 +36,7 @@
 #include "optimizer/planner.h"
 #include "optimizer/prep.h"
 #include "optimizer/subselect.h"
+#include "optimizer/walkers.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "parser/parse_oper.h"
@@ -1368,6 +1369,30 @@ contain_dml_walker(Node *node, void *context)
 	return expression_tree_walker(node, contain_dml_walker, context);
 }
 #endif
+
+/*
+ * Does the plan, including the subplans it reaches, contain a ModifyTable
+ * node?
+ */
+static bool
+contain_modify_table_walker(Node *node, plan_tree_base_prefix *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, ModifyTable))
+		return true;
+	return plan_tree_walker(node, contain_modify_table_walker, context, true);
+}
+
+bool
+contain_modify_table(PlannerInfo *root, Node *node)
+{
+	plan_tree_base_prefix context;
+
+	planner_init_plan_tree_base(&context, root);
+	return contain_modify_table_walker(node, &context);
+}
+
 /*
  * contain_outer_selfref: is there an external recursive self-reference?
  */
@@ -3129,6 +3154,23 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				ListCell   *l;
 
 				foreach(l, ((Append *) plan)->appendplans)
+				{
+					context.paramids =
+						bms_add_members(context.paramids,
+										finalize_plan(root,
+													  (Plan *) lfirst(l),
+													  gather_param,
+													  valid_params,
+													  scan_params));
+				}
+			}
+			break;
+
+		case T_Sequence:
+			{
+				ListCell   *l;
+
+				foreach(l, ((Sequence *) plan)->subplans)
 				{
 					context.paramids =
 						bms_add_members(context.paramids,

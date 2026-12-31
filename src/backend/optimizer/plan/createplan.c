@@ -418,6 +418,108 @@ create_plan(PlannerInfo *root, Path *best_path, PlanSlice *curSlice)
 }
 
 /*
+ * add_lost_modifying_cte
+ *	  Make sure that a data-modifying CTE of the top query level is executed.
+ *
+ * WHPG: a data-modifying statement in WITH is executed exactly once and to
+ * completion, whether or not the main query reads its output.  Upstream gets
+ * that from SS_process_ctes(), which plans every such CTE.  We plan a CTE only
+ * at a reference to it, so its writes are lost when there is no reference, or
+ * when the planner proved the reference to be unneeded (a constant-false qual,
+ * a removed join, ...).
+ *
+ * If 'top_plan', the finished plan of the top query level, doesn't contain the
+ * CTE's ModifyTable, return a Sequence that runs the CTE first and then
+ * 'top_plan'.  An InitPlan would not do: it is dispatched as a command of its
+ * own ahead of the main plan, which would then see the CTE's writes.
+ */
+Plan *
+add_lost_modifying_cte(PlannerInfo *root, Plan *top_plan, PlanSlice *top_slice)
+{
+	CommonTableExpr *cte = NULL;
+	ListCell   *lc;
+	Path	   *path;
+	Plan	   *cte_plan;
+	Sequence   *sequence;
+	List	   *tlist = NIL;
+
+	/* The parser allows only one data-modifying CTE in a query. */
+	foreach(lc, root->parse->cteList)
+	{
+		CommonTableExpr *c = lfirst_node(CommonTableExpr, lc);
+
+		if (castNode(Query, c->ctequery)->commandType != CMD_SELECT)
+		{
+			cte = c;
+			break;
+		}
+	}
+
+	if (cte == NULL || contain_modify_table(root, (Node *) top_plan))
+		return top_plan;
+
+	path = make_lost_modifying_cte_path(root, cte);
+
+	if (top_slice == NULL)
+	{
+		/* not dispatching, everything runs in this process */
+	}
+	else if (top_slice->gangType == GANGTYPE_UNALLOCATED)
+	{
+		/* The top slice runs in the QD. */
+		CdbPathLocus entryLocus;
+
+		CdbPathLocus_MakeEntry(&entryLocus);
+		entryLocus.numsegments = path->locus.numsegments;
+
+		path = cdbpath_create_motion_path(root, path, NIL, false, entryLocus);
+	}
+	else
+	{
+		/*
+		 * The top slice runs on the segments (CREATE TABLE AS, for example).
+		 * Only one gang can write, so the CTE has to run in the same slice.
+		 */
+		if (!(CdbPathLocus_IsPartitioned(path->locus) ||
+			  CdbPathLocus_IsReplicated(path->locus)) ||
+			path->locus.numsegments != top_slice->numsegments)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot execute data-modifying WITH query \"%s\" that is not referenced by the main query",
+							cte->ctename),
+					 errdetail("The tables that the two queries write to are not on the same segments.")));
+
+		/* The main plan might need fewer segments than the CTE. */
+		top_slice->directDispatch.isDirectDispatch = false;
+		top_slice->directDispatch.contentIds = NIL;
+		top_slice->directDispatch.haveProcessedAnyCalculations = true;
+	}
+
+	Assert(root->curSlice == top_slice);
+	cte_plan = create_plan_recurse(root, path, CP_EXACT_TLIST);
+
+	/* A Sequence returns the rows of its last subplan as they are. */
+	foreach(lc, top_plan->targetlist)
+	{
+		TargetEntry *tle = flatCopyTargetEntry(lfirst_node(TargetEntry, lc));
+
+		tle->expr = (Expr *) makeVarFromTargetEntry(OUTER_VAR, tle);
+		tlist = lappend(tlist, tle);
+	}
+
+	sequence = makeNode(Sequence);
+	sequence->plan.targetlist = tlist;
+	sequence->plan.startup_cost = cte_plan->total_cost + top_plan->startup_cost;
+	sequence->plan.total_cost = cte_plan->total_cost + top_plan->total_cost;
+	sequence->plan.plan_rows = top_plan->plan_rows;
+	sequence->plan.plan_width = top_plan->plan_width;
+	sequence->plan.flow = top_plan->flow;
+	sequence->subplans = list_make2(cte_plan, top_plan);
+
+	return (Plan *) sequence;
+}
+
+/*
  * create_plan_recurse
  *	  Recursive guts of create_plan().
  */

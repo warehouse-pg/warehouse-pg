@@ -1340,6 +1340,19 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 			return set_mergeappend_references(root,
 											  (MergeAppend *) plan,
 											  rtoffset);
+		case T_Sequence:
+			/*
+			 * WHPG: the targetlist consists of OUTER_VAR references to the
+			 * last subplan already, see add_lost_modifying_cte().
+			 */
+			Assert(plan->qual == NIL);
+			foreach(l, ((Sequence *) plan)->subplans)
+			{
+				lfirst(l) = set_plan_refs(root,
+										  (Plan *) lfirst(l),
+										  rtoffset);
+			}
+			break;
 		case T_RecursiveUnion:
 			/* This doesn't evaluate targetlist or check quals either */
 			set_dummy_tlist_references(plan, rtoffset);

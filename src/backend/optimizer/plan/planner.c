@@ -630,6 +630,13 @@ standard_planner(Query *parse, int cursorOptions, ParamListInfo boundParams)
 	top_plan->flow = cdbpathtoplan_create_flow(root, best_path->locus);
 
 	/*
+	 * WHPG: a data-modifying CTE must run even if the plan has no reference to
+	 * it.
+	 */
+	if (parse->hasModifyingCTE)
+		top_plan = add_lost_modifying_cte(root, top_plan, top_slice);
+
+	/*
 	 * If creating a plan for a scrollable cursor, make sure it can run
 	 * backwards on demand.  Add a Material node at the top at need.
 	 *

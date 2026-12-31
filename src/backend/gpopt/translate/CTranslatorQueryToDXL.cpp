@@ -209,6 +209,14 @@ CTranslatorQueryToDXL::CTranslatorQueryToDXL(
 		}
 	}
 
+	// WHPG: a data-modifying CTE must be executed even if the query doesn't
+	// refer to it, but ORCA drops the producer of a CTE without a consumer.
+	if (query->hasModifyingCTE)
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiQuery2DXLUnsupportedFeature,
+				   GPOS_WSZ_LIT("Data-modifying statement in WITH"));
+	}
+
 	// check if the query has any unsupported node types
 	CheckUnsupportedNodeTypes(query);
 
