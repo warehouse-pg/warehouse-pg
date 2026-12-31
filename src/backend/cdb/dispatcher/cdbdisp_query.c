@@ -1260,15 +1260,21 @@ cdbdisp_dispatchX(QueryDesc* queryDesc,
 
 /*
  * Copy external query parameters from serialized form into a ParamListInfo.
+ *
+ * The QD numbers anonymous record types (typmods) on its own, so a record
+ * value in a parameter has to be mapped to the typmods of this process, with
+ * the record types the QD sent along.  That is done here for both kinds of
+ * parameters, since the list of record types can be handled only once
+ * (TRHandleTypeLists() changes the typmods in it): the external ones while
+ * they are copied, and the executor ones, which have their types in
+ * paramExecTypes, in place.  InstallDispatchedExecParams() takes them from
+ * sparams later.
  */
 ParamListInfo
-deserializeExternParams(SerializedParams *sparams)
+deserializeExternParams(SerializedParams *sparams, List *paramExecTypes)
 {
 	TupleRemapper *remapper;
 	ParamListInfo paramLI;
-
-	if (sparams->nExternParams == 0)
-		return NULL;
 
 	/*
 	 * If a transient record type cache was included, load it into
@@ -1278,9 +1284,26 @@ deserializeExternParams(SerializedParams *sparams)
 	{
 		remapper = CreateTupleRemapper();
 		TRHandleTypeLists(remapper, sparams->transientTypes);
+
+		for (int i = 0; i < sparams->nExecParams; i++)
+		{
+			SerializedParamExecData *sprm = &sparams->execParams[i];
+			Oid			ptype;
+
+			if (!sprm->isvalid || sprm->isnull ||
+				i >= list_length(paramExecTypes))
+				continue;
+
+			ptype = list_nth_oid(paramExecTypes, i);
+			if (OidIsValid(ptype))
+				sprm->value = TRRemapDatum(remapper, ptype, sprm->value);
+		}
 	}
 	else
 		remapper = NULL;
+
+	if (sparams->nExternParams == 0)
+		return NULL;
 
 	/*
 	 * Build a new ParamListInfo.
@@ -1509,7 +1532,8 @@ serializeParamsForDispatch(QueryDesc *queryDesc,
 			if (OidIsValid(prm->ptype))
 			{
 				get_typlenbyval(prm->ptype, &sprm->plen, &sprm->pbyval);
-				if (prm->ptype == RECORDOID && !prm->isnull)
+				if ((prm->ptype == RECORDOID || prm->ptype == RECORDARRAYOID) &&
+					!prm->isnull)
 					found_records = true;
 			}
 			else
@@ -1536,18 +1560,30 @@ serializeParamsForDispatch(QueryDesc *queryDesc,
 			SerializedParamExecData *sprm = &result->execParams[x];
 			Oid			ptype = list_nth_oid(queryDesc->plannedstmt->paramExecTypes, x);
 
+			/*
+			 * Skip a param whose init plan has not been evaluated yet.  That
+			 * is the case when the slices of the init plan itself are
+			 * dispatched: the param it sets is found in the main plan, but it
+			 * has no value so far, and the segments must not take what is in
+			 * it for a record to map.  execPlan is set until
+			 * ExecSetParamPlan() is done.
+			 */
+			if (prm->execPlan != NULL)
+				continue;
+
 			sprm->value = prm->value;
 			sprm->isnull = prm->isnull;
 			sprm->isvalid = true;
 
 			get_typlenbyval(ptype, &sprm->plen, &sprm->pbyval);
-			if (ptype == RECORDOID && !prm->isnull)
+			if ((ptype == RECORDOID || ptype == RECORDARRAYOID) && !prm->isnull)
 				found_records = true;
 		}
 	}
 
 	/*
 	 * If there were any record types, include the transient record type cache.
+	 * An array of records carries the typmod in each element.
 	 */
 	if (found_records)
 		result->transientTypes = build_tuple_node_list(0);

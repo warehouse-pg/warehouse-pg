@@ -112,6 +112,7 @@ extern void CdbDispatchUtilityStatement(struct Node *stmt,
 extern void CdbDispatchCopyStart(struct CdbCopy *cdbCopy, Node *stmt, int flags);
 extern void CdbDispatchCopyEnd(struct CdbCopy *cdbCopy);
 
-extern ParamListInfo deserializeExternParams(struct SerializedParams *sparams);
+extern ParamListInfo deserializeExternParams(struct SerializedParams *sparams,
+											 List *paramExecTypes);
 
 #endif   /* CDBDISP_QUERY_H */
