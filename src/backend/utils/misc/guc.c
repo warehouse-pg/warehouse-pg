@@ -8689,7 +8689,8 @@ ExecSetVariableStmt(VariableSetStmt *stmt, bool isTopLevel)
 			if (stmt->kind == VAR_RESET_ALL)
 				appendStringInfo(&buffer, "RESET ALL");
 			else
-				appendStringInfo(&buffer, "RESET %s", stmt->name);
+				appendStringInfo(&buffer, "RESET %s",
+								 quote_identifier(stmt->name));
 
 			CdbDispatchSetCommand(buffer.data, false);
 
@@ -8779,7 +8780,7 @@ DispatchSetPGVariable(const char *name, List *args, bool is_local)
 
 	if (args == NIL)
 	{
-		appendStringInfo(&buffer, "RESET %s", name);
+		appendStringInfo(&buffer, "RESET %s", quote_identifier(name));
 	}
 	else
 	{

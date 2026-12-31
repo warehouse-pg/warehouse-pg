@@ -71,6 +71,7 @@
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
+#include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -771,7 +772,8 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 
 					initStringInfo(&buffer);
 
-					appendStringInfo(&buffer, "LOAD '%s'", stmt->filename);
+					appendStringInfo(&buffer, "LOAD %s",
+									 quote_literal_cstr(stmt->filename));
 
 					CdbDispatchCommand(buffer.data,
 										DF_WITH_SNAPSHOT,
