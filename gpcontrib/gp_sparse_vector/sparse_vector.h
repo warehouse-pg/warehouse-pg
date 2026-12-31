@@ -57,6 +57,21 @@ typedef struct {
 
 /* If the dimension is -1, this is a scalar */
 #define IS_SCALAR(x)	(((x)->dimension) < 0 ? 1 : 0 )
+
+/*
+ * Not every function of this module is declared strict, and the ones that
+ * are not get called with null arguments like any other function.  This is
+ * for those that have no use for a null argument: it returns null, as a
+ * strict function would.
+ */
+#define RETURN_NULL_ON_NULL_INPUT() \
+	do { \
+		for (int argno_ = 0; argno_ < PG_NARGS(); argno_++) \
+		{ \
+			if (PG_ARGISNULL(argno_)) \
+				PG_RETURN_NULL(); \
+		} \
+	} while (0)
 #undef VERBOSE
 
 static inline int check_scalar(int i1, int i2)

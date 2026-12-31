@@ -133,7 +133,8 @@ gp_extract_feature_histogram(PG_FUNCTION_ARGS)
   char **features, **document;
   int num_features, num_words;
 
-        if (PG_ARGISNULL(0)) PG_RETURN_NULL();
+	/* This function is not declared strict */
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1)) PG_RETURN_NULL();
 
         /* 
          * Perform all the error checking needed to ensure that no one is
@@ -148,6 +149,12 @@ gp_extract_feature_histogram(PG_FUNCTION_ARGS)
 	/* Retrieve the C text array equivalents from the PG text[][] inputs */
 	features = get_text_array_contents(PG_GETARG_ARRAYTYPE_P(0),&num_features);
 	document   = get_text_array_contents(PG_GETARG_ARRAYTYPE_P(1),&num_words);
+
+	/* The result has an element for each feature, and at least one */
+	if (num_features < 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("gp_extract_feature_histogram called without features")));
 
 /* End of UDF wrapper =================================================== */
 
