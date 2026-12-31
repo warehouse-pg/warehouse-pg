@@ -106,6 +106,30 @@ SELECT count(*) FROM ins WHERE EXISTS (SELECT 1 FROM ins);
 WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a)
 SELECT (SELECT count(*) FROM ins), count(*) FROM ins;
 SELECT count(*) FROM cte_dml_t;
+
+-- The same where it is referenced once, from a read-only WITH query that is
+-- planned once per reference: each copy of that would repeat the INSERT.
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*), (SELECT max(a) FROM r) FROM r;
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*) FROM r r1 JOIN r r2 USING (a);
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r1 AS (SELECT * FROM ins),
+     r2 AS (SELECT * FROM r1)
+SELECT count(*), (SELECT max(a) FROM r2) FROM r2;
+SELECT count(*) FROM cte_dml_t;
+
+-- A single reference through it, or a shared one, still inserts once (the
+-- table ends up with 6 rows).
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS (SELECT * FROM ins)
+SELECT count(*) FROM r;
+WITH ins AS (INSERT INTO cte_dml_t VALUES (1), (2) RETURNING a),
+     r AS MATERIALIZED (SELECT * FROM ins)
+SELECT count(*) FROM (SELECT a FROM r UNION ALL SELECT a FROM r) x;
+SELECT count(*) FROM cte_dml_t;
 DROP TABLE cte_dml_t;
 
 -- A volatile CTE referenced twice at a nested CTE level, with no InitPlan

@@ -529,6 +529,13 @@ typedef struct CtePlanInfo
 	 * planned once per reference, so it is raised only once per CTE.
 	 */
 	bool		unshared_warned;
+
+	/*
+	 * WHPG: true once a plan has been generated for a data-modifying CTE.
+	 * Generating another one would execute its data modification again, see
+	 * set_cte_pathlist().
+	 */
+	bool		dml_planned;
 } CtePlanInfo;
 
 /*
