@@ -1248,6 +1248,70 @@ EXPLAIN (VERBOSE, COSTS OFF)
 WITH wcte AS ( INSERT INTO int8_tbl VALUES ( 42, 47 ) RETURNING q2 )
 DELETE FROM a USING wcte WHERE aa = q2;
 
+-- WHPG: a data-modifying WITH query is executed exactly once and to completion,
+-- even if the main query doesn't refer to it, or the planner proves the
+-- reference to be unneeded.  Each of these must write its row(s).
+CREATE TABLE cte_lost (a int, b text) DISTRIBUTED BY (a);
+CREATE TABLE cte_lost_t (a int PRIMARY KEY) DISTRIBUTED BY (a);
+INSERT INTO cte_lost_t VALUES (1), (2), (3);
+
+EXPLAIN (COSTS OFF)
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'x'), (2, 'x') RETURNING *)
+SELECT a FROM cte_lost_t ORDER BY a;
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unreferenced'))
+SELECT 1 AS one;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'RETURNING') RETURNING *)
+SELECT a FROM cte_lost_t ORDER BY a DESC LIMIT 1;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unreferenced wrapper') RETURNING *),
+     t2 AS (SELECT * FROM t)
+SELECT 1 AS one;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'WHERE false') RETURNING *)
+SELECT * FROM t WHERE false;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'contradiction') RETURNING *)
+SELECT * FROM t WHERE a = 1 AND a = 2;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'two references') RETURNING *)
+SELECT * FROM t t1, t t2 WHERE false;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'removed join') RETURNING *)
+SELECT s.a FROM cte_lost_t s LEFT JOIN (SELECT DISTINCT a FROM t) d USING (a)
+ORDER BY s.a;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'UNION ALL arm') RETURNING *)
+SELECT 1 AS one UNION ALL SELECT a FROM t WHERE false;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'CASE') RETURNING *)
+SELECT CASE WHEN false THEN (SELECT count(*) FROM t) ELSE 0 END;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unused InitPlan') RETURNING *)
+SELECT s.a FROM cte_lost_t s LEFT JOIN cte_lost_t s2
+  ON s2.a = s.a AND s2.a > (SELECT count(*) FROM t) ORDER BY s.a;
+WITH s AS (SELECT a FROM cte_lost_t),
+     t AS (INSERT INTO cte_lost SELECT a, 'shared input' FROM s)
+SELECT count(*) FROM s;
+-- the new table is filled by the same slice as the CTE's target
+CREATE TABLE cte_lost_ctas AS
+WITH t AS (INSERT INTO cte_lost SELECT a, 'CTAS' FROM cte_lost_t)
+SELECT a FROM cte_lost_t WHERE a = 1 DISTRIBUTED BY (a);
+SELECT * FROM cte_lost_ctas;
+SELECT b, count(*) FROM cte_lost GROUP BY b ORDER BY b COLLATE "C";
+
+-- the main query doesn't see the changes
+WITH t AS (DELETE FROM cte_lost) SELECT count(*) > 0 AS old_rows FROM cte_lost;
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'x'), (2, 'x'))
+SELECT count(*) AS old_rows FROM cte_lost;
+WITH t AS (UPDATE cte_lost SET b = 'y') SELECT DISTINCT b FROM cte_lost;
+SELECT * FROM cte_lost ORDER BY a;
+
+-- a replicated table must be changed on all segments
+CREATE TABLE cte_lost_rpt (a int) DISTRIBUTED REPLICATED;
+WITH t AS (INSERT INTO cte_lost_rpt VALUES (1), (2) RETURNING a) SELECT 1 AS one;
+SELECT count(*), sum(a) FROM gp_dist_random('cte_lost_rpt');
+
+-- the privileges on the target table are checked
+CREATE ROLE regress_cte_lost;
+SET ROLE regress_cte_lost;
+WITH t AS (INSERT INTO cte_lost VALUES (3, 'x')) SELECT 1 AS one;
+RESET ROLE;
+DROP ROLE regress_cte_lost;
+DROP TABLE cte_lost, cte_lost_t, cte_lost_ctas, cte_lost_rpt;
+
 -- error cases
 
 -- data-modifying WITH tries to use its own output

@@ -54,6 +54,8 @@ extern Plan *make_distinctaggs_for_rollup(PlannerInfo *root, bool is_agg,
  * prototypes for plan/createplan.c
  */
 extern Plan *create_plan(PlannerInfo *root, Path *best_path, PlanSlice *curSlice);
+extern Plan *add_lost_modifying_cte(PlannerInfo *root, Plan *top_plan,
+									PlanSlice *top_slice);
 extern Plan *create_plan_recurse(PlannerInfo *root, Path *best_path,
 					int flags);
 extern ForeignScan *make_foreignscan(List *qptlist, List *qpqual,

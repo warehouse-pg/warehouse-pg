@@ -84,9 +84,13 @@ ExecInitSequence(Sequence *node, EState *estate, int eflags)
 static void
 completeSubplan(PlanState *subplan)
 {
-	while (ExecProcNode(subplan) != NULL)
+	TupleTableSlot *slot;
+
+	/* WHPG: a node may also return an empty slot at the end (ExecScan() does) */
+	do
 	{
-	}
+		slot = ExecProcNode(subplan);
+	} while (!TupIsNull(slot));
 }
 
 TupleTableSlot *

@@ -9578,7 +9578,7 @@ DETAIL:  Falling back to Postgres-based planner because GPORCA does not support 
 
 with result as (insert into itrtest values (1, 'test1'), (2, 'test2') returning *) select * from result;
 INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
-DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: RETURNING clause
+DETAIL:  Falling back to Postgres-based planner because GPORCA does not support the following feature: Data-modifying statement in WITH
  a |         b         
 ---+-------------------
  2 | test2 triggered !

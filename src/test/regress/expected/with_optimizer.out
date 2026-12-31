@@ -2587,6 +2587,188 @@ DELETE FROM a USING wcte WHERE aa = q2;
 ERROR:  writable CTE queries cannot be themselves writable
 DETAIL:  Greenplum Database currently only support CTEs with one writable clause, called in a non-writable context.
 HINT:  Rewrite the query to only include one writable clause.
+-- WHPG: a data-modifying WITH query is executed exactly once and to completion,
+-- even if the main query doesn't refer to it, or the planner proves the
+-- reference to be unneeded.  Each of these must write its row(s).
+CREATE TABLE cte_lost (a int, b text) DISTRIBUTED BY (a);
+CREATE TABLE cte_lost_t (a int PRIMARY KEY) DISTRIBUTED BY (a);
+INSERT INTO cte_lost_t VALUES (1), (2), (3);
+EXPLAIN (COSTS OFF)
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'x'), (2, 'x') RETURNING *)
+SELECT a FROM cte_lost_t ORDER BY a;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Sequence
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Subquery Scan on t
+               ->  Insert on cte_lost
+                     ->  Redistribute Motion 1:3  (slice2; segments: 1)
+                           Hash Key: "*VALUES*".column1
+                           ->  Values Scan on "*VALUES*"
+   ->  Gather Motion 3:1  (slice3; segments: 3)
+         Merge Key: cte_lost_t.a
+         ->  Index Only Scan using cte_lost_t_pkey on cte_lost_t
+ Optimizer: Postgres-based planner
+(11 rows)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unreferenced'))
+SELECT 1 AS one;
+ one 
+-----
+   1
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'RETURNING') RETURNING *)
+SELECT a FROM cte_lost_t ORDER BY a DESC LIMIT 1;
+ a 
+---
+ 3
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unreferenced wrapper') RETURNING *),
+     t2 AS (SELECT * FROM t)
+SELECT 1 AS one;
+ one 
+-----
+   1
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'WHERE false') RETURNING *)
+SELECT * FROM t WHERE false;
+ a | b 
+---+---
+(0 rows)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'contradiction') RETURNING *)
+SELECT * FROM t WHERE a = 1 AND a = 2;
+ a | b 
+---+---
+(0 rows)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'two references') RETURNING *)
+SELECT * FROM t t1, t t2 WHERE false;
+ a | b | a | b 
+---+---+---+---
+(0 rows)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'removed join') RETURNING *)
+SELECT s.a FROM cte_lost_t s LEFT JOIN (SELECT DISTINCT a FROM t) d USING (a)
+ORDER BY s.a;
+ a 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'UNION ALL arm') RETURNING *)
+SELECT 1 AS one UNION ALL SELECT a FROM t WHERE false;
+ one 
+-----
+   1
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'CASE') RETURNING *)
+SELECT CASE WHEN false THEN (SELECT count(*) FROM t) ELSE 0 END;
+ case 
+------
+    0
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'unused InitPlan') RETURNING *)
+SELECT s.a FROM cte_lost_t s LEFT JOIN cte_lost_t s2
+  ON s2.a = s.a AND s2.a > (SELECT count(*) FROM t) ORDER BY s.a;
+ a 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+WITH s AS (SELECT a FROM cte_lost_t),
+     t AS (INSERT INTO cte_lost SELECT a, 'shared input' FROM s)
+SELECT count(*) FROM s;
+ count 
+-------
+     3
+(1 row)
+
+-- the new table is filled by the same slice as the CTE's target
+CREATE TABLE cte_lost_ctas AS
+WITH t AS (INSERT INTO cte_lost SELECT a, 'CTAS' FROM cte_lost_t)
+SELECT a FROM cte_lost_t WHERE a = 1 DISTRIBUTED BY (a);
+SELECT * FROM cte_lost_ctas;
+ a 
+---
+ 1
+(1 row)
+
+SELECT b, count(*) FROM cte_lost GROUP BY b ORDER BY b COLLATE "C";
+          b           | count 
+----------------------+-------
+ CASE                 |     1
+ CTAS                 |     3
+ RETURNING            |     1
+ UNION ALL arm        |     1
+ WHERE false          |     1
+ contradiction        |     1
+ removed join         |     1
+ shared input         |     3
+ two references       |     1
+ unreferenced         |     1
+ unreferenced wrapper |     1
+ unused InitPlan      |     1
+(12 rows)
+
+-- the main query doesn't see the changes
+WITH t AS (DELETE FROM cte_lost) SELECT count(*) > 0 AS old_rows FROM cte_lost;
+ old_rows 
+----------
+ t
+(1 row)
+
+WITH t AS (INSERT INTO cte_lost VALUES (1, 'x'), (2, 'x'))
+SELECT count(*) AS old_rows FROM cte_lost;
+ old_rows 
+----------
+        0
+(1 row)
+
+WITH t AS (UPDATE cte_lost SET b = 'y') SELECT DISTINCT b FROM cte_lost;
+ b 
+---
+ x
+(1 row)
+
+SELECT * FROM cte_lost ORDER BY a;
+ a | b 
+---+---
+ 1 | y
+ 2 | y
+(2 rows)
+
+-- a replicated table must be changed on all segments
+CREATE TABLE cte_lost_rpt (a int) DISTRIBUTED REPLICATED;
+WITH t AS (INSERT INTO cte_lost_rpt VALUES (1), (2) RETURNING a) SELECT 1 AS one;
+ one 
+-----
+   1
+(1 row)
+
+SELECT count(*), sum(a) FROM gp_dist_random('cte_lost_rpt');
+ count | sum 
+-------+-----
+     6 |   9
+(1 row)
+
+-- the privileges on the target table are checked
+CREATE ROLE regress_cte_lost;
+SET ROLE regress_cte_lost;
+WITH t AS (INSERT INTO cte_lost VALUES (3, 'x')) SELECT 1 AS one;
+ERROR:  permission denied for table cte_lost
+RESET ROLE;
+DROP ROLE regress_cte_lost;
+DROP TABLE cte_lost, cte_lost_t, cte_lost_ctas, cte_lost_rpt;
 -- error cases
 -- data-modifying WITH tries to use its own output
 WITH RECURSIVE t AS (
