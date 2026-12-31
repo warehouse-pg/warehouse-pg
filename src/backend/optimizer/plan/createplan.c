@@ -2412,16 +2412,47 @@ create_tup_split_plan(PlannerInfo *root, TupleSplitPath *best_path)
 	TupleSplit *plan;
 	Plan	   *subplan;
 	List	   *tlist;
+	int			numCols;
+	AttrNumber *grpColIdx;
+	ListCell   *lc;
 
 	subplan = create_plan_recurse(root, best_path->subpath, CP_LABEL_TLIST);
 
 	tlist = build_path_tlist(root, &best_path->path);
 
+	/*
+	 * The node sets the arguments of the other DISTINCT aggregates to NULL
+	 * in each tuple it emits, except for the grouping columns.  The path's
+	 * keepExprs are treated as grouping columns for that purpose.  One that
+	 * the input does not compute is no argument of a DISTINCT aggregate, so
+	 * there is nothing to keep.
+	 */
+	numCols = list_length(best_path->groupClause);
+	grpColIdx = (AttrNumber *) palloc(sizeof(AttrNumber) *
+									  (numCols + list_length(best_path->keepExprs)));
+	if (numCols > 0)
+		memcpy(grpColIdx,
+			   extract_grouping_cols(best_path->groupClause,
+									 subplan->targetlist),
+			   numCols * sizeof(AttrNumber));
+	foreach(lc, best_path->keepExprs)
+	{
+		TargetEntry *tle = tlist_member((Expr *) lfirst(lc), subplan->targetlist);
+		int			i;
+
+		if (tle == NULL)
+			continue;
+		for (i = 0; i < numCols; i++)
+		{
+			if (grpColIdx[i] == tle->resno)
+				break;
+		}
+		if (i == numCols)
+			grpColIdx[numCols++] = tle->resno;
+	}
+
 	plan = make_tup_split(tlist, best_path->dqa_expr_lst,
-						  list_length(best_path->groupClause),
-						  extract_grouping_cols(best_path->groupClause,
-												subplan->targetlist),
-						  subplan);
+						  numCols, grpColIdx, subplan);
 
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 

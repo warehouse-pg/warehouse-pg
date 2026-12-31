@@ -2185,6 +2185,13 @@ typedef struct TupleSplitPath
 	List	   *groupClause;	/* a list of SortGroupClause's */
 
 	List	   *dqa_expr_lst;
+
+	/*
+	 * Expressions that the nodes above output as they are, without being
+	 * grouping columns of this path: see cdb_tup_split_keep_exprs().  Set by
+	 * the caller of create_tup_split_path().
+	 */
+	List	   *keepExprs;
 } TupleSplitPath;
 
 /*

@@ -1167,3 +1167,80 @@ select count(distinct c) filter (where r = 1), count(distinct c)
   from dqa_filter_later;
 
 drop table dqa_filter_later;
+
+-----------------------------------------------------------------------------
+-- A plain aggregate with DISTINCT aggregates on different arguments, no
+-- GROUP BY, and no input rows.  The result is one row, also with the
+-- multi-stage plan.
+-----------------------------------------------------------------------------
+create table dqa_empty (id int, c int, t text, n int) distributed by (id);
+
+-- an empty table that was never analyzed, with the default settings
+reset gp_eager_two_phase_agg;
+explain (costs off)
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+select sum(n), count(distinct c), count(distinct t) from dqa_empty;
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  having count(*) = 0;
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  having count(*) > 0;
+-- with GROUP BY there is no row
+select n, count(*), count(distinct c), count(distinct t) from dqa_empty
+  group by n;
+
+-- a filter that removes all rows
+insert into dqa_empty
+  select g, g % 5, 't' || g % 7, g from generate_series(1, 1000) g;
+analyze dqa_empty;
+set gp_eager_two_phase_agg = on;
+explain (costs off)
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  where n < 0;
+select count(*), count(distinct c), count(distinct t) from dqa_empty
+  where n < 0;
+select count(*), count(distinct c), count(distinct t) from dqa_empty;
+reset gp_eager_two_phase_agg;
+
+drop table dqa_empty;
+
+-----------------------------------------------------------------------------
+-- DISTINCT aggregates on different arguments, where the argument of one is
+-- also output as it is without being a grouping column: a column that the
+-- primary key in GROUP BY determines.  It keeps its value in the result.
+-----------------------------------------------------------------------------
+create table dqa_keep (id int primary key, c int, n int);
+insert into dqa_keep select g, g % 3, g * 10 from generate_series(1, 6) g;
+analyze dqa_keep;
+create table dqa_keep_part (id int, c int, t text, n int,
+                            primary key (id, c)) distributed by (id)
+  partition by list (c) (partition a values (0), partition b values (1, 2));
+insert into dqa_keep_part
+  select g, g % 3, 't' || g % 7, g % 2 from generate_series(1, 3000) g;
+analyze dqa_keep_part;
+
+set gp_eager_two_phase_agg = on;
+-- on a single table
+explain (costs off)
+select id, n, count(distinct n), count(distinct c) from dqa_keep group by id;
+select id, n, count(distinct n), count(distinct c) from dqa_keep
+  group by id order by id;
+-- the same inside an expression and in HAVING
+select id, n + 1, count(distinct n), count(distinct c) from dqa_keep
+  group by id having n > 20 order by id;
+-- above a join
+select k.id, k.n, count(distinct k.n), count(distinct p.t)
+  from dqa_keep k join dqa_keep_part p on p.id % 6 + 1 = k.id
+  group by k.id order by k.id;
+-- a partitioned table with a primary key of two columns
+select id, c, n, count(distinct n), count(distinct t) from dqa_keep_part
+  where id <= 4 group by id, c order by id;
+
+-- A GROUP BY expression is kept as a whole.  The columns inside it are not,
+-- or the other DISTINCT aggregates would count more values.
+select n + c, count(distinct n), count(distinct c), count(distinct id)
+  from dqa_keep_part where n + c = 2 group by n + c;
+reset gp_eager_two_phase_agg;
+
+drop table dqa_keep;
+drop table dqa_keep_part;
