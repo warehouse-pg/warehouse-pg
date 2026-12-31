@@ -547,4 +547,38 @@ ExecSquelchMaterial(MaterialState *node)
 		ExecEagerFreeMaterial(node);
 		ExecSquelchNode(outerPlanState(node));
 	}
+	else if (node->tuplestorestate == NULL && !node->ts_destroyed &&
+			 IsA(outerPlanState(node), MotionState) &&
+			 node->ss.ps.state->es_interconnect_is_setup)
+	{
+		/*
+		 * WHPG: but a Motion that nobody reads, and that is
+		 * not told to stop, keeps its senders waiting for this process,
+		 * while this process may go on to wait for a Motion whose
+		 * senders wait in turn for the processes those senders feed:
+		 * a hash join with an empty hash table squelches its outer side
+		 * on some segments only, with the Material of a SubPlan there.
+		 *
+		 * A Limit that is done, and that will not be rescanned, squelches
+		 * a subtree that never runs again, so stop the Motion.  Reading a
+		 * stopped Motion raises an error, should that not hold.
+		 *
+		 * Otherwise read the Motion to its end into the tuplestore now, as
+		 * prefetch_subplans() does when the node holding the SubPlan
+		 * first runs, so that a later rescan still finds the rows.
+		 *
+		 * Not once the interconnect is torn down: the QD squelches the
+		 * whole plan then, when the query ends before its last row.
+		 */
+		if (node->ss.ps.state->es_squelch_no_rescan)
+		{
+			ExecSquelchNode(outerPlanState(node));
+			return;
+		}
+
+		node->cdb_strict = true;
+		node->eflags |= EXEC_FLAG_REWIND;
+		(void) ExecProcNode(&node->ss.ps);
+		ExecReScan(&node->ss.ps);
+	}
 }
