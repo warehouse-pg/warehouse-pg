@@ -1668,6 +1668,19 @@ build_joinrel_partition_info(RelOptInfo *joinrel, RelOptInfo *outer_rel,
 	}
 
 	/*
+	 * WHPG: a NOT IN (JOIN_LASJ_NOTIN) cannot be joined partition by
+	 * partition: a NULL on the inner side removes the outer rows of every
+	 * partition, not only those of its own, and an outer NULL key is removed
+	 * by any inner row.  Its join clause, (a = b) IS NOT FALSE, is not the
+	 * OpExpr that have_partkey_equi_join() expects either.
+	 */
+	if (jointype == JOIN_LASJ_NOTIN)
+	{
+		Assert(!IS_PARTITIONED_REL(joinrel));
+		return;
+	}
+
+	/*
 	 * We can only consider this join as an input to further partitionwise
 	 * joins if (a) the input relations are partitioned and have
 	 * consider_partitionwise_join=true, (b) the partition schemes match, and
