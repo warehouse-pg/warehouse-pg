@@ -29,7 +29,8 @@
  * 4. Call cdbllize_decorate_subplans_with_motions()
  *
  *    cdbllize_decorate_subplans_with_motions() adds Motions to subplans as
- *    needed, to make subplan results available in the parent nodes.
+ *    needed, to make subplan results available in the parent nodes.  It also
+ *    makes the copies of a subplan that end up in one slice share one plan.
  *
  * 5. Call set_plan_references()
  *
@@ -111,7 +112,25 @@ typedef struct decorate_subplan_info
 	 */
 	bool		parent_on_coordinator;
 	bool		parent_in_dist_random;
+
+	/*
+	 * WHPG: the slice the subplan's result is brought to, as numbered by
+	 * decorate_subplans_with_motions_context.currentSliceId, and whether
+	 * SubPlans that were copies of another plan now refer to it.
+	 */
+	int			sliceId;
+	bool		shared;
 } decorate_subplan_info;
+
+/*
+ * WHPG: the copy of a subplan that SubPlans in one slice refer to.
+ */
+typedef struct shared_subplan_copy
+{
+	int			sliceId;
+	int			plan_id;
+	char	   *plan_name;
+} shared_subplan_copy;
 
 typedef struct decorate_subplans_with_motions_context
 {
@@ -130,6 +149,20 @@ typedef struct decorate_subplans_with_motions_context
 	/* Current position in the tree. */
 	int			sliceDepth;
 	Flow	   *currentPlanFlow;
+
+	/*
+	 * WHPG: the slice we are in.  Every Motion we descend into starts a new
+	 * number, and so does every Init Plan; slice IDs proper are only
+	 * assigned later, by cdbllize_build_slice_table().
+	 */
+	int			currentSliceId;
+	int			lastSliceId;
+
+	/*
+	 * WHPG: sharedCopies[plan_id] lists the shared_subplan_copy of each
+	 * slice for the SubPlans copied from subplan 'plan_id'.
+	 */
+	List	  **sharedCopies;
 
 	/* Does the top slice of the main plan run on the coordinator? */
 	bool		top_on_coordinator;
@@ -207,6 +240,7 @@ typedef struct
  * Forward Declarations
  */
 static Node *fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_context *context);
+static void share_subplan_copy(SubPlan *spexpr, decorate_subplans_with_motions_context *context);
 static Plan *fix_subplan_motion(PlannerInfo *root, Plan *subplan, Flow *outer_query_flow);
 static bool flow_runs_on_coordinator(Flow *flow);
 static void check_coordinator_only_scan(Plan *plan,
@@ -827,6 +861,8 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 	planner_init_plan_tree_base(&context.base, root);
 	context.sliceDepth = 0;
 	context.subplan_workingQueue = NIL;
+	context.currentSliceId = 0;
+	context.lastSliceId = 0;
 	/*
 	 * The top slice runs on the coordinator as the QD itself (no gang) or as
 	 * an entry-db reader gang: a parallel retrieve cursor whose result has
@@ -843,6 +879,7 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 	nsubplans = list_length(root->glob->subplans);
 	context.subplans = (decorate_subplan_info *)
 		palloc((nsubplans + 1) * sizeof(decorate_subplan_info));
+	context.sharedCopies = (List **) palloc0((nsubplans + 1) * sizeof(List *));
 	for (int i = 1; i <= nsubplans; i++)
 	{
 		decorate_subplan_info *sstate = &context.subplans[i];
@@ -853,6 +890,8 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 		sstate->processed = false;
 		sstate->parent_on_coordinator = false;
 		sstate->parent_in_dist_random = false;
+		sstate->sliceId = -1;
+		sstate->shared = false;
 	}
 
 	/*
@@ -898,11 +937,13 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 			context.currentPlanFlow = topFlow;
 			context.slice_on_coordinator = true;
 			context.under_dist_random = false;
+			context.currentSliceId = ++context.lastSliceId;
 		}
 		else
 		{
 			context.sliceDepth = sstate->sliceDepth;
 			context.currentPlanFlow = sstate->parentFlow;
+			context.currentSliceId = sstate->sliceId;
 			context.slice_on_coordinator = sstate->parent_on_coordinator;
 			context.under_dist_random = sstate->parent_in_dist_random;
 		}
@@ -939,9 +980,12 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 			/*
 			 * If we created a Motion, protect it from rescanning. Init Plans
 			 * and hashed SubPlans are never rescanned.
+			 *
+			 * WHPG: unless several hashed SubPlans share the plan: each
+			 * builds its own hash table, rescanning the plan first.
 			 */
 			if (IsA(subplan, Motion) && !sstate->is_initplan &&
-				!sstate->useHashTable)
+				(!sstate->useHashTable || sstate->shared))
 				subplan = (Plan *) make_material(subplan);
 		}
 
@@ -954,6 +998,76 @@ cdbllize_decorate_subplans_with_motions(PlannerInfo *root, Plan *plan)
 }
 
 /*
+ * WHPG: the plan_id of the subplan that 'plan_id' was copied from by
+ * adjust_appendrel_attrs(), or 'plan_id' itself if it is no copy.
+ */
+int
+subplan_origin(PlannerGlobal *glob, int plan_id)
+{
+	if (plan_id <= list_length(glob->subplanOrigins))
+	{
+		int			origin = list_nth_int(glob->subplanOrigins, plan_id - 1);
+
+		if (origin != 0)
+			return origin;
+	}
+	return plan_id;
+}
+
+/*
+ * WHPG: make a SubPlan refer to the copy of its subplan that another SubPlan
+ * in the same slice already refers to.
+ *
+ * adjust_appendrel_attrs() gives each child of an appendrel its own copy of
+ * every subplan in the parent's expressions, because the copies may end up
+ * in different slices, and each slice needs its own Motion to bring the
+ * subplan's result there.  But the children's scans mostly run in one
+ * slice, the Append's; there one copy serves them all, as upstream shares
+ * the subplan between children.  Every copy we leave out would add a slice
+ * of its own and a gang per segment: a hashed SubPlan in the filter of a
+ * table with 100 leaves made 100 Broadcast Motions of the same rows.
+ *
+ * Slices are told apart by currentSliceId, and only SubPlans in the same
+ * one share.  A copy no SubPlan refers to any more is removed with the
+ * other unused subplans by cdbllize_build_slice_table().
+ */
+static void
+share_subplan_copy(SubPlan *spexpr, decorate_subplans_with_motions_context *context)
+{
+	PlannerInfo *root = (PlannerInfo *) context->base.node;
+	int			origin = subplan_origin(root->glob, spexpr->plan_id);
+	shared_subplan_copy *copy;
+	ListCell   *lc;
+
+	foreach(lc, context->sharedCopies[origin])
+	{
+		copy = (shared_subplan_copy *) lfirst(lc);
+
+		if (copy->sliceId != context->currentSliceId)
+			continue;
+
+		/*
+		 * The copy has been processed if we meet this SubPlan inside a
+		 * subplan processed after it; leave this one its own copy then.
+		 */
+		if (copy->plan_id != spexpr->plan_id &&
+			!context->subplans[copy->plan_id].processed)
+		{
+			spexpr->plan_id = copy->plan_id;
+			spexpr->plan_name = pstrdup(copy->plan_name);
+			context->subplans[copy->plan_id].shared = true;
+		}
+		return;
+	}
+
+	copy = palloc(sizeof(shared_subplan_copy));
+	copy->sliceId = context->currentSliceId;
+	copy->plan_id = spexpr->plan_id;
+	copy->plan_name = spexpr->plan_name;
+	context->sharedCopies[origin] = lappend(context->sharedCopies[origin], copy);
+}
+
+/*
  * Workhorse for cdbllize_fix_outer_query_motions().
  */
 static Node *
@@ -962,6 +1076,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 	Node	   *newnode;
 	Plan	   *plan;
 	Flow	   *saveCurrentPlanFlow;
+	int			saveCurrentSliceId;
 
 #ifdef USE_ASSERT_CHECKING
 	PlannerInfo *root = (PlannerInfo *) context->base.node;
@@ -989,7 +1104,11 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		if (IsA(node, SubPlan))
 		{
 			SubPlan	   *spexpr = (SubPlan *) node;
-			decorate_subplan_info *sstate = &context->subplans[spexpr->plan_id];
+			decorate_subplan_info *sstate;
+
+			if (!spexpr->is_initplan)
+				share_subplan_copy(spexpr, context);
+			sstate = &context->subplans[spexpr->plan_id];
 
 			sstate->is_initplan = spexpr->is_initplan;
 			sstate->useHashTable = spexpr->useHashTable;
@@ -1015,6 +1134,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 				sstate->parentFlow = context->currentPlanFlow;
 				sstate->parent_on_coordinator = context->slice_on_coordinator;
 				sstate->parent_in_dist_random = context->under_dist_random;
+				sstate->sliceId = context->currentSliceId;
 			}
 		}
 		return node;
@@ -1053,6 +1173,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		 * slice runs, like the Flow it keeps.
 		 */
 		saveCurrentPlanFlow = context->currentPlanFlow;
+		saveCurrentSliceId = context->currentSliceId;
 		if (plan->lefttree->flow->locustype != CdbLocusType_OuterQuery)
 		{
 			context->currentPlanFlow = plan->lefttree->flow;
@@ -1060,6 +1181,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 				flow_runs_on_coordinator(plan->lefttree->flow);
 		}
 		context->sliceDepth++;
+		context->currentSliceId = ++context->lastSliceId;
 
 		plan = (Plan *) plan_tree_mutator((Node *) plan,
 										  fix_outer_query_motions_mutator,
@@ -1069,6 +1191,7 @@ fix_outer_query_motions_mutator(Node *node, decorate_subplans_with_motions_conte
 		context->sliceDepth--;
 		context->currentPlanFlow = saveCurrentPlanFlow;
 		context->slice_on_coordinator = saveSliceOnCoordinator;
+		context->currentSliceId = saveCurrentSliceId;
 
 		/*
 		 * If this is a Motion node in a correlated SubPlan, where we bring

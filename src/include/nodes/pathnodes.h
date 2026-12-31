@@ -224,6 +224,13 @@ typedef struct PlannerGlobal
 
 	/* relations inlined SQL functions name without ONLY, in recovery */
 	List	   *inhRelationOids;
+
+	/*
+	 * WHPG: subplanOrigins[plan_id - 1] is the plan_id of the subplan that
+	 * adjust_appendrel_attrs() copied into this one, or 0 if it is no such
+	 * copy.  The list stops at the last copy.
+	 */
+	List	   *subplanOrigins;
 } PlannerGlobal;
 
 /*----------
