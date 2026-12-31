@@ -589,6 +589,17 @@ RESET log_statement;
 SET statement_mem = '4000MB';
 RESET statement_mem;
 
+-- debug_burn_xids makes every XID assignment skip ahead to the next 4096
+-- boundary.  It exists for the XID wraparound tests, and only a superuser
+-- may change it.
+CREATE ROLE guc_gp_test_burn_xids_role;
+SET ROLE guc_gp_test_burn_xids_role;
+SET debug_burn_xids = on;
+SELECT set_config('debug_burn_xids', 'on', false);
+ALTER ROLE guc_gp_test_burn_xids_role SET debug_burn_xids = on;
+RESET ROLE;
+DROP ROLE guc_gp_test_burn_xids_role;
+
 -- enabling gp_force_random_redistribution makes sure random redistribution happens
 -- only relevant to postgres optimizer
 set optimizer = false;

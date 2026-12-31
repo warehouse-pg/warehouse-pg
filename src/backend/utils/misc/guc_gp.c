@@ -1059,7 +1059,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 	},
 
 	{
-		{"debug_burn_xids", PGC_USERSET, DEVELOPER_OPTIONS,
+		{"debug_burn_xids", PGC_SUSET, DEVELOPER_OPTIONS,
 			gettext_noop("Consume a lot of XIDs, for testing purposes."),
 			NULL,
 			GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE
