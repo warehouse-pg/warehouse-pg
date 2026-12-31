@@ -5751,9 +5751,9 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				 * table-level default, as that branch does. This must run
 				 * before the CommandCounterIncrement() below: for a
 				 * partitioned table ATExecSetRelOptions() has already updated
-				 * pg_class.reloptions, and the old default is read off the
-				 * relcache entry. A real AM change to ao_column is handled by
-				 * populate_rel_col_encodings() instead.
+				 * pg_class.reloptions, and the old default is read from the
+				 * reloptions still visible. A real AM change to ao_column is
+				 * handled by populate_rel_col_encodings() instead.
 				 */
 				if (aoopt_changed && !OidIsValid(tab->newAccessMethod))
 					ATSetAoColumnDefaultEncodings(tab, rel, newOptions);
@@ -16153,21 +16153,33 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 		case RELKIND_AOVISIMAP:
 			if (IsAccessMethodAO(tableam))
 			{
-				StdRdOptions *stdRdOptions = (StdRdOptions *) default_reloptions(newOptions,
-																				 true,
-																				 RELOPT_KIND_APPENDOPTIMIZED);
+				StdRdOptions *stdRdOptions;
+
+				/*
+				 * gp_default_storage_options applies to tables being created,
+				 * not to this one: a key the options don't store keeps its
+				 * built-in default, so that an unrelated SET, or a RESET, does
+				 * not take the session's value for it.  That matters for the
+				 * keys a table with storage leaves out (blockdirectory, which
+				 * is recorded only when on, and any key a RESET drops) and for
+				 * every key a partitioned table leaves out, whose options
+				 * partitions added later inherit.
+				 *
+				 * A change of access method is the exception: the options
+				 * are built from scratch then, as when the table is created,
+				 * and the setting supplies the ones the statement doesn't
+				 * name.
+				 */
+				if (OidIsValid(newam))
+					stdRdOptions = (StdRdOptions *) default_reloptions(newOptions,
+																	   true,
+																	   RELOPT_KIND_APPENDOPTIMIZED);
+				else
+					stdRdOptions = default_ao_reloptions_no_guc(newOptions, true);
 				validateOrientationRelOptions(stdRdOptions->compresstype,
 											 tableam == AO_COLUMN_TABLE_AM_OID);
 
 				/*
-				 * gp_default_storage_options only applies when a table is
-				 * created.  default_reloptions() filled in its blockdirectory
-				 * setting for an option that is absent from the table's
-				 * reloptions; take the table's own recorded value instead.
-				 * A change of access method is the exception: like the other
-				 * storage options, blockdirectory then comes from the WITH
-				 * clause or else from the GUC, as for CREATE TABLE.
-				 *
 				 * SET (blockdirectory=true) is carried out in
 				 * ATRewriteTables(), once the other subcommands have written
 				 * the table: a rewrite creates the directory with the new
@@ -16176,8 +16188,6 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 				 * ALTER COLUMN TYPE in the same command have already changed,
 				 * before their column files exist.
 				 */
-				if (!OidIsValid(newam))
-					stdRdOptions->blockdirectory = relOptionsHaveBlockDirectory(newOptions);
 				if (stdRdOptions->blockdirectory && RelationStorageIsAO(rel))
 					tab->buildBlkdir = true;
 

@@ -320,6 +320,7 @@ extern Datum transformAOStdRdOptions(StdRdOptions *opts, Datum withOpts, bool ha
 
 extern bool relOptionsEquals(Datum oldOptions, Datum newOptions);
 extern bool relOptionsHaveBlockDirectory(Datum reloptions);
+extern StdRdOptions *default_ao_reloptions_no_guc(Datum reloptions, bool validate);
 
 extern void validateOrientationRelOptions(char* comptype, bool co);
 
