@@ -1592,7 +1592,8 @@ get_oprjoin(Oid opno)
 
 
 /*
- * Does table have update triggers?
+ * Does table have enabled triggers for any of the given events
+ * (TRIGGER_TYPE_INSERT, TRIGGER_TYPE_DELETE, TRIGGER_TYPE_UPDATE)?
  *
  * From Greenplum 7, the Postgres planner expands partitioned table's children,
  * including directly and indirectly, and generates a plan for each child table,
@@ -1600,8 +1601,8 @@ get_oprjoin(Oid opno)
  *
  * So having an extra parameter including_children only for ORCA.
  */
-bool
-has_update_triggers(Oid relid, bool including_children)
+static bool
+has_triggers_for_events(Oid relid, int32 events, bool including_children)
 {
 	Relation	relation;
 	bool		result = false;
@@ -1621,7 +1622,7 @@ has_update_triggers(Oid relid, bool including_children)
 			{
 				Trigger trigger = relation->trigdesc->triggers[i];
 				found = trigger_enabled(trigger.tgoid) &&
-					(get_trigger_type(trigger.tgoid) & TRIGGER_TYPE_UPDATE) == TRIGGER_TYPE_UPDATE;
+					(get_trigger_type(trigger.tgoid) & events) != 0;
 				if (found)
 				{
 					result = true;
@@ -1639,7 +1640,7 @@ has_update_triggers(Oid relid, bool including_children)
 		foreach(lc, partitions)
 		{
 			Oid			partrelid = lfirst_oid(lc);
-			if (has_update_triggers(partrelid, true))
+			if (has_triggers_for_events(partrelid, events, true))
 			{
 				result = true;
 				break;
@@ -1652,6 +1653,29 @@ has_update_triggers(Oid relid, bool including_children)
 	RelationClose(relation);
 
 	return result;
+}
+
+/*
+ * Does table have update triggers?
+ */
+bool
+has_update_triggers(Oid relid, bool including_children)
+{
+	return has_triggers_for_events(relid, TRIGGER_TYPE_UPDATE,
+								   including_children);
+}
+
+/*
+ * WHPG: does table have insert or delete triggers?  ORCA's split update
+ * fires neither, where the Postgres planner's cross-partition update fires
+ * both.
+ */
+bool
+has_insert_or_delete_triggers(Oid relid, bool including_children)
+{
+	return has_triggers_for_events(relid,
+								   TRIGGER_TYPE_INSERT | TRIGGER_TYPE_DELETE,
+								   including_children);
 }
 
 /*
