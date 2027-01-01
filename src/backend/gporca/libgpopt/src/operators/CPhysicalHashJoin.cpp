@@ -245,7 +245,8 @@ CPhysicalHashJoin::PrsRequired(CMemoryPool *mp, CExpressionHandle &exprhdl,
 //---------------------------------------------------------------------------
 CDistributionSpec *
 CPhysicalHashJoin::PdsMatch(CMemoryPool *mp, CDistributionSpec *pds,
-							ULONG ulSourceChildIndex) const
+							ULONG ulSourceChildIndex,
+							ULONG ulPreferredKey) const
 {
 	GPOS_ASSERT(nullptr != pds);
 
@@ -292,7 +293,7 @@ CPhysicalHashJoin::PdsMatch(CMemoryPool *mp, CDistributionSpec *pds,
 			// require second child to provide a matching hashed distribution
 			return PdshashedMatching(mp,
 									 CDistributionSpecHashed::PdsConvert(pds),
-									 ulSourceChildIndex);
+									 ulSourceChildIndex, ulPreferredKey);
 
 		default:
 			GPOS_ASSERT(CDistributionSpec::EdtStrictReplicated == pds->Edt() ||
@@ -548,15 +549,17 @@ CPhysicalHashJoin::PdsDeriveForOuterJoin(CMemoryPool *mp,
 //		CPhysicalHashJoin::PdshashedMatching
 //
 //	@doc:
-//		Compute a hashed distribution matching the given distribution
+//		Compute a hashed distribution matching the given distribution.
+//		ulPreferredKey is the position of the hash key to match first; it
+//		matters when a delivered expression is equal to several hash keys.
 //
 //---------------------------------------------------------------------------
 CDistributionSpecHashed *
 CPhysicalHashJoin::PdshashedMatching(
 	CMemoryPool *mp, CDistributionSpecHashed *pdshashed,
 	ULONG
-		ulSourceChild  // index of child that delivered the given hashed distribution
-) const
+		ulSourceChild,	// index of child that delivered the given hashed distribution
+	ULONG ulPreferredKey) const
 {
 	GPOS_ASSERT(2 > ulSourceChild);
 
@@ -590,8 +593,18 @@ CPhysicalHashJoin::PdshashedMatching(
 		{
 			equiv_distribution_exprs = (*all_equiv_exprs)[ulDlvrdIdx];
 		}
-		for (ULONG idx = 0; idx < ulSourceSize; idx++)
+		for (ULONG ul = 0; ul < ulSourceSize; ul++)
 		{
+			// WHPG: visit the preferred key first and then the others in
+			// their order.  A source expression can be in several join
+			// conditions (a = x AND a = y), and taking the first one would
+			// match every request to x.
+			ULONG idx = ul;
+			if (ulPreferredKey < ulSourceSize && ul <= ulPreferredKey)
+			{
+				idx = (0 == ul) ? ulPreferredKey : ul - 1;
+			}
+
 			BOOL fSuccess = false;
 			CExpression *source_expr = (*pdrgpexprSource)[idx];
 			fSuccess = CUtils::Equals(pexprDlvrd, source_expr);
@@ -631,7 +644,7 @@ CPhysicalHashJoin::PdshashedMatching(
 			CRefCount::SafeRelease(opfamilies);
 			// try again using the equivalent hashed distribution
 			return PdshashedMatching(mp, pdshashed->PdshashedEquiv(),
-									 ulSourceChild);
+									 ulSourceChild, ulPreferredKey);
 		}
 	}
 	if (pdrgpexpr->Size() != ulDlvrdSize)
@@ -933,8 +946,18 @@ CPhysicalHashJoin::PdsRequiredRedistribute(CMemoryPool *mp,
 		ulFirstChild = 1;
 	}
 
+	// WHPG: every request but the last one asked the first child to be
+	// distributed by the single hash key at the request's position, so match
+	// the second child by the key at the same position.
+	ULONG ulPreferredKey = gpos::ulong_max;
+	if (ulOptReq + 1 < m_pdrgpdsRedistributeRequests->Size())
+	{
+		ulPreferredKey = ulOptReq;
+	}
+
 	// return a matching distribution request for the second child
-	CDistributionSpec *pdsMatch = PdsMatch(mp, pdsInputForMatch, ulFirstChild);
+	CDistributionSpec *pdsMatch =
+		PdsMatch(mp, pdsInputForMatch, ulFirstChild, ulPreferredKey);
 	if (pdsFirst->Edt() == CDistributionSpec::EdtHashed)
 	{
 		// if the input spec was created as a copy, release it
