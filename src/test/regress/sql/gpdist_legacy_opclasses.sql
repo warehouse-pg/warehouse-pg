@@ -245,6 +245,22 @@ select distinct test_array from try_distinct_array;
 explain (costs off) select * from try_distinct_array a, try_distinct_array b where a.test_array=b.test_array;
 select * from try_distinct_array a, try_distinct_array b where a.test_array=b.test_array;
 
+-- A join of a varchar or char column with a name column compares the values
+-- as they are. The legacy opclasses of text and name have no cross-type
+-- operator, so the join cannot redistribute both sides by the join key as it
+-- is. Casting the varchar or char side to name for that would truncate it to
+-- 63 bytes, so only the name side may be cast, to text: row 1 must not match.
+create table legacy_xt_text (id int4, v varchar, c char(70)) distributed by (id cdbhash_int4_ops);
+create table legacy_xt_name (id int4, n name) distributed by (id cdbhash_int4_ops);
+insert into legacy_xt_text values (1, repeat('x', 70), repeat('x', 70)), (2, 'short', 'short');
+insert into legacy_xt_name values (1, repeat('x', 63)), (2, 'short');
+explain (costs off) select t.id, n.id from legacy_xt_text t join legacy_xt_name n on t.v = n.n;
+select t.id, n.id from legacy_xt_text t join legacy_xt_name n on t.v = n.n;
+select t.id, n.id from legacy_xt_text t join legacy_xt_name n on t.c = n.n;
+select n.id, t.id from legacy_xt_name n join legacy_xt_text t on n.n = t.v;
+select n.id from legacy_xt_name n where n.n in (select v from legacy_xt_text);
+select t.id from legacy_xt_text t where not exists (select 1 from legacy_xt_name n where t.c = n.n);
+
 -- CTAS should use value of gp_use_legacy_hashops when setting the distribution policy based on an existing table
 set gp_use_legacy_hashops=on;
 create table ctas_base_legacy as select unnest(array[1,2,3]) as col distributed by (col);

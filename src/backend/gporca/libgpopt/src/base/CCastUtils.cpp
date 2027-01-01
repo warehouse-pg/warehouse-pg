@@ -12,6 +12,7 @@
 #include "gpopt/base/CCastUtils.h"
 
 #include "gpos/memory/CAutoMemoryPool.h"
+#include "gpos/task/CAutoTraceFlag.h"
 
 #include "gpopt/base/COptCtxt.h"
 #include "gpopt/base/CUtils.h"
@@ -20,9 +21,12 @@
 #include "gpopt/operators/CScalarArrayCoerceExpr.h"
 #include "gpopt/operators/CScalarCast.h"
 #include "gpopt/operators/CScalarIdent.h"
+#include "gpopt/operators/CScalarIsDistinctFrom.h"
 #include "naucrates/md/CMDArrayCoerceCastGPDB.h"
 #include "naucrates/md/IMDCast.h"
 #include "naucrates/md/IMDIndex.h"
+#include "naucrates/md/IMDScalarOp.h"
+#include "naucrates/md/IMDType.h"
 
 using namespace gpopt;
 using namespace gpmd;
@@ -237,6 +241,25 @@ CCastUtils::PdrgpexprCastEquality(CMemoryPool *mp, CExpression *pexpr)
 	return pdrgpexprNew;
 }
 
+// WHPG: is the operator in the hash opfamily that both types distribute by?
+// Which opfamilies these are (default or legacy) depends on
+// EopttraceUseLegacyOpfamilies.
+static BOOL
+FOpInDistrOpfamilyOfBoth(CMDAccessor *md_accessor, IMDId *mdid_op,
+						 IMDId *mdid_type_left, IMDId *mdid_type_right)
+{
+	IMDId *op_hash_opfamily =
+		md_accessor->RetrieveScOp(mdid_op)->HashOpfamilyMdid();
+
+	return nullptr != op_hash_opfamily &&
+		   CUtils::Equals(op_hash_opfamily,
+						  md_accessor->RetrieveType(mdid_type_left)
+							  ->GetDistrOpfamilyMdid()) &&
+		   CUtils::Equals(op_hash_opfamily,
+						  md_accessor->RetrieveType(mdid_type_right)
+							  ->GetDistrOpfamilyMdid());
+}
+
 // add explicit casting to left child of given equality or INDF predicate
 // and return resulting casted expression;
 // the function returns NULL if operation failed
@@ -275,10 +298,74 @@ CCastUtils::PexprAddCast(CMemoryPool *mp, CExpression *pexprPred)
 		return pexprNewPred;
 	}
 
+	// WHPG: set when the cast direction is chosen below
+	BOOL fCastToVarLength = false;
+
+	// WHPG: a cross-type equality whose operator is in the hash opfamily that
+	// both input types distribute by needs no cast: the opfamily guarantees
+	// that each type's own hash function gives equal values equal hashes (text
+	// and name in text_ops, int2, int4 and int8 in integer_ops), so each side
+	// is hashed as it is, as the Postgres planner does.  A cast can change the
+	// values: text -> name truncates to NAMEDATALEN - 1 bytes.  This relies on
+	// opfamily-aware distribution: the hashed distribution then records the
+	// opfamily, and a Redistribute Motion takes each key's hash function from
+	// that opfamily for the key's own type (hashtext for text, hashname for
+	// name).  Without it, each key is hashed with its type's own distribution
+	// function, nothing makes the two agree, and the cast below is what makes
+	// the keys hash alike.
+	if (GPOS_FTRACE(EopttraceConsiderOpfamiliesForDistribution))
+	{
+		IMDId *mdid_op =
+			CUtils::FScalarCmp(pexprChild)
+				? CScalarCmp::PopConvert(pexprChild->Pop())->MdIdOp()
+				: CScalarIsDistinctFrom::PopConvert(pexprChild->Pop())
+					  ->MdIdOp();
+
+		if (FOpInDistrOpfamilyOfBoth(md_accessor, mdid_op, mdid_type_left,
+									 mdid_type_right))
+		{
+			return pexprNewPred;
+		}
+
+		// A query over tables that are distributed by legacy opclasses looks
+		// at the legacy opfamilies.  Those of text and name are separate and
+		// have no cross-type operator, so the test above fails and the join
+		// cannot redistribute both sides by this predicate as it is.  The
+		// cast below allows that, but it has to keep the values, and with an
+		// implicit cast in both directions the one from left to right need
+		// not (text -> name truncates).  When the operator is in the default
+		// hash opfamily of both types, cast the fixed-length side to the
+		// variable-length type, which holds every value of the other one
+		// (name -> text); if that does not tell the two apart, leave the
+		// predicate as it is.
+		if (fCastLtoR && fCastRtoL && GPOS_FTRACE(EopttraceUseLegacyOpfamilies))
+		{
+			CAutoTraceFlag atf(EopttraceUseLegacyOpfamilies, false);
+
+			if (FOpInDistrOpfamilyOfBoth(md_accessor, mdid_op, mdid_type_left,
+										 mdid_type_right))
+			{
+				BOOL fLeftFixed =
+					md_accessor->RetrieveType(mdid_type_left)->IsFixedLength();
+				BOOL fRightFixed =
+					md_accessor->RetrieveType(mdid_type_right)->IsFixedLength();
+
+				if (fLeftFixed == fRightFixed)
+				{
+					return pexprNewPred;
+				}
+				fCastLtoR = fLeftFixed;
+				fCastRtoL = fRightFixed;
+				fCastToVarLength = true;
+			}
+		}
+	}
+
 	// To perform explicit cast on the hash join condition,
 	// operator has to belong to the left column's hash (distribution)
 	// opfamily, and the right column's hash (distribution) opfamily.
-	if (CUtils::FScalarIdent(pexprLeft) && CUtils::FScalarIdent(pexprRight))
+	if (!fCastToVarLength && CUtils::FScalarIdent(pexprLeft) &&
+		CUtils::FScalarIdent(pexprRight))
 	{
 		if (GPOS_FTRACE(EopttraceConsiderOpfamiliesForDistribution))
 		{
