@@ -53,7 +53,8 @@ private:
 
 	// compute a distribution matching the distribution delivered by given child
 	CDistributionSpec *PdsMatch(CMemoryPool *mp, CDistributionSpec *pds,
-								ULONG ulSourceChildIndex) const;
+								ULONG ulSourceChildIndex,
+								ULONG ulPreferredKey = gpos::ulong_max) const;
 
 	// helper for deriving hash join distribution from hashed children
 	CDistributionSpec *PdsDeriveFromHashedChildren(
@@ -101,7 +102,7 @@ protected:
 	// helper for computing a hashed distribution matching the given distribution
 	CDistributionSpecHashed *PdshashedMatching(
 		CMemoryPool *mp, CDistributionSpecHashed *pdshashed,
-		ULONG ulSourceChild) const;
+		ULONG ulSourceChild, ULONG ulPreferredKey = gpos::ulong_max) const;
 
 	// create (singleton, singleton) optimization request
 	CDistributionSpec *PdsRequiredSingleton(CMemoryPool *mp,
